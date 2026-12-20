@@ -484,7 +484,7 @@ function vehicleControls(dt) {
     const o = camera.position, fx = o.x + _cd.x * 900, fy = o.y + _cd.y * 900, fz = o.z + _cd.z * 900;
     const h = segment(o.x + _cd.x * 9, o.y + _cd.y * 9, o.z + _cd.z * 9, fx, fy, fz);
     aimGun(v, h ? h.x : fx, h ? h.y : fy, h ? h.z : fz, dt);
-    if (fireGun(v, ME, dt, mouseL)) { sfx('shot', { cal: '7.62', loud: 1.25 }); shake = Math.min(0.45, shake + 0.035); }
+    if (fireGun(v, ME, dt, mouseL)) { sfx('shot', { cal: '7.62', wid: 'l240', loud: 1.25 }); shake = Math.min(0.45, shake + 0.035); }
   } else fireGun(v, ME, dt, false);
   const want = KP('slot1') ? 0 : KP('slot2') ? 1 : KP('slot3') ? 2 : KP('plate') ? 3 : -1;
   if (want >= 0 && want !== s.seat) { if (isClient()) netVeh({ a: 'seat', s: want }); else if (switchSeat(ME, want)) msg(SEATS[want].name, 1); else msg('That seat is taken', 1); }

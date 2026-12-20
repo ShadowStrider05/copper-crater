@@ -280,7 +280,7 @@ export function destroy(v, quiet = false) {
   v.alive = false; v.hp = 0; v.speed = 0; v.deadT = 0;
   const p = { x: v.x, y: v.y + 1, z: v.z };
   if (!quiet) {
-    explosionFx(p.x, p.y, p.z, 3); sfx('boom', { ...p, big: 3 });
+    explosionFx(p.x, p.y, p.z, 3); sfx('boom', { ...p, big: 3, kind: 'vehicle' });
     // everyone aboard goes with it (only the host decides that online)
     if (!NETF.client) for (const a of [...v.seats]) if (a) { leaveSeat(a, true); damage(a, { zone: 'chest', dmg: 600, explosive: true, attacker: v.last, weapon: 'Vehicle explosion', dist: 0, x: a.p.x, y: a.p.y + 1, z: a.p.z }); }
     // and anyone standing next to it gets hurt

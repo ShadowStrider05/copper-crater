@@ -130,7 +130,7 @@ function hostMsg(rec, m) {
       if (o.distanceTo(new THREE.Vector3(a.p.x, a.p.y + 1.2, a.p.z)) > 4) return;
       if (m.s !== 9) a.cur = m.s | 0; a.fireT = 0.7; NET.stats.fire++;
       fireBullet(a, o, d, w, { tracer: !!m.tr });
-      const L = aiCfg.listener; if (L) { const ld = Math.hypot(L.x - o.x, L.z - o.z); sfx('shot', { cal: w.def.cal, loud: w.loud, dist: Math.max(1, ld), delay: ld / 343, at: o, pistol: !!w.def.pistol }); }
+      const L = aiCfg.listener; if (L) { const ld = Math.hypot(L.x - o.x, L.z - o.z); sfx('shot', { cal: w.def.cal, wid: w.id, loud: w.loud, dist: Math.max(1, ld), delay: ld / 343, at: o, pistol: !!w.def.pistol }); }
       return;
     }
     case 'throw': {
@@ -294,7 +294,7 @@ function snapshot(m) {
     const o = V([s[1], s[2], s[3]]), d = unit([s[4], s[5], s[6]]); if (!d) continue;
     fireBullet(a, o, d, w, { tracer: !!s[8] }); a.fireT = 0.7;
     if (w.flash > 0.2) { const z = o.clone().addScaledVector(d, 0.4); puff(z.x, z.y, z.z, 0xffc070, 0.35 * w.flash, 0.06, 0, 0, 0, true, 0.5); }
-    farSound('shot', o, { cal: w.def.cal, loud: w.loud, pistol: !!w.def.pistol });
+    farSound('shot', o, { cal: w.def.cal, wid: w.id, loud: w.loud, pistol: !!w.def.pistol });
   }
   if (m.g) applyGame(m.g);
   if (m.V) applyVehicles(m.V);

@@ -119,7 +119,7 @@ function fire(a, cam) {
   muzzleLight.position.copy(cam.position).addScaledVector(_v, 1.0); muzzleLight.intensity = 26 * Math.max(0.15, w.flash);
   if (VM.shots % 2 === 0) puff(_o.x + _v.x * 0.9, _o.y + _v.y * 0.9, _o.z + _v.z * 0.9, 0xcfcac2, 0.12, 0.9, _v.x * 0.6, 0.3, _v.z * 0.6, false, 3);
   if (!w.def.bolt && !w.def.pump && !w.launcher && !w.def.model.revolver) ejectCasing();
-  sfx(w.launcher ? (w.cal.rocket ? 'rocket' : 'gl') : 'shot', { cal: w.def.cal, loud: w.loud, pistol: !!w.def.pistol, near: true });
+  sfx(w.launcher ? (w.cal.rocket ? 'rocket' : 'gl') : 'shot', { cal: w.def.cal, wid: w.id, loud: w.loud, pistol: !!w.def.pistol, near: true });
   if (w.launcher && ammo(a).mag === 0) VM.autoReload = 0.5;
   if (w.def.bolt) { am.chambered = false; VM.cool = 0.25; } // the next round has to be chambered by hand
   if (w.def.pump) { VM.cycle = w.def.pump; VM.cycleDur = w.def.pump; VM.cycleKind = 'pump'; sfx('pump', { delay: 0.12 }); }

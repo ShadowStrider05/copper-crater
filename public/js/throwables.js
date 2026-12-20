@@ -39,7 +39,7 @@ const _c = new THREE.Vector3();
 function blast(n) {
   const x = n.x, y = n.y, z = n.z, R = n.r || 10, D = n.dmg || 175;
   const big = n.kind === 'rocket' ? 2.4 : n.kind === 'gl' ? 1.25 : 1;
-  explosionFx(x, y, z, big); sfx('boom', { x, y, z, big });
+  explosionFx(x, y, z, big); sfx('boom', { x, y, z, big, kind: n.kind || 'frag' });
   VEH.blast?.(x, y, z, R, D, n.owner, n.kind || 'frag', n.hitVeh || null);
   for (const a of actors) {
     if (!a.alive) continue;

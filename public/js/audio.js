@@ -260,27 +260,22 @@ export function sfx(name, opt = {}) {
   const out = (opt.vol !== undefined || opt.pan !== undefined || opt.at) ? bus(opt) : master;
   switch (name) {
     case 'shot': {
+      // each gun has its own recording (WSND); suppressed guns and anything without one use the modelled report
       const L = opt.loud ?? 1, d = opt.dist ?? 0, supp = L < 0.5, cal = CAL[opt.cal] ? opt.cal : '5.56';
-      // suppressed guns keep the synthesized report: the recordings are all unsuppressed
-      const rec = supp ? null : pick(`shot_${cal}`);
+      const ws = !supp && opt.wid ? WSND[opt.wid] : null, rec = ws ? one(ws[0]) : null;
+      const rate = (ws ? ws[1] : 1) * (0.99 + Math.random() * 0.02);
       if (d < 1) {
         const g = Math.min(1.3, 0.55 + L * 0.45);
-        if (rec) {
-          play(t, rec, g * 0.95, out, { rate: 0.97 + Math.random() * 0.06, verb: 0.12 * L, echo: 0.5, room: 0.8 });
-          play(t, shotBuffer(cal, supp, false, vari()), g * 0.3, out, { rate: 0.98 + Math.random() * 0.04, verb: 0.04, echo: 0.15 }); // the sharp edge of the blast
-        } else play(t, shotBuffer(cal, supp, false, vari()), g, out, { rate: 0.97 + Math.random() * 0.06, verb: (supp ? 0.04 : 0.14) * L, echo: supp ? 0.2 : 0.55, room: 0.8 });
+        if (rec) play(t, rec, g * (ws[2] || 1), out, { rate, verb: 0.12 * L, echo: 0.5, room: 0.8 });
+        else play(t, shotBuffer(cal, supp, false, vari()), g, out, { rate: 0.97 + Math.random() * 0.06, verb: (supp ? 0.04 : 0.14) * L, echo: supp ? 0.2 : 0.55, room: 0.8 });
       } else {
         const v = Math.min(1, Math.pow(10 / (d + 4), 0.9)) * L * (opt.pistol ? 0.7 : 1) * 1.4;
         if (v < 0.004) break;
-        // the air takes the top off with distance; past ~60 m you mostly hear the boom and its echoes
-        const lp = Math.max(300, 18000 * Math.exp(-d / 160)), rate = 0.96 + Math.random() * 0.08;
+        // the same recording, with the air taking the top off and more of the valley's echo the further it is
+        const lp = Math.max(300, 18000 * Math.exp(-d / 160));
         const tail = 0.1 * L * Math.min(1, Math.pow(30 / (d + 10), 0.35)), echo = 0.2 * L * Math.min(1, 60 / (d + 20));
-        const syn = pick(`far_${cal}`) || shotBuffer(cal, supp, d >= 60, vari());
-        if (rec) {
-          const mix = Math.max(0.25, Math.min(0.85, 1 - d / 400)); // close: mostly the recording; far: mostly the modelled far report
-          play(t, rec, v * mix, out, { rate: rate - Math.min(0.08, d / 6000), lp: lp * 0.9, verb: tail * 1.4, echo });
-          play(t, syn, v * (1 - mix * 0.6), out, { rate, lp, verb: tail * 0.6, echo: echo * 0.6 });
-        } else play(t, syn, v, out, { rate, lp, verb: tail, echo });
+        if (rec) play(t, rec, v * (ws[2] || 1), out, { rate: rate * (1 - Math.min(0.05, d / 8000)), lp, verb: tail * 1.6, echo: echo * 1.2 });
+        else play(t, pick(`far_${cal}`) || shotBuffer(cal, supp, d >= 60, vari()), v, out, { rate: 0.96 + Math.random() * 0.08, lp, verb: tail, echo });
       }
       break;
     }
@@ -289,15 +284,15 @@ export function sfx(name, opt = {}) {
       const d = Math.max(0.15, opt.miss ?? opt.dist ?? 1), heavy = opt.heavy ?? 0.3;
       if (opt.sub) {
         // subsonic: no crack, a fast whizz that drops in pitch as it goes by, only heard fairly close
-        const v = Math.min(0.9, 0.9 / Math.pow(d, 1.1));
-        if (v < 0.02) break;
-        const wz = pick('whiz'); if (wz) play(t, wz, v * 0.8, out, { rate: 1.15 - heavy * 0.3 + Math.random() * 0.1, lp: Math.max(2500, 14000 / (1 + d * 0.3)) });
+        const v = Math.min(1.5, 1.4 / Math.pow(d, 1.4));
+        if (v < 0.015) break;
+        const wz = one('whiz'); if (wz) play(t, wz, v, out, { rate: 1.12 - heavy * 0.3, lp: Math.max(2500, 16000 / (1 + d * 0.3)) });
         noise(t, 0.16 + d * 0.02, 2600 - heavy * 900, 3, v * 0.6, 'bandpass', out, 0.03, 500);
         tone(t, 0.14, 900 - heavy * 300, 260, v * 0.15, 'sine', out);
         break;
       }
       // supersonic: the shock wave's N-wave. Closer = louder, sharper and brighter; further = softer, longer, duller.
-      const amp = Math.min(1.4, 1.1 / Math.pow(d, 0.8)) * (0.8 + heavy * 0.5);
+      const amp = Math.min(1.8, 1.3 / Math.pow(d, 1.1)) * (0.8 + heavy * 0.5);
       const s = ctx.createBufferSource(); s.buffer = crackBuf;
       s.playbackRate.value = (1.15 - heavy * 0.45) / (1 + Math.min(1.5, d * 0.12)) * (0.95 + Math.random() * 0.1);
       const f = ctx.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 350 + 900 / (1 + d);
@@ -306,7 +301,7 @@ export function sfx(name, opt = {}) {
       s.connect(f); f.connect(lp); lp.connect(g); g.connect(out);
       const sg = ctx.createGain(); sg.gain.value = 0.25 + Math.min(0.4, d * 0.04); lp.connect(sg); sg.connect(echoIn); s.start(t);
       const cr = pick('crack');
-      if (cr && d < 6) play(t, cr, amp * 0.75 * Math.min(1, 2.5 / d), out, { rate: (1.08 - heavy * 0.25) * (0.95 + Math.random() * 0.1), lp: Math.max(3000, 16000 / (1 + d * 0.4)), echo: 0.15 });
+      if (cr && d < 12) play(t, cr, Math.min(1.8, 1.6 / Math.pow(d, 1.25)) * (0.85 + heavy * 0.3), out, { rate: (1.08 - heavy * 0.25) * (0.95 + Math.random() * 0.1), lp: Math.max(3000, 16000 / (1 + d * 0.4)), echo: 0.15 });
       // the air tearing just after the crack: strong when it's within a couple of metres
       if (d < 4) noise(t + 0.003, 0.05 + d * 0.015, 3200 - d * 400, 1.2, Math.min(0.5, 0.4 / d), 'bandpass', out, 0.002, 900);
       // a very close one leaves a brief ring in your ears
@@ -317,11 +312,12 @@ export function sfx(name, opt = {}) {
     }
     case 'rocket': {
       const d = opt.dist ?? 0, v = d < 1 ? 0.9 : Math.min(0.9, 60 / (60 + d));
+      const rl = one('launch_rpg'); if (rl) { play(t, rl, v * 1.1, out, { lp: d < 1 ? 0 : Math.max(500, 12000 * 60 / (60 + d)), verb: 0.4, echo: 0.8, room: 0.5 }); break; }
       play(t, boomBuffer(1, 0.6), v * 0.8, out, { lp: d < 1 ? 0 : Math.max(500, 9000 * 60 / (60 + d)), verb: 0.5, echo: 0.8, room: 0.5 });
       noise(t + 0.05, 1.6, 1800, 0.4, 0.35 * v, 'bandpass', out, 0.05, 500); // motor hiss
       break;
     }
-    case 'gl': { const v = (opt.dist ?? 0) < 1 ? 1 : Math.min(0.8, 30 / (30 + opt.dist)); tone(t, 0.12, 160, 60, 0.9 * v, 'sine', out); noise(t, 0.08, 900, 0.6, 0.6 * v, 'lowpass', out); break; }
+    case 'gl': { const v = (opt.dist ?? 0) < 1 ? 1 : Math.min(0.8, 30 / (30 + opt.dist)); const rl = one('launch_rpg'); if (rl) { play(t, rl, v * 0.55, out, { rate: 1.7, lp: (opt.dist ?? 0) < 1 ? 6000 : Math.max(400, 5000 * 30 / (30 + opt.dist)), echo: 0.4, room: 0.4 }); break; } tone(t, 0.12, 160, 60, 0.9 * v, 'sine', out); noise(t, 0.08, 900, 0.6, 0.6 * v, 'lowpass', out); break; }
     case 'boom': {
       const smp = pick('boom');
       let d = opt.dist ?? 20, tt = t, o2 = out;
@@ -329,6 +325,13 @@ export function sfx(name, opt = {}) {
       if (opt.x !== undefined) { const at = { x: opt.x, y: opt.y, z: opt.z }; d = Math.hypot(opt.x - LIS.x, opt.z - LIS.z); tt = t + d / 343; o2 = bus({ at }); }
       const v = Math.min(1.2 + (big - 1) * 0.3, 120 * Math.sqrt(big) / (60 + d));
       const lp = Math.max(500, 14000 * 80 / (80 + d));
+      const key = { frag: 'boom_frag', gl: 'boom_gl', rocket: 'boom_rocket', vehicle: 'boom_vehicle' }[opt.kind];
+      const rb = key && (d > 350 ? one('boom_far') : one(key));
+      if (rb) {
+        const far = d > 350, k = { frag: 0.95, gl: 0.85, rocket: 1.1, vehicle: 1.25 }[opt.kind];
+        play(tt, rb, Math.min(1.5, (far ? 220 : 130) * k / (60 + d)), o2, { lp: far ? Math.max(400, 4000 * 600 / (600 + d)) : lp, verb: far ? 0.2 : 0.35 * big, echo: far ? 0.3 : Math.min(1.4, big * 0.8), room: 0.6 });
+        break;
+      }
       play(tt, smp || boomBuffer(vari() % 2), v, o2, { rate: 1 / Math.pow(big, 0.25), lp, verb: 0.8 * big, echo: Math.min(1.6, big), room: 0.6 });
       if (big > 1.3) {
         // a rocket: deeper body, a second rolling thump and debris coming down after it
@@ -348,16 +351,16 @@ export function sfx(name, opt = {}) {
     case 'switch': noise(t, 0.03, 3500, 6, 0.25, 'bandpass', out); break;
     case 'ding': { const vol = Math.min(0.6, 30 / Math.max(30, opt.dist || 30) + 0.08); tone(t, 0.6, 2150, 2080, vol, 'triangle', out); tone(t, 0.45, 3420, 3380, vol * 0.5, 'sine', out); tone(t, 0.25, 5100, 5000, vol * 0.25, 'sine', out); break; }
     case 'impact': {
-      const d = opt.dist || 12, vol = Math.min(0.35, 12 / Math.max(12, d)), m = opt.mat;
+      const d = opt.dist || 12, vol = Math.min(1.3, 3.2 / (d + 1.5)), m = opt.mat;
       const hard = m === 'rock' || m === 'concrete' || m === 'gravel', soft = !hard && m !== 'steel' && m !== 'water';
       const rec = soft ? pick('impact_dirt') : hard ? pick('impact_hard') : null;
-      if (rec) play(t, rec, vol * 1.6, out, { rate: (m === 'wood' || m === 'hay' ? 0.85 : 1) * (0.92 + Math.random() * 0.16), lp: Math.max(1500, 14000 * 20 / (20 + d)), echo: 0.05 });
-      noise(t, 0.08, m === 'wood' ? 900 : m === 'steel' ? 4000 : 1400, 1.5, vol * (rec ? 0.4 : 1), 'bandpass', out);
+      if (rec) play(t, rec, vol, out, { rate: (m === 'wood' || m === 'hay' ? 0.85 : 1) * (0.92 + Math.random() * 0.16), lp: Math.max(1500, 14000 * 20 / (20 + d)), echo: 0.05 });
+      if (!rec) noise(t, 0.08, m === 'wood' ? 900 : m === 'steel' ? 4000 : 1400, 1.5, vol * 0.5, 'bandpass', out);
       if (m === 'steel') tone(t, 0.18, 2600 + Math.random() * 1200, 1800, vol * 0.4, 'triangle', out);
       if (m === 'water') noise(t, 0.25, 900, 0.8, vol * 0.8, 'bandpass', out, 0.01, 400);
       break;
     }
-    case 'flesh': { const rec = pick('impact_flesh'); const d = opt.dist || 5, vol = Math.min(0.7, 10 / Math.max(6, d)); if (rec) play(t, rec, vol, out, { rate: 0.9 + Math.random() * 0.2, lp: Math.max(1500, 12000 * 15 / (15 + d)) }); else noise(t, 0.07, 500, 1, vol * 0.5, 'lowpass', out); break; }
+    case 'flesh': { const rec = pick('impact_flesh'); const d = opt.dist || 5, vol = Math.min(1.3, 4 / (d + 2)); if (rec) play(t, rec, vol, out, { rate: 0.9 + Math.random() * 0.2, lp: Math.max(1500, 12000 * 15 / (15 + d)) }); else noise(t, 0.07, 500, 1, vol * 0.5, 'lowpass', out); break; }
     case 'step': {
       const s = opt.surface, l = opt.loud ?? 0.6;
       if (s === 'water') { noise(t, 0.22, 900, 0.8, 0.22 * l, 'bandpass', out); noise(t + 0.05, 0.15, 2400, 1, 0.1 * l, 'bandpass', out); }
@@ -446,3 +449,11 @@ export function startAmbience(on) {
   s.connect(f); f.connect(g); g.connect(master); s.start(0, Math.random() * 60);
   amb = { s, g };
 }
+
+// one recording per gun: [sound, pitch, level]. Guns that share a recording are pitched apart.
+const WSND = {
+  k7: ['w_m4', 1], l249: ['w_m249', 1], kr74: ['w_ak', 1], br: ['w_scar', 1], l240: ['w_m240', 1], dmr: ['w_m110', 1],
+  r338: ['w_ax', 1], r50: ['w_m82', 1], pdw: ['w_p90', 1.18, 0.8], v45: ['w_hand', 0.88], mp18: ['w_hand', 1.08, 0.85],
+  p9: ['w_pistol', 1, 0.9], r357: ['w_pistol', 0.82], s12: ['w_m110', 0.72, 1.1], s20: ['w_m110', 0.8, 1.05],
+};
+const one = k => samples[k]?.[0] || null;

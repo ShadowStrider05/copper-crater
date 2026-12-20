@@ -45,7 +45,7 @@ function actorHit(b, ax, ay, az, bx, by, bz) {
     // you hear a round go past out to about 12 m: louder and sharper the closer it is (friendly ones too)
     if (a.isPlayer && d2 < 144 && !b.heard) {
       const v = Math.hypot(b.vx, b.vy, b.vz), q = b.w.cal;
-      if (v > 340 || d2 < 25) {
+      if (v > 340 || d2 < 64) {
         b.heard = true;
         // the closest the round came to your head, for direction
         const ey = p.y + (p.eye || 1.6), ht = Math.max(0, Math.min(1, ((cx - ax) * dx + (ey - ay) * dy + (cz - az) * dz) / L2));

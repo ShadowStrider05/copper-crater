@@ -435,7 +435,7 @@ export class Brain {
     const mzl = o.clone().addScaledVector(dir, 0.4);
     if (w.flash > 0.2) puff(mzl.x, mzl.y, mzl.z, 0xffc070, 0.35 * w.flash, 0.06, 0, 0, 0, true, 0.5);
     const L = aiCfg.listener;
-    if (L) { const ld = Math.hypot(L.x - o.x, L.z - o.z); sfx('shot', { cal: w.def.cal, loud: w.loud, dist: Math.max(1, ld), delay: ld / 343, at: o, pistol: !!w.def.pistol }); }
+    if (L) { const ld = Math.hypot(L.x - o.x, L.z - o.z); sfx('shot', { cal: w.def.cal, wid: w.id, loud: w.loud, dist: Math.max(1, ld), delay: ld / 343, at: o, pistol: !!w.def.pistol }); }
     const mode = w.def.bolt ? 'bolt' : w.def.pump ? 'pump' : d > 90 ? 'tap' : 'burst';
     this.cool = 60 / w.rpm;
     if (mode === 'bolt') { this.cool = w.def.bolt + 0.5; this.burst = 0; }
