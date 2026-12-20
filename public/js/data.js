@@ -192,7 +192,7 @@ export function dmgAt(w, d) {
   return w.dmg * (1 - (1 - m) * (d - a) / (b - a));
 }
 
-export const NAMES = ['Vance', 'Ruiz', 'Okafor', 'Brandt', 'Halloran', 'Sato', 'Mireles', 'Kowal', 'Dunmore', 'Achebe', 'Lindqvist', 'Petrov', 'Haddad', 'Moreau', 'Tanaka', 'Quill', 'Barros', 'Nakai', 'Fenwick', 'Strand', 'Oduya', 'Varga', 'Castell', 'Reyes'];
+export const NAMES = ['Vance', 'Ruiz', 'Okafor', 'Brandt', 'Halloran', 'Sato', 'Mireles', 'Kowal', 'Dunmore', 'Achebe', 'Lindqvist', 'Petrov', 'Haddad', 'Moreau', 'Tanaka', 'Quill', 'Barros', 'Nakai', 'Fenwick', 'Strand', 'Oduya', 'Varga', 'Castell', 'Reyes', 'Albrecht', 'Mbeki', 'Novak', 'Delacroix', 'Iwata', 'Kerr', 'Sandoval', 'Brennan', 'Volkov', 'Asante', 'Lund', 'Prieto', 'Hale', 'Osei', 'Marsh', 'Tavares'];
 export const RANKS = ['Pvt', 'Cpl', 'Sgt', 'Spc', 'LCpl'];
 export const TEAMS = {
   A: { name: 'Copper Squad', short: 'Copper', color: 0x4f8fd0, css: '#6aa8e8', uniform: 0x6b6a4a, vest: 0x4d5236, helmet: 0x5a5d3e },
