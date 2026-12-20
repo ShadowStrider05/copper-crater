@@ -93,6 +93,7 @@ export function updateBullets(dt, camPos) {
         const wasAlive = ah.a.alive, wasDown = ah.a.downed > 0;
         damage(ah.a, { zone: ah.zone, dmg, cal: b.w.cal, attacker: b.shooter, dir: { x: b.vx / sp, y: b.vy / sp, z: b.vz / sp }, weapon: b.w.name, dist, x, y, z });
         bhooks.onHit?.(b.shooter, ah.a, ah.zone, wasAlive && !ah.a.alive, wasDown);
+        { const vd = Math.hypot(camPos.x - x, camPos.y - y, camPos.z - z); if (vd < 80 && !ah.a.isPlayer) sfx('flesh', { dist: vd, delay: vd / 343, at: { x, y, z }, cheap: true }); }
         dead = true; continue;
       }
       if (h) {
@@ -143,6 +144,6 @@ function impact(b, h, camPos, through) {
     if (!through) puff(h.x, h.y + 0.1, h.z, c, big * 0.6, 0.7, h.nx * 1.4, 1.6, h.nz * 1.4);
   }
   if (h.obj && !h.obj.veh && mat !== 'water') hole(h.x, h.y, h.z, h.nx, h.ny, h.nz);
-  if (viewD < 120) sfx('impact', { mat, dist: viewD, delay: viewD / 343 });
+  if (viewD < 120) sfx('impact', { mat, dist: viewD, delay: viewD / 343, at: { x: h.x, y: h.y, z: h.z }, cheap: true });
   if (!through) bhooks.onImpact?.(b.shooter, { kind: 'miss', dist, time: b.t, speed, x: h.x, y: h.y, z: h.z });
 }

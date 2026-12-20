@@ -1,0 +1,76 @@
+{
+ "shot_5.56": [
+  "sfx/shot_556_1.mp3",
+  "sfx/shot_556_2.mp3",
+  "sfx/shot_556_3.mp3",
+  "sfx/shot_556_4.mp3"
+ ],
+ "shot_5.45": [
+  "sfx/shot_545_1.mp3",
+  "sfx/shot_545_2.mp3",
+  "sfx/shot_545_3.mp3"
+ ],
+ "shot_7.62": [
+  "sfx/shot_762_1.mp3",
+  "sfx/shot_762_2.mp3",
+  "sfx/shot_762_5.mp3"
+ ],
+ "shot_.50": [
+  "sfx/shot_50_1.mp3"
+ ],
+ "shot_.338": [
+  "sfx/shot_338_1.mp3"
+ ],
+ "shot_9mm": [
+  "sfx/shot_9mm_1.mp3",
+  "sfx/shot_9mm_2.mp3"
+ ],
+ "crack": [
+  "sfx/crack_1.mp3",
+  "sfx/crack_2.mp3",
+  "sfx/crack_3.mp3",
+  "sfx/crack_4.mp3"
+ ],
+ "whiz": [
+  "sfx/whiz_1.mp3"
+ ],
+ "impact_flesh": [
+  "sfx/impact_flesh_1.mp3",
+  "sfx/impact_flesh_2.mp3",
+  "sfx/impact_flesh_3.mp3",
+  "sfx/impact_flesh_4.mp3",
+  "sfx/impact_flesh_5.mp3",
+  "sfx/impact_flesh_6.mp3"
+ ],
+ "impact_dirt": [
+  "sfx/impact_dirt_1.mp3"
+ ],
+ "magout": [
+  "sfx/magout_1.mp3"
+ ],
+ "magin": [
+  "sfx/magin_1.mp3"
+ ],
+ "charge": [
+  "sfx/charge_1.mp3"
+ ],
+ "shot_.45": [
+  "sfx/shot_9mm_1.mp3",
+  "sfx/shot_9mm_2.mp3"
+ ],
+ "shot_.357": [
+  "sfx/shot_9mm_1.mp3",
+  "sfx/shot_9mm_2.mp3"
+ ],
+ "shot_5.7": [
+  "sfx/shot_9mm_1.mp3",
+  "sfx/shot_9mm_2.mp3"
+ ],
+ "impact_hard": [
+  "sfx/impact_hard_1.mp3",
+  "sfx/impact_hard_2.mp3"
+ ],
+ "ambience": [
+  "sfx/ambience_battle.mp3"
+ ]
+}

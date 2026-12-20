@@ -15,7 +15,7 @@ import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSea
 import { tickAI, indexFoliage, aiCfg } from './ai.js';
 import { GAME, initModes, startRange, startTDM, startFront, castVote, placeRally, spawnOptions, teamLives, attackers, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
 import { buildNav } from './nav.js';
-import { initAudio, sfx, setVolume, setListener } from './audio.js';
+import { initAudio, sfx, setVolume, setListener, startAmbience } from './audio.js';
 import { NET, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh } from './netgame.js';
 import { onlineAvailable, listMatches, PROTO } from './net.js';
 
@@ -527,7 +527,7 @@ function vehicleHud() {
 fxHooks.blast = (x, y, z, b) => { const d = Math.hypot(camera.position.x - x, camera.position.z - z); shake = Math.min(1.2, shake + Math.max(0, 1 - d / (20 * b)) * 0.45 * b); };
 
 // ---------- loop
-let last = performance.now(), time = 0, fHold = 0, lodT = 0;
+let last = performance.now(), time = 0, fHold = 0, lodT = 0, ambOn = false;
 const perf = { n: 0, acc: 0, logic: 0, draw: 0, t: 0, gpu: '' };
 try { const gl = renderer.getContext(), ext = gl.getExtension('WEBGL_debug_renderer_info'); perf.gpu = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER); } catch {}
 function perfTick(dt, logicMs, drawMs) {
@@ -596,6 +596,8 @@ function frame(now) {
     pressed.clear(); firePressed = false; wheel = 0;
   } else { placeCamera(dt); netTick(dt); updateVehicles(dt, vctl); if (GAME.state === 'end') updateHud(dt); }
   updateFx(dt);
+  // distant battle sounds during matches, not on the range
+  { const want = (GAME.mode === 'tdm' || GAME.mode === 'front') && GAME.state !== 'end' && started; if (want !== ambOn) { ambOn = want; startAmbience(want); } }
   for (const a of actors) if (a !== ME) animate(a, dt, a.ai ? a.ai.aimPitch : (a.netPitch || 0));
   const t1 = performance.now();
   updateTargets(dt);
