@@ -7,6 +7,7 @@ import { scene, hitTarget } from './world.js';
 import { actors, hitSpheres, damage } from './actors.js';
 import { puff, hole } from './fx.js';
 import { sfx } from './audio.js';
+import { VEH } from './hitreg.js';
 
 export const bullets = [];
 export const bhooks = { onShot: null, onHit: null, onTarget: null, onImpact: null, onFire: null };
@@ -40,13 +41,22 @@ function actorHit(b, ax, ay, az, bx, by, bz) {
     const p = a.p, cx = p.x, cy = p.y + 0.8, cz = p.z;
     let t = ((cx - ax) * dx + (cy - ay) * dy + (cz - az) * dz) / L2; t = Math.max(0, Math.min(1, t));
     const qx = ax + dx * t - cx, qy = ay + dy * t - cy, qz = az + dz * t - cz, d2 = qx * qx + qy * qy + qz * qz;
-    if (d2 > 9) continue;
     const friendly = b.shooter && b.shooter.team === a.team;
-    // near miss: suppression and the crack of a passing round
+    // you hear a round go past out to about 12 m: louder and sharper the closer it is (friendly ones too)
+    if (a.isPlayer && d2 < 144 && !b.heard) {
+      const v = Math.hypot(b.vx, b.vy, b.vz), q = b.w.cal;
+      if (v > 340 || d2 < 25) {
+        b.heard = true;
+        // the closest the round came to your head, for direction
+        const ey = p.y + (p.eye || 1.6), ht = Math.max(0, Math.min(1, ((cx - ax) * dx + (ey - ay) * dy + (cz - az) * dz) / L2));
+        sfx('crack', { miss: Math.max(0.15, Math.sqrt(d2) - 0.25), sub: v < 340, heavy: Math.min(1, Math.max(0, (q.dmg - 30) / 180)), at: { x: ax + dx * ht, y: ay + dy * ht, z: az + dz * ht }, near: true });
+      }
+    }
+    if (d2 > 9) continue;
+    // near miss: suppression
     if (!friendly && d2 < 6.25 && !b.cracked.has(a)) {
       b.cracked.add(a); a.supp = Math.min(1, a.supp + (1 - Math.sqrt(d2) / 2.5) * 0.22 * (b.w.cal.loud || 1));
       if (a.ai) a.ai.nearMiss(b);
-      if (a.isPlayer) sfx('crack', { dist: Math.sqrt(d2), sub: Math.hypot(b.vx, b.vy, b.vz) < 340 });
     }
     if (friendly) continue;
     for (const s of hitSpheres(a, sph)) {
@@ -69,6 +79,13 @@ export function updateBullets(dt, camPos) {
       stepBullet(b, sdt, b.w.drag); b.t += sdt;
       const h = segment(ax, ay, az, b.x, b.y, b.z);
       const ah = actorHit(b, ax, ay, az, b.x, b.y, b.z);
+      // vehicles: the steel body stops small arms; the rounds still wear it down
+      const vh = VEH.ray?.(ax, ay, az, b.x, b.y, b.z);
+      if (vh && (!h || vh.t < h.t) && (!ah || vh.t < ah.t)) {
+        VEH.hit?.(vh.v, b.w.cal, b.shooter);
+        impact(b, { x: vh.x, y: vh.y, z: vh.z, nx: vh.nx, ny: vh.ny, nz: vh.nz, obj: { veh: true }, mat: 'steel' }, camPos, false);
+        dead = true; continue;
+      }
       if (ah && (!h || ah.t < h.t)) {
         const x = ax + (b.x - ax) * ah.t, y = ay + (b.y - ay) * ah.t, z = az + (b.z - az) * ah.t;
         const sp = Math.hypot(b.vx, b.vy, b.vz), dist = Math.hypot(x - b.ox, z - b.oz);
@@ -125,7 +142,7 @@ function impact(b, h, camPos, through) {
     puff(h.x, h.y + 0.05, h.z, c, big, 1.3, h.nx * 0.6, 0.7, h.nz * 0.6);
     if (!through) puff(h.x, h.y + 0.1, h.z, c, big * 0.6, 0.7, h.nx * 1.4, 1.6, h.nz * 1.4);
   }
-  if (h.obj && mat !== 'water') hole(h.x, h.y, h.z, h.nx, h.ny, h.nz);
+  if (h.obj && !h.obj.veh && mat !== 'water') hole(h.x, h.y, h.z, h.nx, h.ny, h.nz);
   if (viewD < 120) sfx('impact', { mat, dist: viewD, delay: viewD / 343 });
   if (!through) bhooks.onImpact?.(b.shooter, { kind: 'miss', dist, time: b.t, speed, x: h.x, y: h.y, z: h.z });
 }

@@ -160,9 +160,9 @@ async function loadSamples() {
 export function setVolume(v) { audio.volume = v; if (master) master.gain.value = v; }
 
 // ---------------- the space around the listener: indoors? where are the hills and walls?
-const LIS = { x: 0, z: 0, yaw: 0 };
+const LIS = { x: 0, y: 0, z: 0, yaw: 0 };
 export function setListener(x, y, z, yaw, dt) {
-  LIS.x = x; LIS.z = z; LIS.yaw = yaw;
+  LIS.x = x; LIS.y = y; LIS.z = z; LIS.yaw = yaw;
   if (!ctx || (envT -= dt) > 0) return;
   envT = 1.2;
   const roof = segment(x, y + 0.1, z, x, y + 8, z);
@@ -217,10 +217,29 @@ function play(t, b, gain, dest, { rate = 1, lp = 0, verb = 0, echo = 0, room = 0
   sendTo(verbIn, verb); sendTo(echoIn, echo); sendTo(roomIn, room);
   s.start(t);
 }
+// where a sound comes from, relative to your head: x right, y up, z back (Web Audio's own axes)
+function localDir(at) {
+  const dx = at.x - LIS.x, dy = (at.y ?? LIS.y) - LIS.y, dz = at.z - LIS.z;
+  const c = Math.cos(LIS.yaw), s = Math.sin(LIS.yaw);
+  const right = dx * c - dz * s, fwd = -dx * s - dz * c, d = Math.hypot(dx, dy, dz) || 1;
+  return { x: right / d, y: dy / d, z: -fwd / d, fwd: fwd / d, d };
+}
+// a positioned voice: head-related filtering so you hear left/right, front/back and up/down,
+// and a little extra muffling for sounds behind you, the way the outer ear shades them
 function bus(opt) {
   const g = ctx.createGain(); g.gain.value = opt.vol ?? 1;
-  if (opt.pan !== undefined && ctx.createStereoPanner) { const pn = ctx.createStereoPanner(); pn.pan.value = Math.max(-1, Math.min(1, opt.pan)); g.connect(pn); pn.connect(master); }
-  else g.connect(master);
+  let dir = null;
+  if (opt.at) dir = localDir(opt.at);
+  else if (opt.pan !== undefined) { const p = Math.max(-1, Math.min(1, opt.pan)); dir = { x: p, y: 0, z: -Math.sqrt(Math.max(0, 1 - p * p)), fwd: 1 }; }
+  if (!dir) { g.connect(master); return g; }
+  let n = g;
+  if (dir.fwd < -0.2) { const f = ctx.createBiquadFilter(); f.type = 'highshelf'; f.frequency.value = 3500; f.gain.value = 9 * dir.fwd; n.connect(f); n = f; }
+  if (ctx.createPanner && !opt.cheap) {
+    const p = ctx.createPanner(); p.panningModel = 'HRTF'; p.distanceModel = 'linear'; p.rolloffFactor = 0; p.refDistance = 1; p.maxDistance = 1e6;
+    if (p.positionX) { p.positionX.value = dir.x; p.positionY.value = dir.y; p.positionZ.value = dir.z; } else p.setPosition(dir.x, dir.y, dir.z);
+    n.connect(p); p.connect(master);
+  } else if (ctx.createStereoPanner) { const pn = ctx.createStereoPanner(); pn.pan.value = dir.x; n.connect(pn); pn.connect(master); }
+  else n.connect(master);
   return g;
 }
 const pick = k => { const a = samples[k]; return a && a.length ? a[(Math.random() * a.length) | 0] : null; };
@@ -230,7 +249,9 @@ export function sfx(name, opt = {}) {
   if (!ctx) return;
   if (opt.vol !== undefined && opt.vol <= 0.01) return;
   const t = ctx.currentTime + (opt.delay || 0);
-  const out = (opt.vol !== undefined || opt.pan !== undefined) ? bus(opt) : master;
+  // a world position gives distance and direction for free
+  if (opt.at && opt.dist === undefined && !opt.near) opt.dist = Math.hypot(opt.at.x - LIS.x, opt.at.z - LIS.z);
+  const out = (opt.vol !== undefined || opt.pan !== undefined || opt.at) ? bus(opt) : master;
   switch (name) {
     case 'shot': {
       const L = opt.loud ?? 1, d = opt.dist ?? 0, supp = L < 0.5, cal = CAL[opt.cal] ? opt.cal : '5.56';
@@ -248,13 +269,31 @@ export function sfx(name, opt = {}) {
       break;
     }
     case 'crack': {
-      const d = opt.dist ?? 1;
-      if (opt.sub) { noise(t, 0.18, 1200, 2, 0.25, 'bandpass', out, 0.05, 500); break; } // a subsonic round whizzes
-      const s = ctx.createBufferSource(); s.buffer = crackBuf; s.playbackRate.value = 0.8 + Math.random() * 0.3;
-      const f = ctx.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 500;
-      const g = ctx.createGain(); g.gain.value = Math.min(1.2, 1 / Math.max(0.5, d)); s.connect(f); f.connect(g); g.connect(out);
-      const sg = ctx.createGain(); sg.gain.value = 0.3; f.connect(sg); sg.connect(echoIn); s.start(t);
-      noise(t + 0.002, 0.07, 1800, 1, 0.12, 'bandpass', out);
+      // a round passing you. d = how far it missed by (m). heavy = bigger bullet (0 small .. 1 for .50)
+      const d = Math.max(0.15, opt.miss ?? opt.dist ?? 1), heavy = opt.heavy ?? 0.3;
+      if (opt.sub) {
+        // subsonic: no crack, a fast whizz that drops in pitch as it goes by, only heard fairly close
+        const v = Math.min(0.9, 0.9 / Math.pow(d, 1.1));
+        if (v < 0.02) break;
+        noise(t, 0.16 + d * 0.02, 2600 - heavy * 900, 3, v * 0.6, 'bandpass', out, 0.03, 500);
+        tone(t, 0.14, 900 - heavy * 300, 260, v * 0.15, 'sine', out);
+        break;
+      }
+      // supersonic: the shock wave's N-wave. Closer = louder, sharper and brighter; further = softer, longer, duller.
+      const amp = Math.min(1.4, 1.1 / Math.pow(d, 0.8)) * (0.8 + heavy * 0.5);
+      const s = ctx.createBufferSource(); s.buffer = crackBuf;
+      s.playbackRate.value = (1.15 - heavy * 0.45) / (1 + Math.min(1.5, d * 0.12)) * (0.95 + Math.random() * 0.1);
+      const f = ctx.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 350 + 900 / (1 + d);
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = Math.max(2500, 16000 / (1 + d * 0.35));
+      const g = ctx.createGain(); g.gain.value = amp;
+      s.connect(f); f.connect(lp); lp.connect(g); g.connect(out);
+      const sg = ctx.createGain(); sg.gain.value = 0.25 + Math.min(0.4, d * 0.04); lp.connect(sg); sg.connect(echoIn); s.start(t);
+      // the air tearing just after the crack: strong when it's within a couple of metres
+      if (d < 4) noise(t + 0.003, 0.05 + d * 0.015, 3200 - d * 400, 1.2, Math.min(0.5, 0.4 / d), 'bandpass', out, 0.002, 900);
+      // a very close one leaves a brief ring in your ears
+      if (d < 0.8) tone(t + 0.01, 0.5, 6200 + Math.random() * 800, 6000, 0.03 * (1 - d), 'sine', out);
+      // bigger rounds thump the chest a little
+      if (heavy > 0.6 && d < 3) tone(t, 0.08, 120, 60, 0.25 * heavy / d, 'sine', out);
       break;
     }
     case 'rocket': {
@@ -267,9 +306,17 @@ export function sfx(name, opt = {}) {
     case 'boom': {
       const smp = pick('boom');
       let d = opt.dist ?? 20, tt = t, o2 = out;
-      if (opt.x !== undefined) { const dx = opt.x - LIS.x, dz = opt.z - LIS.z; d = Math.hypot(dx, dz); tt = t + d / 343; o2 = bus({ pan: (dx * Math.cos(LIS.yaw) - dz * Math.sin(LIS.yaw)) / Math.max(1, d) }); }
-      const v = Math.min(1.2, 120 / (60 + d));
-      play(tt, smp || boomBuffer(vari() % 2), v, o2, { lp: Math.max(600, 14000 * 80 / (80 + d)), verb: 0.8, echo: 1, room: 0.6 });
+      const big = opt.big || 1;
+      if (opt.x !== undefined) { const at = { x: opt.x, y: opt.y, z: opt.z }; d = Math.hypot(opt.x - LIS.x, opt.z - LIS.z); tt = t + d / 343; o2 = bus({ at }); }
+      const v = Math.min(1.2 + (big - 1) * 0.3, 120 * Math.sqrt(big) / (60 + d));
+      const lp = Math.max(500, 14000 * 80 / (80 + d));
+      play(tt, smp || boomBuffer(vari() % 2), v, o2, { rate: 1 / Math.pow(big, 0.25), lp, verb: 0.8 * big, echo: Math.min(1.6, big), room: 0.6 });
+      if (big > 1.3) {
+        // a rocket: deeper body, a second rolling thump and debris coming down after it
+        tone(tt, 0.9, 55, 28, Math.min(0.9, v * 0.7), 'sine', o2);
+        play(tt + 0.08, boomBuffer(1, 0.6), v * 0.45, o2, { rate: 0.7, lp: lp * 0.5, verb: 0.6, echo: 0.8 });
+        if (d < 120) for (let k = 0; k < 7; k++) noise(tt + 0.5 + Math.random() * 1.4, 0.06 + Math.random() * 0.1, 900 + Math.random() * 2500, 2, Math.min(0.12, 4 / (10 + d)), 'bandpass', o2);
+      }
       break;
     }
     case 'dryfire': tone(t, 0.04, 1800, 1200, 0.15, 'square', out); noise(t, 0.03, 3000, 3, 0.2, 'bandpass', out); break;
@@ -301,7 +348,7 @@ export function sfx(name, opt = {}) {
     case 'ui': tone(t, 0.06, 880, 660, 0.08, 'triangle', out); break;
     case 'throw': noise(t, 0.2, 700, 0.8, 0.2, 'bandpass', out, 0.05); tone(t, 0.03, 2400, 2000, 0.08, 'square', out); break;
     case 'clink': tone(t, 0.08, 2600 + Math.random() * 800, 2000, 0.08, 'triangle', out); break;
-    case 'smokepop': noise(t, 1.6, 2200, 0.5, 0.25, 'bandpass', out, 0.1); tone(t, 0.05, 300, 200, 0.2, 'square', out); break;
+    case 'smokepop': noise(t, 0.05, 1400, 2, 0.25, 'bandpass', out); noise(t + 0.04, 2.6, 2400, 0.5, 0.18, 'bandpass', out, 0.15, 1400); break; // a pop and a hiss: quiet, you only hear it close
     case 'hit': tone(t, 0.05, 1500, 1300, 0.18, 'triangle', out); break;
     case 'headshot': tone(t, 0.08, 2300, 2100, 0.22, 'triangle', out); tone(t + 0.02, 0.06, 3200, 3000, 0.1, 'sine', out); break;
     case 'killmark': tone(t, 0.12, 900, 880, 0.2, 'triangle', out); tone(t + 0.06, 0.14, 1350, 1300, 0.18, 'triangle', out); break;
@@ -321,3 +368,38 @@ function wind() {
   lfo.connect(lg); lg.connect(g.gain); lfo.start();
   s.connect(f); f.connect(g); g.connect(master); s.start();
 }
+
+// ---------------- vehicle engine: a running voice you steer every frame
+// rpm01 0 (idle) .. 1 (redline), load 0..1 (throttle), vol 0..1, at = world position
+export function engineVoice() {
+  if (!ctx) return null;
+  const o1 = ctx.createOscillator(), o2 = ctx.createOscillator(), o3 = ctx.createOscillator();
+  o1.type = 'sawtooth'; o2.type = 'square'; o3.type = 'sine';
+  const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.Q.value = 1.6; f.frequency.value = 300;
+  const g = ctx.createGain(); g.gain.value = 0;
+  const m2 = ctx.createGain(); m2.gain.value = 0.35; const m3 = ctx.createGain(); m3.gain.value = 0.9;
+  o1.connect(f); o2.connect(m2); m2.connect(f); o3.connect(m3); m3.connect(f); f.connect(g);
+  // tyres on the ground: a soft rumble that grows with speed
+  const rs = ctx.createBufferSource(); rs.buffer = noiseBuf; rs.loop = true;
+  const rf = ctx.createBiquadFilter(); rf.type = 'lowpass'; rf.frequency.value = 350; const rg = ctx.createGain(); rg.gain.value = 0;
+  rs.connect(rf); rf.connect(rg);
+  let pan = null;
+  if (ctx.createPanner) { pan = ctx.createPanner(); pan.panningModel = 'HRTF'; pan.distanceModel = 'linear'; pan.rolloffFactor = 0; g.connect(pan); rg.connect(pan); pan.connect(master); }
+  else { g.connect(master); rg.connect(master); }
+  const send = ctx.createGain(); send.gain.value = 0.15; g.connect(send); send.connect(echoIn);
+  for (const o of [o1, o2, o3]) o.start(); rs.start();
+  let dead = false;
+  return {
+    update(rpm01, load, speed, vol, at) {
+      if (dead) return;
+      const t = ctx.currentTime, hz = 26 + rpm01 * 95;
+      o1.frequency.setTargetAtTime(hz, t, 0.06); o2.frequency.setTargetAtTime(hz * 2.01, t, 0.06); o3.frequency.setTargetAtTime(hz * 0.5, t, 0.06);
+      f.frequency.setTargetAtTime(220 + load * 700 + rpm01 * 500, t, 0.08);
+      g.gain.setTargetAtTime(vol * (0.07 + load * 0.07 + rpm01 * 0.05), t, 0.08);
+      rg.gain.setTargetAtTime(vol * Math.min(0.12, speed * 0.006), t, 0.1);
+      if (pan && at) { const d = localDir(at); if (pan.positionX) { pan.positionX.setTargetAtTime(d.x, t, 0.05); pan.positionY.setTargetAtTime(d.y, t, 0.05); pan.positionZ.setTargetAtTime(d.z, t, 0.05); } else pan.setPosition(d.x, d.y, d.z); }
+    },
+    stop() { if (dead) return; dead = true; const t = ctx.currentTime; g.gain.setTargetAtTime(0, t, 0.1); rg.gain.setTargetAtTime(0, t, 0.1); setTimeout(() => { for (const o of [o1, o2, o3, rs]) try { o.stop(); } catch {} }, 600); },
+  };
+}
+export const listenerPos = () => LIS;

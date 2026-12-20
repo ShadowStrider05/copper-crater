@@ -5,6 +5,14 @@ import { heightAt, normalAt } from './terrain.js';
 import { segment } from './collide.js';
 import { actors, damage, chestPos } from './actors.js';
 import { explosionFx, smokeCloud, puff } from './fx.js';
+import { VEH } from './hitreg.js';
+import { aiCfg } from './ai.js';
+// a sound from a spot in the world, heard only within `range` metres
+function near(name, x, y, z, range, opt = {}) {
+  const L = aiCfg.listener; if (!L) return;
+  const d = Math.hypot(x - L.x, z - L.z); if (d > range) return;
+  sfx(name, { ...opt, vol: Math.pow(1 - d / range, 1.5) * (opt.vol ?? 1), at: { x, y, z }, near: true });
+}
 import { hitSpheres } from './actors.js';
 import { sfx } from './audio.js';
 
@@ -19,7 +27,7 @@ export function throwNade(owner, kind, o, dir, power = 1) {
   m.castShadow = true; m.position.copy(o); scene.add(m);
   const sp = 17 * power;
   nades.push({ owner, kind, m, x: o.x, y: o.y, z: o.z, vx: dir.x * sp, vy: dir.y * sp + 3.2, vz: dir.z * sp, fuse: kind === 'frag' ? 3.6 : 1.8, rest: 0 });
-  sfx('throw');
+  if (owner?.isPlayer) sfx('throw'); else near('throw', o.x, o.y, o.z, 15);
 }
 // where will a throw land? (used by the AI to pick a throw strength)
 export function throwPower(from, to) {
@@ -30,7 +38,9 @@ export function throwPower(from, to) {
 const _c = new THREE.Vector3();
 function blast(n) {
   const x = n.x, y = n.y, z = n.z, R = n.r || 10, D = n.dmg || 175;
-  explosionFx(x, y, z); sfx('boom', { x, y, z });
+  const big = n.kind === 'rocket' ? 2.4 : n.kind === 'gl' ? 1.25 : 1;
+  explosionFx(x, y, z, big); sfx('boom', { x, y, z, big });
+  VEH.blast?.(x, y, z, R, D, n.owner, n.kind || 'frag', n.hitVeh || null);
   for (const a of actors) {
     if (!a.alive) continue;
     const c = chestPos(a, _c), d = c.distanceTo(new THREE.Vector3(x, y, z));
@@ -74,10 +84,13 @@ function flyProjectile(n, dt) {
       for (const q of hitSpheres(a, sph)) if (Math.hypot(q[0] - n.x, q[1] - n.y, q[2] - n.z) < q[3] + 0.15) { hit = { x: n.x, y: n.y, z: n.z, obj: a }; break; }
       if (hit && hit.obj === a) break;
     }
+    // vehicles: a direct hit does far more than the blast alone
+    const vh = VEH.ray?.(ax, ay, az, n.x, n.y, n.z);
+    if (vh && (!hit || Math.hypot(vh.x - ax, vh.y - ay, vh.z - az) < Math.hypot(hit.x - ax, hit.y - ay, hit.z - az))) { hit = { x: vh.x, y: vh.y, z: vh.z }; n.hitVeh = vh.v; }
     if (hit || n.t > 8) {
       const armed = Math.hypot(n.x - n.ox, n.z - n.oz) > (n.kind === 'gl' ? 12 : 4);
       if (hit) { n.x = hit.x - n.vx * 0.002; n.y = hit.y - n.vy * 0.002; n.z = hit.z - n.vz * 0.002; }
-      if (armed) blast(n); else sfx('clink');
+      if (armed) blast(n); else near('clink', n.x, n.y, n.z, 25);
       return true;
     }
   }
@@ -103,7 +116,7 @@ export function updateNades(dt) {
           if (!h.obj) { const t = normalAt(n.x, n.z); nx = t.x; ny = t.y; nz = t.z; }
           const vn = n.vx * nx + n.vy * ny + n.vz * nz;
           n.vx = (n.vx - 1.6 * vn * nx) * 0.55; n.vy = (n.vy - 1.6 * vn * ny) * 0.45; n.vz = (n.vz - 1.6 * vn * nz) * 0.55;
-          if (Math.hypot(n.vx, n.vy, n.vz) > 2) sfx('clink');
+          if (Math.hypot(n.vx, n.vy, n.vz) > 2) near('clink', n.x, n.y, n.z, 20);
         }
         const g = heightAt(n.x, n.z); if (n.y < g + 0.05) { n.y = g + 0.05; if (n.vy < 0) n.vy *= -0.3; n.vx *= 0.8; n.vz *= 0.8; }
       }
@@ -112,7 +125,7 @@ export function updateNades(dt) {
     }
     if (n.fuse <= 0) {
       scene.remove(n.m);
-      if (n.kind === 'frag') blast(n); else { smokeCloud(n.x, n.y, n.z); sfx('smokepop'); }
+      if (n.kind === 'frag') blast(n); else { smokeCloud(n.x, n.y, n.z); near('smokepop', n.x, n.y, n.z, 22); }
       nades.splice(i, 1);
     }
   }

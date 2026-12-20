@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { actors, makeActor, spawnActor, hooks, NETF, defaultLoadout, startAction, revive, kill } from './actors.js';
 import { bhooks, fireBullet } from './bullets.js';
 import { thooks, throwNade, fireRocket } from './throwables.js';
-import { GAME, startNetClient, spawnRemote, placeRally, startRange, ATT_LIVES, DEF_LIVES, respawnAt } from './mode.js';
+import { GAME, startNetClient, spawnRemote, placeRally, startRange, ATT_LIVES, DEF_LIVES, HOLD, respawnAt } from './mode.js';
 import { setPointState, makeRallyMesh, removeMesh } from './objviz.js';
 import { MAPID, MAP } from './terrain.js';
 import { aiCfg, panOf } from './ai.js';
@@ -14,6 +14,7 @@ import { WEAPONS, build } from './data.js';
 import { sfx } from './audio.js';
 import { puff } from './fx.js';
 import { openHost, joinHost, PROTO } from './net.js';
+import { vehicles, packVehicle, vehicleById, spawnVehicle, forceId, enterSeat, leaveSeat, switchSeat, destroy, removeVehicle } from './vehicles.js';
 
 export const NET = { stats: { fire: 0, hit: 0, sp: 0, died: 0 }, role: null, hostId: null, status: '', peers: [], peer: null, myId: 0, ss: 0, matchName: '', name: 'Player' };
 let ME = null, UI = {};
@@ -125,17 +126,17 @@ function hostMsg(rec, m) {
     }
     case 'fire': {
       if (!a.alive || a.downed > 0) return;
-      const w = a.weps[m.s | 0], o = V(m.o), d = unit(m.d); if (!w || w.launcher || !d) return;
+      const w = m.s === 9 ? (a.veh?.seat === 1 ? a.veh.v.mg.w : null) : a.weps[m.s | 0], o = V(m.o), d = unit(m.d); if (!w || w.launcher || !d) return;
       if (o.distanceTo(new THREE.Vector3(a.p.x, a.p.y + 1.2, a.p.z)) > 4) return;
-      a.cur = m.s | 0; a.fireT = 0.7; NET.stats.fire++;
+      if (m.s !== 9) a.cur = m.s | 0; a.fireT = 0.7; NET.stats.fire++;
       fireBullet(a, o, d, w, { tracer: !!m.tr });
-      const L = aiCfg.listener; if (L) { const ld = Math.hypot(L.x - o.x, L.z - o.z); sfx('shot', { cal: w.def.cal, loud: w.loud, dist: Math.max(1, ld), delay: ld / 343, pan: panOf(L, o), pistol: !!w.def.pistol }); }
+      const L = aiCfg.listener; if (L) { const ld = Math.hypot(L.x - o.x, L.z - o.z); sfx('shot', { cal: w.def.cal, loud: w.loud, dist: Math.max(1, ld), delay: ld / 343, at: o, pistol: !!w.def.pistol }); }
       return;
     }
     case 'throw': {
       if (!a.alive || a.downed > 0) return;
       const o = V(m.o), d = unit(m.d); if (!d || o.distanceTo(new THREE.Vector3(a.p.x, a.p.y + 1.2, a.p.z)) > 4) return;
-      if (m.k === 'rk') { const w = a.weps[m.s | 0]; if (w?.launcher) { fireRocket(a, o, d, w); const L = aiCfg.listener; if (L) { const ld = Math.hypot(L.x - o.x, L.z - o.z); sfx(w.cal.rocket ? 'rocket' : 'gl', { dist: Math.max(1, ld), delay: ld / 343, pan: panOf(L, o), vol: Math.min(1, 60 / (30 + ld)) }); } } }
+      if (m.k === 'rk') { const w = a.weps[m.s | 0]; if (w?.launcher) { fireRocket(a, o, d, w); const L = aiCfg.listener; if (L) { const ld = Math.hypot(L.x - o.x, L.z - o.z); sfx(w.cal.rocket ? 'rocket' : 'gl', { dist: Math.max(1, ld), delay: ld / 343, at: o, vol: Math.min(1, 60 / (30 + ld)) }); } } }
       else if (m.k === 'frag' || m.k === 'smoke') throwNade(a, m.k, o, d, Math.max(0.2, Math.min(1.4, num(m.p, 1))));
       return;
     }
@@ -144,6 +145,20 @@ function hostMsg(rec, m) {
     case 'giveup': if (a.alive) kill(a); return;
     case 'spawn': if (!a.alive && (!a.anim || a.deadT > 4 || GAME.mode === 'front')) spawnRemote(a, Math.max(0, m.o | 0)); return;
     case 'rally': { const r = placeRally(a); send(rec, { t: 'msg', text: r || 'Spawn point placed' }); return; }
+    case 'veh': {
+      if (!a.alive || a.downed > 0) return;
+      if (m.a === 'in') { const v = vehicleById(m.id), i = m.s | 0; if (v && v.alive && i >= 0 && i < 4 && !v.seats[i] && Math.hypot(v.x - a.p.x, v.z - a.p.z) < 6) enterSeat(a, v, i); }
+      else if (m.a === 'out') leaveSeat(a);
+      else if (m.a === 'seat') { const i = m.s | 0; if (i >= 0 && i < 4) switchSeat(a, i); }
+      return;
+    }
+    case 'vs': { // the rider's computer says where the vehicle is (driver) or where the gun points (gunner)
+      const s = a.veh; if (!s || !Array.isArray(m.s)) return;
+      const q = m.s.map(x => num(x)), v = s.v;
+      if (s.seat === 0) v.net = { x: q[0], y: q[1], z: q[2], yaw: q[3], pitch: q[4], roll: q[5], speed: q[6], steer: q[7] };
+      if (s.seat === 1) { v.mg.yaw = q[8]; v.mg.pitch = q[9]; }
+      return;
+    }
     case 'bye': rec.peer.close(); return;
   }
 }
@@ -175,7 +190,8 @@ function hostTick(dt) {
   if ((snapT -= dt) <= 0) {
     snapT = 1 / 15;
     const A = actors.filter(a => a.anim || a.alive).map(packActor), g = gameState();
-    for (const r of NET.peers) if (r.actor) send(r, { t: 's', A, g, me: vitals(r.actor), S: shotQ.filter(s => s[0] !== r.actor.id) }, false);
+    const VV = vehicles.map(packVehicle);
+    for (const r of NET.peers) if (r.actor) send(r, { t: 's', A, g, V: VV, me: vitals(r.actor), S: shotQ.filter(s => s[0] !== r.actor.id) }, false);
     shotQ = [];
   }
   if ((boardT -= dt) <= 0) { boardT = 1; toAll({ t: 'b', r: actors.map(a => [a.id, a.kills, a.deaths, a.score, Number.isFinite(a.lives) ? a.lives : -1]) }); }
@@ -266,7 +282,7 @@ function clientMsg(m) {
 function farSound(kind, o, extra) {
   const L = aiCfg.listener; if (!L) return;
   const ld = Math.hypot(L.x - o.x, L.z - o.z);
-  sfx(kind, { dist: Math.max(1, ld), delay: ld / 343, pan: panOf(L, o), ...extra, ...(kind === 'shot' ? {} : { vol: Math.min(1, 60 / (30 + ld)) }) });
+  sfx(kind, { dist: Math.max(1, ld), delay: ld / 343, at: { x: o.x, y: o.y, z: o.z }, ...extra, ...(kind === 'shot' ? {} : { vol: Math.min(1, 60 / (30 + ld)) }) });
 }
 function snapshot(m) {
   const now = performance.now();
@@ -274,15 +290,47 @@ function snapshot(m) {
   // other people's shots: fly them here too, for tracers, impacts and cracks
   for (const s of m.S || []) {
     const a = puppets.get(s[0]); if (!a) continue;
-    const w = a.weps[s[7] | 0]; if (!w || w.launcher) continue;
+    const w = s[7] === 9 ? a.veh?.v.mg.w : a.weps[s[7] | 0]; if (!w || w.launcher) continue;
     const o = V([s[1], s[2], s[3]]), d = unit([s[4], s[5], s[6]]); if (!d) continue;
     fireBullet(a, o, d, w, { tracer: !!s[8] }); a.fireT = 0.7;
     if (w.flash > 0.2) { const z = o.clone().addScaledVector(d, 0.4); puff(z.x, z.y, z.z, 0xffc070, 0.35 * w.flash, 0.06, 0, 0, 0, true, 0.5); }
     farSound('shot', o, { cal: w.def.cal, loud: w.loud, pistol: !!w.def.pistol });
   }
   if (m.g) applyGame(m.g);
+  if (m.V) applyVehicles(m.V);
   if (m.me) applyMe(m.me);
 }
+function applyVehicles(list) {
+  const seen = new Set();
+  for (const e of list) {
+    if (!Array.isArray(e) || e.length < 17) continue;
+    const [id, team, x, y, z, yaw, pitch, roll, speed, steer, hp] = e.slice(0, 11).map((q, i) => i === 1 ? q : num(q)), occ = e.slice(11, 15), my = num(e[15]), mp = num(e[16]);
+    seen.add(id);
+    let v = vehicleById(id);
+    if (!v) { v = spawnVehicle(team === 'B' ? 'B' : 'A', x, z, yaw); forceId(v, id); Object.assign(v, { y, pitch, roll }); }
+    if (!v.alive) continue;
+    if (v.seats[0] !== ME) v.net = { x, y, z, yaw, pitch, roll, speed, steer };
+    if (v.seats[1] !== ME) { v.mg.yaw = my; v.mg.pitch = mp; }
+    v.hp = hp;
+    if (hp <= 0) { destroy(v); continue; }
+    // our own seat first, so changing seats doesn't throw us out
+    const mine = NET.myId ? occ.indexOf(NET.myId) : -1;
+    if (mine >= 0) {
+      const there = v.seats[mine]; if (there && there !== ME) leaveSeat(there, true);
+      if (ME.veh?.v !== v) { if (ME.alive && enterSeat(ME, v, mine)) UI.entered?.(v, mine); }
+      else if (ME.veh.seat !== mine) switchSeat(ME, mine);
+    } else if (ME.veh?.v === v) { leaveSeat(ME); UI.exited?.(); }
+    occ.forEach((aid, i) => {
+      const cur = v.seats[i]; if (cur === ME) return;
+      const want = aid && aid !== NET.myId ? puppets.get(aid) || null : null;
+      if (cur === want) return;
+      if (cur) leaveSeat(cur, true);
+      if (want && want.alive) { if (want.veh) leaveSeat(want, true); enterSeat(want, v, i); }
+    });
+  }
+  for (const v of [...vehicles]) if (!seen.has(v.id) && v.alive) removeVehicle(v);
+}
+export function netVeh(m) { NET.peer?.send({ t: 'veh', ...m }); }
 function applyGame(g) {
   snapG = g;
   const was = GAME.state;
@@ -292,7 +340,7 @@ function applyGame(g) {
   if (F && g.f) {
     if (g.f.a !== F.active && g.f.a > F.active) sfx(F.attTeam === ME.team ? 'win' : 'lose');
     F.active = g.f.a; F.rallyCd = g.f.cd;
-    g.f.p.forEach((q, i) => { const P = F.points[i]; if (!P) return; [P.held, P.status, P.att, P.def] = q; setPointState(i, i < F.active ? (F.attTeam === 'A' ? 'captured' : 'defended') : i === F.active ? 'active' : 'locked', P.held / 180, GAME.clock); });
+    g.f.p.forEach((q, i) => { const P = F.points[i]; if (!P) return; [P.held, P.status, P.att, P.def] = q; setPointState(i, i < F.active ? (F.attTeam === 'A' ? 'captured' : 'defended') : i === F.active ? 'active' : 'locked', P.held / HOLD, GAME.clock); });
     // spawn points: keep the markers in step with the host's list
     const want = new Map(g.f.r.map(r => [r[2], r]));
     F.rallies = F.rallies.filter(r => { if (want.has(r.n)) return true; removeMesh(r.mesh); return false; });
@@ -345,6 +393,7 @@ function clientTick(dt) {
   if ((sendT -= dt) <= 0 && ME.alive) {
     sendT = 1 / 30;
     const p = ME.p;
+    if (ME.veh && ME.veh.seat <= 1) { const v = ME.veh.v; NET.peer.send({ t: 'vs', s: [r2(v.x), r2(v.y), r2(v.z), r3(v.yaw), r3(v.pitch), r3(v.roll), r2(v.speed), r3(v.steer), r3(v.mg.yaw), r3(v.mg.pitch)] }, false); }
     NET.peer.send({ t: 'st', s: [r2(p.x), r2(p.y), r2(p.z), r3(p.yaw), r3(p.pitch || 0), r2(p.h), r2(p.eye), r2(p.lean || 0), r2(p.vx), r2(p.vz),
       (p.sprinting ? 1 : 0) | (p.onGround ? 2 : 0) | (Math.max(0, STANCES.indexOf(p.stance)) << 3), ME.cur | 0, NET.ss] }, false);
   }
@@ -358,8 +407,9 @@ function installHooks() {
   bhooks.onHit = (...args) => { if (NETF.client) return; origOnHit?.(...args); const [s, , zone, killed] = args; if (NET.role === 'host' && s?.remote) send(s.remote, { t: 'hit', z: zone, k: killed ? 1 : 0 }); };
   bhooks.onFire = (s, o, d, w, opts) => {
     if (!s) return;
-    if (NET.role === 'client' && s === ME) NET.peer.send({ t: 'fire', o: arr(o), d: arr(d), s: s.weps.indexOf(w), tr: opts?.tracer ? 1 : 0 });
-    else if (NET.role === 'host' && NET.peers.length) shotQ.push([s.id, r3(o.x), r3(o.y), r3(o.z), r3(d.x), r3(d.y), r3(d.z), s.weps.indexOf(w), opts?.tracer ? 1 : (s.ai ? 1 : 0)]);
+    const slot = w === s.veh?.v.mg.w ? 9 : s.weps.indexOf(w);
+    if (NET.role === 'client' && s === ME) NET.peer.send({ t: 'fire', o: arr(o), d: arr(d), s: slot, tr: opts?.tracer ? 1 : 0 });
+    else if (NET.role === 'host' && NET.peers.length) shotQ.push([s.id, r3(o.x), r3(o.y), r3(o.z), r3(d.x), r3(d.y), r3(d.z), slot, opts?.tracer ? 1 : (s.ai ? 1 : 0)]);
   };
   thooks.onThrow = (s, t) => {
     if (!s) return;

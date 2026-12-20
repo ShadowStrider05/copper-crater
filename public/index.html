@@ -96,6 +96,7 @@ button.ghost{background:transparent;border:1px solid #6b6450}
 #card{position:absolute;right:16px;bottom:120px;background:var(--panel);border-radius:8px;padding:8px 12px;font-size:15px;min-width:190px;display:none}
 #card b{color:var(--cu2);font-size:19px}
 #msg{position:absolute;left:50%;top:26%;transform:translateX(-50%);font-size:24px;font-weight:600;text-align:center;text-shadow:0 2px 4px #000;opacity:0;transition:opacity .4s}
+#vhud{position:absolute;left:50%;bottom:168px;transform:translateX(-50%);font:600 17px 'Barlow Condensed',sans-serif;letter-spacing:.5px;background:var(--panel);padding:4px 14px;border-radius:6px;display:none;white-space:nowrap}
 #hint{position:absolute;left:50%;bottom:128px;transform:translateX(-50%);font-size:18px;background:var(--panel);padding:4px 12px;border-radius:6px;display:none}
 #act{position:absolute;left:50%;bottom:160px;transform:translateX(-50%);width:220px;text-align:center;display:none;font-size:17px;text-shadow:0 1px 2px #000}
 #act .meter i{background:var(--cu2)}
@@ -132,7 +133,7 @@ button.ghost{background:transparent;border:1px solid #6b6450}
   <div id="dirs"><i></i><i></i><i></i><i></i></div>
   <div id="feed"></div>
   <div id="card"></div>
-  <div id="msg"></div><div id="hint"></div>
+  <div id="msg"></div><div id="hint"></div><div id="vhud"></div>
   <div id="act"><div id="actT"></div><div class="meter"><i id="actB"></i></div></div>
   <div id="oob">Return to the combat area<br><span id="oobT" style="font-size:20px;font-weight:500"></span></div>
   <div id="equip"></div>
@@ -195,7 +196,7 @@ button.ghost{background:transparent;border:1px solid #6b6450}
       <div id="vote" style="display:none;margin-bottom:14px" class="mode"><h3>Vote for your squad leader</h3><p>The squad leader places the spawn points your team respawns on. Until the first one is placed, nobody who dies can come back. Placing a third removes the oldest.</p><div class="guns" id="voteList"></div></div>
       <div class="mode" style="margin-bottom:14px"><label>Map<select id="mapSel"></select><span></span></label><p class="note" id="mapBlurb"></p></div>
       <div class="modes" id="modeCards">
-        <div class="mode"><h3>Frontline</h3><p>Six capture points about a kilometre apart, from a farm to the far end of the map. Attackers must hold each point for 3 minutes in total, and time already held is kept if they're pushed off. Attackers get 25 lives each and respawn on their squad leader's spawn points. Defenders get 50 lives each and respawn behind the point.</p>
+        <div class="mode"><h3>Frontline</h3><p>Six capture points about a kilometre apart, from a farm to the far end of the map. Attackers must hold each point for 30 seconds in total, and time already held is kept if they're pushed off. Attackers get 25 lives each and respawn on their squad leader's spawn points. Defenders get 50 lives each and respawn behind the point.</p>
           <label>Side<select id="fside"><option value="att">Attack</option><option value="def">Defend</option></select><span></span></label>
           <label>Difficulty<select id="fdiff"><option value="0.75">Recruit</option><option value="1" selected>Regular</option><option value="1.3">Veteran</option></select><span></span></label>
           <label>Team size<select id="fsize"><option value="6">6 v 6</option><option value="8" selected>8 v 8</option></select><span></span></label>

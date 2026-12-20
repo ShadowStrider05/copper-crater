@@ -428,14 +428,14 @@ export class Brain {
       fireRocket(a, o.clone().addScaledVector(rd, 0.6), rd, L);
       const am2 = a.ammo[li]; if (am2.mag > 0) am2.mag--; else am2.reserve--;
       this.rocketCd = clock + 10 + Math.random() * 8; a.fireT = 1;
-      const Lr = aiCfg.listener; if (Lr) { const ld = Math.hypot(Lr.x - o.x, Lr.z - o.z); sfx(L.cal.rocket ? 'rocket' : 'gl', { dist: Math.max(1, ld), delay: ld / 343, pan: panOf(Lr, o), vol: Math.min(1, 60 / (30 + ld)) }); }
+      const Lr = aiCfg.listener; if (Lr) { const ld = Math.hypot(Lr.x - o.x, Lr.z - o.z); sfx(L.cal.rocket ? 'rocket' : 'gl', { dist: Math.max(1, ld), delay: ld / 343, at: o, vol: Math.min(1, 60 / (30 + ld)) }); }
       this.cool = 1.2; return;
     }
     fireBullet(a, o, dir, w); am.mag--; a.fireT = 0.7;
     const mzl = o.clone().addScaledVector(dir, 0.4);
     if (w.flash > 0.2) puff(mzl.x, mzl.y, mzl.z, 0xffc070, 0.35 * w.flash, 0.06, 0, 0, 0, true, 0.5);
     const L = aiCfg.listener;
-    if (L) { const ld = Math.hypot(L.x - o.x, L.z - o.z); sfx('shot', { cal: w.def.cal, loud: w.loud, dist: Math.max(1, ld), delay: ld / 343, pan: panOf(L, o), pistol: !!w.def.pistol }); }
+    if (L) { const ld = Math.hypot(L.x - o.x, L.z - o.z); sfx('shot', { cal: w.def.cal, loud: w.loud, dist: Math.max(1, ld), delay: ld / 343, at: o, pistol: !!w.def.pistol }); }
     const mode = w.def.bolt ? 'bolt' : w.def.pump ? 'pump' : d > 90 ? 'tap' : 'burst';
     this.cool = 60 / w.rpm;
     if (mode === 'bolt') { this.cool = w.def.bolt + 0.5; this.burst = 0; }
@@ -477,7 +477,7 @@ function engageRange(a) {
   return 130;
 }
 export function panOf(L, o) { const dx = o.x - L.x, dz = o.z - L.z, d = Math.hypot(dx, dz) || 1; return Math.max(-1, Math.min(1, (dx * Math.cos(L.yaw) - dz * Math.sin(L.yaw)) / d)); }
-function at(a, delay = 0) { const L = aiCfg.listener; if (!L) return { delay, vol: 0 }; const d = Math.hypot(L.x - a.p.x, L.z - a.p.z); return { delay, vol: Math.max(0, 1 - d / 25), pan: panOf(L, a.p) }; }
+function at(a, delay = 0) { const L = aiCfg.listener; if (!L) return { delay, vol: 0 }; const d = Math.hypot(L.x - a.p.x, L.z - a.p.z); return { delay, vol: Math.max(0, 1 - d / 25), at: { x: a.p.x, y: a.p.y + 0.3, z: a.p.z }, cheap: true }; }
 let perceiveBudget = 0, pathBudget = 0;
 export function tickAI(dt) { clock += dt; perceiveBudget = 4; pathBudget = 1; for (const a of actors) if (a.ai && a.alive) a.ai.update(dt); } // at most 4 soldiers look around per frame
 export function clearIntel() { intel.A.clear(); intel.B.clear(); clock = 0; }

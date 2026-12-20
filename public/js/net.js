@@ -3,10 +3,10 @@
 // Nothing here runs a match: see netgame.js for that.
 
 const ICE = [{ urls: 'stun:stun.cloudflare.com:3478' }, { urls: 'stun:stun.l.google.com:19302' }];
-export const PROTO = 1; // bump when host and joiner must run the same build
+export const PROTO = 2; // bump when host and joiner must run the same build
 
 // the match list lives on its own small Cloudflare service; the page tells us where (same site when it doesn't)
-const API = (globalThis.CC_LOBBY || location.origin).replace(/\/$/, '');
+const API = (globalThis.CC_LOBBY || globalThis.location?.origin || '').replace(/\/$/, '');
 const wsUrl = q => API.replace(/^http/, 'ws') + '/api/ws?' + q;
 
 // is the server list reachable from this page? (it isn't inside the Claude artifact, only on the website)

@@ -9,12 +9,14 @@ import { actors, makeActor, updateVitals, animate, wep, ammo, speedMul, kill, re
 import { VM, gunScene, gunCam, equip, updateViewmodel, lookLag, landImpulse, zeroDist, fireMode, zoomOf, scoped, vmCamera } from './viewmodel.js';
 import { updateBullets, bhooks } from './bullets.js';
 import { updateNades } from './throwables.js';
-import { updateFx } from './fx.js';
+import { updateFx, fxHooks } from './fx.js';
+import { segment } from './collide.js';
+import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSeat, switchSeat, aimGun, fireGun, SEATS, VSTAT } from './vehicles.js';
 import { tickAI, indexFoliage, aiCfg } from './ai.js';
 import { GAME, initModes, startRange, startTDM, startFront, castVote, placeRally, spawnOptions, teamLives, attackers, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
 import { buildNav } from './nav.js';
 import { initAudio, sfx, setVolume, setListener } from './audio.js';
-import { NET, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName } from './netgame.js';
+import { NET, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh } from './netgame.js';
 import { onlineAvailable, listMatches, PROTO } from './net.js';
 
 const $ = id => document.getElementById(id);
@@ -413,7 +415,7 @@ function drawBoard() {
   if (GAME.state === 'end' && playing) { playing = false; document.exitPointerLock?.(); }
 }
 function reviveTarget() {
-  if (!ME.alive || ME.downed > 0) return null;
+  if (!ME.alive || ME.downed > 0 || ME.veh) return null;
   let best = null;
   for (const a of actors) if (a !== ME && a.team === ME.team && a.alive && a.downed > 0 && Math.hypot(a.p.x - P.x, a.p.z - P.z) < 1.8) best = a;
   return best;
@@ -440,6 +442,7 @@ hooks.onHurtPlayer = (a, info, dmg) => { sfx('hurt', { vol: Math.min(1, dmg / 40
 const fovFor = z => 2 * Math.atan(Math.tan(S.fov * Math.PI / 360) / z) * 180 / Math.PI;
 let bobT = 0, shake = 0, deathCam = 0;
 function placeCamera(dt) {
+  if (ME.veh && ME.alive) return followCam(dt);
   const rx = Math.cos(P.yaw), rz = -Math.sin(P.yaw);
   const hs = Math.hypot(P.vx, P.vz);
   if (P.onGround && hs > 0.5 && !P.slide) bobT += dt * hs * 1.7;
@@ -459,6 +462,69 @@ function placeCamera(dt) {
   aiCfg.listener = { x: camera.position.x, z: camera.position.z, yaw: P.yaw };
   setListener(camera.position.x, camera.position.y, camera.position.z, P.yaw, dt);
 }
+
+// ---------- vehicles: driving, the roof gun, the follow camera
+const VIN = { throttle: 0, steer: 0, brake: false };
+let vehPressT = -9; // the press that got you in doesn't also get you out
+const vctl = {
+  get me() { return ME; },
+  // who works out where a vehicle goes: its driver's computer (the host's when nobody is driving)
+  simulates: v => NET.role === 'client' ? v.seats[0] === ME : !(v.seats[0] && v.seats[0].remote),
+  inputFor: v => v.seats[0] === ME ? VIN : { throttle: 0, steer: 0, brake: !v.seats[0] },
+};
+const _cd = new THREE.Vector3();
+function vehicleControls(dt) {
+  const s = ME.veh, v = s.v, drv = s.seat === 0;
+  VIN.throttle = drv ? (K('fwd') ? 1 : 0) - (K('back') ? 1 : 0) : 0;
+  VIN.steer = drv ? (K('right') ? 1 : 0) - (K('left') ? 1 : 0) : 0;
+  VIN.brake = drv && K('jump');
+  if (s.seat === 1) {
+    // the roof gun follows the camera: aim at whatever is under the crosshair
+    camera.getWorldDirection(_cd);
+    const o = camera.position, fx = o.x + _cd.x * 900, fy = o.y + _cd.y * 900, fz = o.z + _cd.z * 900;
+    const h = segment(o.x + _cd.x * 9, o.y + _cd.y * 9, o.z + _cd.z * 9, fx, fy, fz);
+    aimGun(v, h ? h.x : fx, h ? h.y : fy, h ? h.z : fz, dt);
+    if (fireGun(v, ME, dt, mouseL)) { sfx('shot', { cal: '7.62', loud: 1.25 }); shake = Math.min(0.45, shake + 0.035); }
+  } else fireGun(v, ME, dt, false);
+  const want = KP('slot1') ? 0 : KP('slot2') ? 1 : KP('slot3') ? 2 : KP('plate') ? 3 : -1;
+  if (want >= 0 && want !== s.seat) { if (isClient()) netVeh({ a: 'seat', s: want }); else if (switchSeat(ME, want)) msg(SEATS[want].name, 1); else msg('That seat is taken', 1); }
+  if (KP('use') && time - vehPressT > 0.3) { if (isClient()) netVeh({ a: 'out' }); else { leaveSeat(ME); equip(ME, ME.cur || 0); } }
+}
+const camV = new THREE.Vector3(); let camInit = false;
+function followCam(dt) {
+  const v = ME.veh.v, cp = Math.cos(P.pitch), dist = ME.veh.seat === 1 ? 6 : 7.5;
+  const tx = v.x, ty = v.y + 2.1, tz = v.z;
+  let x = tx + Math.sin(P.yaw) * cp * dist, y = ty - Math.sin(P.pitch) * dist + 0.4, z = tz + Math.cos(P.yaw) * cp * dist;
+  y = Math.max(y, heightAt(x, z) + 0.7);
+  if (!camInit) { camV.set(x, y, z); camInit = true; } else camV.lerp(new THREE.Vector3(x, y, z), Math.min(1, dt * 14));
+  shake = Math.max(0, shake - dt * 2);
+  const sh = shake * 0.02;
+  camera.position.copy(camV);
+  camera.rotation.set(P.pitch + (Math.random() - .5) * sh, P.yaw + (Math.random() - .5) * sh, 0);
+  const target = fovFor(1) + Math.min(10, Math.abs(v.speed) * 0.25);
+  if (Math.abs(camera.fov - target) > 0.01) { camera.fov += (target - camera.fov) * Math.min(1, dt * 4); camera.updateProjectionMatrix(); }
+  sky.position.copy(camera.position);
+  followSun(v.x, v.y, v.z);
+  aiCfg.listener = { x: camera.position.x, z: camera.position.z, yaw: P.yaw };
+  setListener(camera.position.x, camera.position.y, camera.position.z, P.yaw, dt);
+}
+function vehicleHud() {
+  const s = ME.veh, el = $('vhud');
+  if (!s || !ME.alive) {
+    camInit = false;
+    if (el.style.display !== 'none') el.style.display = 'none';
+    // prompt when standing next to one
+    if (ME.alive && ME.downed <= 0 && !reviveTarget()) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); $('hint').style.display = 'block'; setT('hint', i < 0 ? `${VSTAT.name} · no free seats` : `Press ${kn('use')} to get in ${VSTAT.name} (${SEATS[i].name.toLowerCase()})`); } }
+    return;
+  }
+  const v = s.v;
+  el.style.display = 'block';
+  setT('vhud', `${VSTAT.name} · ${SEATS[s.seat].name} · ${Math.round(Math.abs(v.speed) * 3.6)} km/h · armour ${Math.max(0, Math.round(v.hp / VSTAT.hp * 100))}%` + (s.seat === 1 ? ` · ${v.mg.reload > 0 ? 'reloading' : v.mg.ammo + ' rounds'}` : ''));
+  $('xh').style.opacity = s.seat === 1 ? 0.9 : 0; $('xh').style.transform = 'scale(1)';
+  $('hint').style.display = 'block';
+  setT('hint', (s.seat === 0 ? `${kn('fwd')} ${kn('left')} ${kn('back')} ${kn('right')} drive · ${kn('jump')} handbrake · ` : s.seat === 1 ? 'Mouse aims and fires the roof gun · ' : '') + `${kn('use')} get out · 1 2 3 4 change seat`);
+}
+fxHooks.blast = (x, y, z, b) => { const d = Math.hypot(camera.position.x - x, camera.position.z - z); shake = Math.min(1.2, shake + Math.max(0, 1 - d / (20 * b)) * 0.45 * b); };
 
 // ---------- loop
 let last = performance.now(), time = 0, fHold = 0, lodT = 0;
@@ -505,7 +571,9 @@ function frame(now) {
       if (rt && K('use')) { rt.reviveT = (rt.reviveT || 0) + dt; rt.revivedBy = ME; ME.reviving = rt; inp.f = inp.b = inp.l = inp.r = false; if (rt.reviveT >= 4) { rt.reviveT = 0; revive(rt, ME); ME.reviving = null; } }
       else { if (ME.reviving) ME.reviving.reviveT = 0; ME.reviving = null; }
       if (KP('rally') && GAME.mode === 'front') { const r = placeRally(ME); if (r) msg(r, 1.6); }
-      const ev = updatePlayer(P, inp, dt);
+      // get in a vehicle with F (reviving a teammate comes first)
+      if (!ME.veh && ME.downed <= 0 && !rt && KP('use')) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); if (i < 0) msg('No free seats', 1); else if (isClient()) netVeh({ a: 'in', id: nv.id, s: i }); else if (enterSeat(ME, nv, i)) msg(`${VSTAT.name} · ${SEATS[i].name}`, 1.4); vehPressT = time; } }
+      const ev = ME.veh ? (vehicleControls(dt), []) : updatePlayer(P, inp, dt);
       for (const e of ev) {
         if (e.type === 'step') sfx('step', e);
         else if (e.type === 'land') { sfx('land', e); landImpulse(e.speed); }
@@ -518,14 +586,15 @@ function frame(now) {
       if (ME.oobT > 6) { ME.oobT = 0; if (GAME.mode === 'tdm') kill(ME, { weapon: 'Left the area' }); else { $('fade').style.opacity = 1; setTimeout(() => { respawnPlayer(); $('fade').style.opacity = 0; }, 350); } }
     }
     placeCamera(dt);
-    updateViewmodel(ME, dt, camera, inp, {});
+    if (!ME.veh) updateViewmodel(ME, dt, camera, inp, {});
     updateBullets(dt, camera.position);
     updateNades(dt);
     if (!isClient()) { for (const a of actors) updateVitals(a, dt); tickAI(dt); updateMode(dt); }
     netTick(dt);
-    updateHud(dt);
+    updateVehicles(dt, vctl);
+    updateHud(dt); vehicleHud();
     pressed.clear(); firePressed = false; wheel = 0;
-  } else { placeCamera(dt); netTick(dt); if (GAME.state === 'end') updateHud(dt); }
+  } else { placeCamera(dt); netTick(dt); updateVehicles(dt, vctl); if (GAME.state === 'end') updateHud(dt); }
   updateFx(dt);
   for (const a of actors) if (a !== ME) animate(a, dt, a.ai ? a.ai.aimPitch : (a.netPitch || 0));
   const t1 = performance.now();
@@ -535,7 +604,7 @@ function frame(now) {
   renderer.info.reset(); renderer.clear();
   renderer.render(scene, camera);
   renderer.clearDepth();
-  if (!scoped(ME) && ME.alive) renderer.render(gunScene, gunCam);
+  if (!scoped(ME) && ME.alive && !ME.veh) renderer.render(gunScene, gunCam);
   if (S.perf) perfTick(dt, t1 - t0, performance.now() - t1);
 }
 
@@ -546,6 +615,8 @@ const netUI = {
   msg: (t, secs) => msg(t, secs),
   joined: m => { started = true; hudMode(); $('board').style.display = 'none'; resume(); msg(`Joined ${m.mode === 'tdm' ? 'Team Deathmatch' : 'Frontline'} · ${TEAMS[m.team].name}`, 3); },
   spawned: () => equip(ME, 0),
+  entered: (v, i) => msg(`${VSTAT.name} · ${SEATS[i].name}`, 1.4),
+  exited: () => equip(ME, ME.cur || 0),
   left: why => { started = false; hudMode(); pause(); netUI.status(why); msg(why, 4); refreshList(); },
 };
 function netOff() { if (isClient()) leave(); stopHosting(); }

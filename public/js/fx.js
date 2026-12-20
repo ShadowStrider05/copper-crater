@@ -21,7 +21,7 @@ export const TEX = {
 
 // ---- puffs (sprites)
 const puffs = [];
-for (let i = 0; i < 260; i++) {
+for (let i = 0; i < 420; i++) {
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: TEX.soft, transparent: true, depthWrite: false }));
   s.visible = false; s.userData = { life: 0 }; scene.add(s); puffs.push(s);
 }
@@ -61,13 +61,34 @@ export function bloodHit(x, y, z, dx, dy, dz, big = 1) {
 // ---- explosions
 export const flashes = [];
 const boomLight = new THREE.PointLight(0xffa050, 0, 40, 2); scene.add(boomLight);
-export function explosionFx(x, y, z) {
-  for (let k = 0; k < 10; k++) puff(x, y + 0.3, z, 0xffa040, 0.8 + Math.random() * 1.2, 0.35, (Math.random() - .5) * 8, Math.random() * 6, (Math.random() - .5) * 8, true, 2.4);
-  for (let k = 0; k < 12; k++) puff(x, y + 0.5, z, k % 2 ? 0x4a4038 : 0x6a5e50, 1.4 + Math.random() * 1.5, 2.5 + Math.random() * 2, (Math.random() - .5) * 4, 1 + Math.random() * 3, (Math.random() - .5) * 4, false, 2.5);
-  for (let k = 0; k < 16; k++) puff(x, y + 0.3, z, 0x3a3026, 0.15, 1.2, (Math.random() - .5) * 18, 4 + Math.random() * 10, (Math.random() - .5) * 18, false, 0.6, 14);
-  boomLight.position.set(x, y + 1.5, z); boomLight.intensity = 400;
-  decal(holeMat, x, heightAt(x, z), z, 0, 1, 0, 2.6, 160);
+// big = 1 for a hand grenade, ~1.25 for a 40 mm grenade, ~2.4 for a rocket, ~3 for a vehicle going up
+export const fxHooks = { blast: null }; // (x, y, z, big) => camera shake etc.
+const fires = [], rings = [];
+const ringMat = new THREE.MeshBasicMaterial({ color: 0xfff0d0, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide });
+const ringGeo = new THREE.RingGeometry(0.85, 1, 40).rotateX(-Math.PI / 2);
+const rnd = (a = 1) => (Math.random() - .5) * 2 * a;
+export function explosionFx(x, y, z, big = 1) {
+  const b = big, n = k => Math.round(k * Math.min(2.6, b));
+  // the fireball: a bright core and rolling orange-red flame
+  for (let k = 0; k < n(10); k++) puff(x + rnd(0.4 * b), y + 0.3 + Math.random() * 0.6 * b, z + rnd(0.4 * b), k % 3 ? 0xffa040 : 0xffe0a0, (0.8 + Math.random() * 1.2) * b, 0.3 + 0.18 * b, rnd(4 * b), Math.random() * 4 * b, rnd(4 * b), true, 2.4);
+  if (b > 1.2) for (let k = 0; k < n(8); k++) { const a = Math.random() * 6.28, s = 6 + Math.random() * 8; puff(x, y + 0.6, z, k % 2 ? 0xff7a2a : 0xffb050, 0.9 * b, 0.5 + Math.random() * 0.35, Math.cos(a) * s, 2 + Math.random() * 5, Math.sin(a) * s, true, 2.2); }
+  // black and brown smoke: a column that keeps rising for big blasts
+  for (let k = 0; k < n(12); k++) puff(x + rnd(0.6 * b), y + 0.5 + Math.random() * b, z + rnd(0.6 * b), k % 2 ? 0x3a332c : 0x5a5046, (1.4 + Math.random() * 1.5) * b, 2.5 + Math.random() * 2 * b, rnd(2 * b), 1 + Math.random() * 3 * b, rnd(2 * b), false, 2.5);
+  // dust thrown out along the ground by the shock wave
+  for (let k = 0; k < n(10); k++) { const a = Math.random() * 6.28, s = 8 + Math.random() * 10 * b; puff(x, y + 0.2, z, 0x8a7a62, 0.8 * b, 0.9 + Math.random() * 0.6, Math.cos(a) * s, 0.4 + Math.random(), Math.sin(a) * s, false, 3); }
+  // dirt and debris arcing out, and bright sparks
+  for (let k = 0; k < n(16); k++) puff(x, y + 0.3, z, 0x3a3026, 0.12 + Math.random() * 0.1 * b, 1.2 + Math.random() * 0.5, rnd(9 * b), 4 + Math.random() * 10 * Math.sqrt(b), rnd(9 * b), false, 0.6, 14);
+  for (let k = 0; k < n(12); k++) puff(x, y + 0.4, z, 0xffd070, 0.06 + Math.random() * 0.05, 0.7 + Math.random() * 0.6, rnd(12 * b), 3 + Math.random() * 9, rnd(12 * b), true, 0.2, 12);
+  // shock ring
+  if (b > 1.1) { let r = rings.find(q => !q.m.visible); if (!r) { r = { m: new THREE.Mesh(ringGeo, ringMat.clone()) }; scene.add(r.m); rings.push(r); } r.m.position.set(x, heightAt(x, z) + 0.15, z); r.m.visible = true; r.t = 0; r.b = b; }
+  // things keep burning for a while after a big one
+  if (b > 1.2) fires.push({ x, y: Math.max(y, heightAt(x, z)), z, t: 0, life: 3 + 2.5 * b, b, acc: 0 });
+  boomLight.position.set(x, y + 1.5, z); boomLight.intensity = 400 * b * b; boomLight.distance = 40 * b;
+  decal(holeMat, x, heightAt(x, z), z, 0, 1, 0, 2.6 * Math.sqrt(b) * (b > 1.5 ? 1.4 : 1), 160);
+  fxHooks.blast?.(x, y, z, b);
 }
+// a fire that keeps going on its own (a burning wreck); returns a handle with .stop()
+export function burn(x, y, z, b = 1.5, life = 30) { const f = { x, y, z, t: 0, life, b, acc: 0, steady: true }; fires.push(f); return f; }
 
 // ---- smoke clouds (block AI sight)
 export const smokes = [];
@@ -103,6 +124,18 @@ export function updateFx(dt) {
   }
   for (const m of decals) if (m && m.visible && (m.userData.life -= dt) <= 0) m.visible = false;
   boomLight.intensity *= Math.pow(0.0005, dt * 2);
+  for (const r of rings) if (r.m.visible) { r.t += dt; const k = r.t / 0.35; if (k >= 1) { r.m.visible = false; continue; } r.m.scale.setScalar(1 + k * 9 * r.b); r.m.material.opacity = 0.55 * (1 - k); }
+  for (let i = fires.length - 1; i >= 0; i--) {
+    const f = fires[i]; f.t += dt;
+    if (f.t > f.life) { fires.splice(i, 1); continue; }
+    const fade = f.steady ? Math.min(1, (f.life - f.t) / 5) : 1 - f.t / f.life;
+    f.acc += dt * (f.steady ? 14 : 22) * fade;
+    while (f.acc > 1) {
+      f.acc--;
+      if (Math.random() < 0.6) puff(f.x + rnd(0.8 * f.b), f.y + 0.2 + Math.random() * 0.4, f.z + rnd(0.8 * f.b), Math.random() < 0.5 ? 0xff8a30 : 0xffc060, (0.35 + Math.random() * 0.45) * f.b * fade + 0.15, 0.45 + Math.random() * 0.3, rnd(0.4), 2 + Math.random() * 2, rnd(0.4), true, 1.4);
+      else puff(f.x + rnd(0.5 * f.b), f.y + 1 + Math.random(), f.z + rnd(0.5 * f.b), Math.random() < 0.5 ? 0x26221e : 0x3a342c, (0.9 + Math.random()) * f.b, 3 + Math.random() * 3, rnd(0.6) + 0.5, 2 + Math.random() * 1.5, rnd(0.6), false, 3);
+    }
+  }
   for (let i = smokes.length - 1; i >= 0; i--) {
     const c = smokes[i]; c.t += dt;
     c.r = Math.min(7, 0.5 + c.t * 2.2) * (c.t > c.life - 5 ? Math.max(0.2, (c.life - c.t) / 5) : 1);

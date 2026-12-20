@@ -243,6 +243,7 @@ export function speedMul(a) {
 export function animate(a, dt, aimPitch) {
   const b = a.body, p = a.p, an = a.anim;
   if (a.isPlayer) return;
+  if (a.veh && a.alive) return; // riding: vehicles.js poses them
   if (!an) { b.root.visible = false; return; } // not deployed yet (e.g. during the squad-leader vote)
   b.root.position.set(p.x, p.y, p.z);
   b.root.rotation.y = p.yaw;
