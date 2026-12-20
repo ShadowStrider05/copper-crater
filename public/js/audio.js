@@ -8,7 +8,7 @@
 import { heightAt } from './terrain.js';
 import { segment } from './collide.js';
 
-let natural = null, mic = null, roomTone = null, roomOutG = null;
+let natural = null, mic = null, roomTone = null, roomOutG = null, earsLP = null, earsG = null, ringG = null, ringO = null;
 let ctx = null, master = null, noiseBuf = null, verbOut = null, verbIn = null, roomIn = null, echoIn = null, crackBuf = null;
 export const audio = { volume: 0.8, mic: false };
 const samples = {}, rendered = new Map();
@@ -132,8 +132,13 @@ export function initAudio() {
   const mlp = ctx.createBiquadFilter(); mlp.type = 'lowpass'; mlp.frequency.value = 9500;
   const clip = ctx.createWaveShaper(); const cv = new Float32Array(1024); for (let i = 0; i < 1024; i++) { const x = i / 511.5 - 1; cv[i] = Math.tanh(x * 3.2) / Math.tanh(3.2); } clip.curve = cv; clip.oversample = '2x';
   const pre = ctx.createGain(); pre.gain.value = 1.6;
-  master.connect(natural); natural.connect(comp);
-  master.connect(pre); pre.connect(mhp); mhp.connect(mpk); mpk.connect(clip); clip.connect(mlp); mlp.connect(mic); mic.connect(comp);
+  // your ears: muffled and ringing after a blast or a hit to the head, silent when you're dead
+  earsLP = ctx.createBiquadFilter(); earsLP.type = 'lowpass'; earsLP.frequency.value = 20000; earsLP.Q.value = 0.4;
+  earsG = ctx.createGain(); master.connect(earsLP); earsLP.connect(earsG);
+  ringO = ctx.createOscillator(); ringO.frequency.value = 4700; ringG = ctx.createGain(); ringG.gain.value = 0;
+  const ringO2 = ctx.createOscillator(); ringO2.frequency.value = 4718; ringO.connect(ringG); ringO2.connect(ringG); ringG.connect(comp); ringO.start(); ringO2.start();
+  earsG.connect(natural); natural.connect(comp);
+  earsG.connect(pre); pre.connect(mhp); mhp.connect(mpk); mpk.connect(clip); clip.connect(mlp); mlp.connect(mic); mic.connect(comp);
   comp.connect(ctx.destination); setMicStyle(audio.mic);
   noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
   const nd = noiseBuf.getChannelData(0); for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
@@ -426,6 +431,8 @@ export function sfx(name, opt = {}) {
     case 'clink': tone(t, 0.08, 2600 + Math.random() * 800, 2000, 0.08, 'triangle', out); break;
     case 'smokepop': noise(t, 0.05, 1400, 2, 0.25, 'bandpass', out); noise(t + 0.04, 2.6, 2400, 0.5, 0.18, 'bandpass', out, 0.15, 1400); break; // a pop and a hiss: quiet, you only hear it close
     case 'hit': tone(t, 0.05, 1500, 1300, 0.18, 'triangle', out); break;
+    case 'helmet': { // a round glancing off your own helmet: a hard metallic clang right in your head
+      noise(t, 0.02, 5000, 1, 1.0, 'highpass', out); tone(t, 0.9, 2650, 2600, 0.45, 'triangle', out); tone(t, 0.7, 4130, 4100, 0.3, 'sine', out); tone(t, 0.5, 6350, 6300, 0.18, 'sine', out); tone(t, 0.12, 180, 90, 0.6, 'sine', out); break; }
     case 'headshot': tone(t, 0.08, 2300, 2100, 0.22, 'triangle', out); tone(t + 0.02, 0.06, 3200, 3000, 0.1, 'sine', out); break;
     case 'killmark': tone(t, 0.12, 900, 880, 0.2, 'triangle', out); tone(t + 0.06, 0.14, 1350, 1300, 0.18, 'triangle', out); break;
     case 'hurt': noise(t, 0.12, 400, 0.6, 0.5, 'lowpass', out); tone(t, 0.1, 120, 60, 0.4, 'sine', out); break;
@@ -505,3 +512,12 @@ const one = k => samples[k]?.[0] || null;
 const OCC = new Set(['shot', 'boom', 'rocket', 'gl', 'impact', 'flesh', 'step']);
 // 'mic' = sound as a body camera hears it; 'ears' = natural
 export function setMicStyle(on) { audio.mic = !!on; if (!ctx || !mic) return; const t = ctx.currentTime; mic.gain.setTargetAtTime(on ? 0.75 : 0, t, 0.05); natural.gain.setTargetAtTime(on ? 0 : 1, t, 0.05); }
+
+// muffle 0 (normal) .. 1 (almost deaf), ring 0..1 (tinnitus level); dead = total silence
+export function setEars(muffle, ring, dead = false) {
+  if (!ctx || !earsLP) return;
+  const t = ctx.currentTime, m = Math.max(0, Math.min(1, muffle));
+  earsLP.frequency.setTargetAtTime(dead ? 200 : 20000 * Math.pow(1 - m, 2.2) + 280, t, 0.05);
+  earsG.gain.setTargetAtTime(dead ? 0 : 1 - m * 0.82, t, dead ? 0.12 : 0.05);
+  ringG.gain.setTargetAtTime(dead ? 0 : Math.max(0, Math.min(1, ring)) * 0.05, t, 0.08);
+}

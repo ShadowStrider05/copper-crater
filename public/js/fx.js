@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { scene } from './world.js';
 import { heightAt } from './terrain.js';
+import { segment } from './collide.js';
 
 function radial(stops, size = 64) {
   const c = document.createElement('canvas'); c.width = c.height = size; const x = c.getContext('2d');
@@ -51,8 +52,13 @@ export function bloodDrop(x, z, size = 0.18, y) {
   decal(bloodMat, x + (Math.random() - .5) * 0.2, h, z + (Math.random() - .5) * 0.2, 0, 1, 0, size * (0.6 + Math.random() * 0.8), 70);
 }
 export function bloodHit(x, y, z, dx, dy, dz, big = 1) {
-  for (let k = 0; k < 3; k++) puff(x, y, z, 0x7a0c08, 0.15 * big + Math.random() * 0.12, 0.45, dx * 2 + (Math.random() - .5), dy * 2 + Math.random(), dz * 2 + (Math.random() - .5), false, 1.2, 4);
-  puff(x, y, z, 0x5a0806, 0.35 * big, 0.7, 0, 0.1, 0, false, 1.4);
+  // a spray out of the back of the wound, a red mist, and droplets that fall
+  for (let k = 0; k < 7; k++) puff(x, y, z, k % 2 ? 0x7a0c08 : 0x8e1208, 0.08 * big + Math.random() * 0.12, 0.5 + Math.random() * 0.3, dx * (3 + Math.random() * 3) + (Math.random() - .5) * 1.5, dy * 2 + Math.random() * 1.5, dz * (3 + Math.random() * 3) + (Math.random() - .5) * 1.5, false, 0.8, 9);
+  puff(x, y, z, 0x6a0806, 0.45 * big, 0.9, dx * 0.8, 0.1, dz * 0.8, false, 1.8);
+  puff(x - dx * 0.1, y, z - dz * 0.1, 0x7a0c08, 0.2 * big, 0.35, -dx * 1.5, 0.5, -dz * 1.5, false, 1.2, 4); // entry side
+  // splatter on a wall just behind them
+  const h = segment(x, y, z, x + dx * 2.5, y + dy * 2.5, z + dz * 2.5);
+  if (h && h.obj) decal(bloodMat, h.x, h.y, h.z, h.nx, h.ny, h.nz, 0.35 * big + Math.random() * 0.35, 80);
   // spatter on the ground behind
   const gx = x + dx * (1 + Math.random() * 1.5), gz = z + dz * (1 + Math.random() * 1.5);
   bloodDrop(gx, gz, 0.35 * big);
@@ -67,8 +73,21 @@ const fires = [], rings = [];
 const ringMat = new THREE.MeshBasicMaterial({ color: 0xfff0d0, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide });
 const ringGeo = new THREE.RingGeometry(0.85, 1, 40).rotateX(-Math.PI / 2);
 const rnd = (a = 1) => (Math.random() - .5) * 2 * a;
-export function explosionFx(x, y, z, big = 1) {
+export function explosionFx(x, y, z, big = 1, style = '') {
   const b = big, n = k => Math.round(k * Math.min(2.6, b));
+  if (style === 'frag') {
+    // a hand grenade: a sharp white flash, a short dirty pop, grey-black smoke and dirt; almost no flame
+    puff(x, y + 0.4, z, 0xfff4e0, 2.2, 0.07, 0, 0, 0, true, 0.6);
+    for (let k = 0; k < 3; k++) puff(x + rnd(0.3), y + 0.3, z + rnd(0.3), 0xffb060, 0.6 + Math.random() * 0.4, 0.1, rnd(3), Math.random() * 3, rnd(3), true, 1.8);
+    for (let k = 0; k < 14; k++) puff(x + rnd(0.6), y + 0.3 + Math.random() * 0.6, z + rnd(0.6), k % 2 ? 0x45423e : 0x2c2a27, 1.1 + Math.random() * 1.2, 2.2 + Math.random() * 2.2, rnd(2.2), 0.8 + Math.random() * 2.2, rnd(2.2), false, 2.6);
+    for (let k = 0; k < 10; k++) { const a = Math.random() * 6.28, s = 6 + Math.random() * 8; puff(x, y + 0.2, z, 0x8a7a62, 0.6, 0.8 + Math.random() * 0.5, Math.cos(a) * s, 0.4 + Math.random(), Math.sin(a) * s, false, 2.6); }
+    for (let k = 0; k < 18; k++) puff(x, y + 0.3, z, 0x3a3026, 0.1 + Math.random() * 0.08, 1 + Math.random() * 0.5, rnd(10), 3 + Math.random() * 9, rnd(10), false, 0.5, 14);
+    for (let k = 0; k < 16; k++) puff(x, y + 0.4, z, 0xffe0a0, 0.04 + Math.random() * 0.04, 0.25 + Math.random() * 0.25, rnd(22), 2 + Math.random() * 10, rnd(22), true, 0.1, 6);
+    boomLight.position.set(x, y + 1.2, z); boomLight.intensity = 500; boomLight.distance = 30;
+    decal(holeMat, x, heightAt(x, z), z, 0, 1, 0, 2.2, 160);
+    fxHooks.blast?.(x, y, z, 1);
+    return;
+  }
   // the fireball: a bright core and rolling orange-red flame
   for (let k = 0; k < n(10); k++) puff(x + rnd(0.4 * b), y + 0.3 + Math.random() * 0.6 * b, z + rnd(0.4 * b), k % 3 ? 0xffa040 : 0xffe0a0, (0.8 + Math.random() * 1.2) * b, 0.3 + 0.18 * b, rnd(4 * b), Math.random() * 4 * b, rnd(4 * b), true, 2.4);
   if (b > 1.2) for (let k = 0; k < n(8); k++) { const a = Math.random() * 6.28, s = 6 + Math.random() * 8; puff(x, y + 0.6, z, k % 2 ? 0xff7a2a : 0xffb050, 0.9 * b, 0.5 + Math.random() * 0.35, Math.cos(a) * s, 2 + Math.random() * 5, Math.sin(a) * s, true, 2.2); }

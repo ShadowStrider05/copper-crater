@@ -15,7 +15,7 @@ const tracerGeo = new THREE.BoxGeometry(0.03, 0.03, 1); tracerGeo.translate(0, 0
 const tracerMats = new Map();
 const tracerMat = c => { let m = tracerMats.get(c); if (!m) tracerMats.set(c, m = new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, fog: false })); return m; };
 const SURF = { grass: 0x8a7a56, dirt: 0x8a6a48, gravel: 0xb0a690, rock: 0x9a9284, water: 0xdfe8ec, ground: 0x8a7a56 };
-const PEN = { wood: 1, hay: 0.5, fence: 1, concrete: 5, sand: 7, steel: 99, rock: 99 };
+const PEN = { wood: 1, hay: 0.5, fence: 1, concrete: 3, sand: 7, steel: 99, rock: 99 }; // how hard each material is to punch through (thickness x this vs the round's pen)
 let tcount = 0;
 
 // shooter: actor or null; w: weapon stats from data.build

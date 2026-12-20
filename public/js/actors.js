@@ -4,12 +4,12 @@ import { scene } from './world.js';
 import { makePlayer, R as PR } from './player.js';
 import { build, TEAMS, EQUIP, WEAPONS, loadWeight, weightMul } from './data.js';
 import { makeGun } from './gunmodel.js';
-import { bloodDrop, bloodHit } from './fx.js';
+import { bloodDrop, bloodHit, puff } from './fx.js';
 import { heightAt } from './terrain.js';
 import { bakeChildren, bakeTree } from './bake.js';
 
 export const actors = [];
-export const hooks = { onKill: null, onDown: null, onHurtPlayer: null, onHurtRemote: null, onRevive: null, onNetRevive: null, onNetGiveUp: null };
+export const hooks = { onKill: null, onDown: null, onHurtPlayer: null, onHurtRemote: null, onRevive: null, onNetRevive: null, onNetGiveUp: null, onGore: null };
 // online: a joining player's game only draws what the host decides (damage, deaths, revives happen on the host)
 export const NETF = { client: false };
 let nextId = 1;
@@ -113,6 +113,7 @@ export function spawnActor(a, x, z, yaw) {
   a.cur = 0;
   a.body.root.rotation.set(0, 0, 0); a.body.root.visible = !a.isPlayer;
   a.body.helm.visible = true;
+  for (const l of a.body.legs) { l.thigh.visible = true; l.knee.visible = true; } for (const ar of a.body.arms) { ar.sh.visible = true; ar.el.visible = true; }
   a.anim = { phase: 0, fall: 0, fallDir: 1 };
   a.spawnSeq = (a.spawnSeq || 0) + 1;
 }
@@ -151,7 +152,7 @@ export function damage(a, info) {
   const cal = info.cal || {};
   if (zone === 'head') {
     const face = Math.random() < 0.35;
-    if (a.helmet > 0 && !face && !cal.heavy && !info.explosive) { dmg *= 0.3; a.helmet = 0; a.body.helm.visible = false; a.flash = 0.5; }
+    if (a.helmet > 0 && !face && !cal.heavy && !info.explosive) { dmg *= 0.3; a.helmet = 0; a.body.helm.visible = false; a.flash = 0.5; info.helmetHit = true; }
     else { dmg *= 3.4; head = true; }
   } else if (zone === 'chest' || zone === 'belly') {
     if (Math.random() < 0.18) { zone = 'arm'; dmg *= 0.7; a.armHurt = 1; }
@@ -166,7 +167,19 @@ export function damage(a, info) {
   if (a.isPlayer) hooks.onHurtPlayer?.(a, info, dmg); else if (a.remote) hooks.onHurtRemote?.(a, info, dmg);
   if (a.ai) a.ai.hurt(info);
   if (a.hp <= 0) {
-    if (a.downed > 0 || head || dmg > 95 || (info.explosive && dmg > 70) || Math.random() < 0.12) kill(a, info, head);
+    if (a.downed > 0 || head || dmg > 95 || (info.explosive && dmg > 70) || Math.random() < 0.12) {
+      kill(a, info, head);
+      // a close blast or a heavy round (.50, .338) through an arm or leg can take the limb off
+      const heavyLimb = (cal.dmg || 0) >= 150 && (zone === 'arm' || zone === 'leg');
+      if (!a.alive && ((info.explosive && dmg > 110) || heavyLimb)) {
+        const parts = [];
+        if (heavyLimb) parts.push(limbFor(a, zone, info));
+        else { const n = dmg > 220 ? 2 : 1; const all = ['legL', 'legR', 'armL', 'armR', 'shinL', 'shinR']; for (let k = 0; k < n; k++) parts.push(all[(Math.random() * all.length) | 0]); }
+        const dir = info.dir || { x: 0, y: 0.3, z: 0 };
+        for (const pt of new Set(parts)) sever(a, pt, dir);
+        hooks.onGore?.(a, [...new Set(parts)], dir);
+      }
+    }
     else down(a, info);
   }
   return dmg;
@@ -184,6 +197,41 @@ export function kill(a, info = a.lastHitBy || {}, head = false) {
   if (info.dir) { const fwdx = -Math.sin(a.p.yaw), fwdz = -Math.cos(a.p.yaw); a.anim.fallDir = (info.dir.x * fwdx + info.dir.z * fwdz) > 0 ? 1 : -1; }
   for (let k = 0; k < 3; k++) bloodDrop(a.p.x, a.p.z, 0.5);
   hooks.onKill?.(a, info.attacker || a.lastAttacker, info, head);
+}
+
+// ---------- severed limbs
+// which limb a bullet went through: the side it hit, and a whole limb or just the lower part
+function limbFor(a, zone, info) {
+  const rx = Math.cos(a.p.yaw), rz = -Math.sin(a.p.yaw);
+  const side = info.x !== undefined ? ((info.x - a.p.x) * rx + (info.z - a.p.z) * rz > 0 ? 'R' : 'L') : (Math.random() < 0.5 ? 'L' : 'R');
+  return (zone === 'leg' ? (Math.random() < 0.5 ? 'leg' : 'shin') : 'arm') + side;
+}
+const gibs = [];
+export function sever(a, part, dir) {
+  const b = a.body, i = part.endsWith('L') ? 0 : 1;
+  const g = part.startsWith('leg') ? b.legs[i].thigh : part.startsWith('shin') ? b.legs[i].knee : b.arms[i].sh;
+  if (!g.visible || !b.root.parent) return;
+  b.root.updateMatrixWorld(true);
+  const piece = g.clone(true); piece.visible = true;
+  g.matrixWorld.decompose(piece.position, piece.quaternion, piece.scale);
+  scene.add(piece); g.visible = false;
+  const wp = piece.position;
+  for (let k = 0; k < 6; k++) puff(wp.x, wp.y, wp.z, 0x7a0c08, 0.2 + Math.random() * 0.2, 0.6, (dir.x || 0) * 4 + (Math.random() - .5) * 3, 1 + Math.random() * 3, (dir.z || 0) * 4 + (Math.random() - .5) * 3, false, 1.2, 6);
+  bloodDrop(wp.x, wp.z, 0.7);
+  gibs.push({ m: piece, vx: (dir.x || 0) * 6 + (Math.random() - .5) * 3, vy: 3 + Math.random() * 3, vz: (dir.z || 0) * 6 + (Math.random() - .5) * 3, sx: (Math.random() - .5) * 12, sz: (Math.random() - .5) * 12, t: 0, rest: false });
+  if (gibs.length > 40) { const o = gibs.shift(); o.m.parent?.remove(o.m); }
+}
+export function updateGibs(dt) {
+  for (let i = gibs.length - 1; i >= 0; i--) {
+    const g = gibs[i]; g.t += dt;
+    if (g.t > 40) { g.m.parent?.remove(g.m); gibs.splice(i, 1); continue; }
+    if (g.rest) continue;
+    g.vy -= 9.8 * dt; const p = g.m.position; p.x += g.vx * dt; p.y += g.vy * dt; p.z += g.vz * dt;
+    g.m.rotation.x += g.sx * dt; g.m.rotation.z += g.sz * dt;
+    if (Math.random() < dt * 20) puff(p.x, p.y, p.z, 0x6a0a06, 0.08, 0.5, 0, 0, 0, false, 1, 3);
+    const h = heightAt(p.x, p.z) + 0.06;
+    if (p.y < h) { p.y = h; if (g.vy < -2) { g.vy *= -0.25; g.vx *= 0.5; g.vz *= 0.5; bloodDrop(p.x, p.z, 0.3); } else { g.rest = true; g.m.rotation.x = Math.PI / 2 * Math.sign(g.m.rotation.x || 1); bloodDrop(p.x, p.z, 0.55); } }
+  }
 }
 
 // ---------- vitals, actions, revive
@@ -218,7 +266,7 @@ export function updateVitals(a, dt) {
     if (a.bleed < 0.7 && a.downed <= 0) a.bleed = Math.max(0, a.bleed - dt * 0.012);
     const moving = Math.hypot(a.p.vx, a.p.vz);
     a.dropT -= dt * (0.6 + a.bleed * 1.6) * (moving > 0.3 ? 1.6 : 0.5);
-    if (a.dropT <= 0) { a.dropT = 0.35 + Math.random() * 0.4; bloodDrop(a.p.x, a.p.z, 0.08 + Math.min(0.2, a.bleed * 0.06), groundY(a)); }
+    if (a.dropT <= 0) { a.dropT = 0.14 + Math.random() * 0.22 / (1 + a.bleed); bloodDrop(a.p.x, a.p.z, 0.1 + Math.min(0.3, a.bleed * 0.08), groundY(a)); if (a.downed > 0 || a.bleed > 2) bloodDrop(a.p.x, a.p.z, 0.25, groundY(a)); }
     if (a.hp <= 0 && a.downed <= 0) { a.hp = 0; down(a, a.lastHitBy || {}); }
   }
   if (a.downed > 0) {

@@ -17,7 +17,7 @@ import { hitSpheres } from './actors.js';
 import { sfx } from './audio.js';
 
 export const nades = [];
-export const thooks = { onBlast: null, onThrow: null };
+export const thooks = { onBlast: null, onThrow: null, onConcuss: null };
 const fragGeo = new THREE.SphereGeometry(0.05, 10, 8), smokeGeo = new THREE.CylinderGeometry(0.035, 0.035, 0.13, 10);
 const fragMat = new THREE.MeshStandardMaterial({ color: 0x3e4a2e, roughness: 0.7 }), smokeMat = new THREE.MeshStandardMaterial({ color: 0x8a8a80, roughness: 0.7 });
 
@@ -50,14 +50,18 @@ function blast(n) {
   const soft = n.hitMat && ['grass', 'dirt', 'sand', 'water', 'ground', 'hay'].includes(n.hitMat), hard = n.hitMat && ['concrete', 'rock', 'steel', 'vehicle'].includes(n.hitMat);
   if (soft) { R *= 0.75; L *= 0.8; } else if (hard) { R *= 1.25; }
   // a thermobaric round in a room fills the whole room
-  const room = kind === 'tbx' ? indoors(x, y, z) : null;
+  const handFrag = !W && (n.kind || 'frag') === 'frag';
+  const room = kind === 'tbx' || handFrag ? indoors(x, y, z) : null;
   const big = W ? W.big : n.kind === 'rocket' ? 2.4 : n.kind === 'gl' ? 1.25 : 1;
-  explosionFx(x, y, z, big); sfx('boom', { x, y, z, big, kind: kind === 'tbx' ? 'vehicle' : n.kind || 'frag' });
+  // a hand grenade is a sharp flash and grey-black smoke; the fragments do the work
+  explosionFx(x, y, z, big, handFrag ? 'frag' : ''); sfx('boom', { x, y, z, big, kind: kind === 'tbx' ? 'vehicle' : n.kind || 'frag' });
   if (kind === 'tbx') { for (let k = 0; k < 3; k++) explosionFx(x + (Math.random() - .5) * 6, y + 1 + Math.random() * 2, z + (Math.random() - .5) * 6, 1.6); }
   VEH.blast?.(x, y, z, R, D, n.owner, n.kind || 'frag', n.hitVeh || null, W);
+  if (handFrag) { fragGrenade(n, x, y, z, room); thooks.onBlast?.(x, y, z); return; }
   for (const a of actors) {
     if (!a.alive) continue;
     const c = chestPos(a, _c), d = c.distanceTo(new THREE.Vector3(x, y, z));
+    if (a.isPlayer) thooks.onConcuss?.(Math.max(0, 1 - d / (R * 1.3)) * (segment(x, y + 0.3, z, c.x, c.y, c.z) ? 0.5 : 1), x, z);
     if (d < R + 12) a.supp = Math.min(1, a.supp + (1 - d / (R + 12)) * 0.9);
     const sameRoom = room && d < 16 && indoors(a.p.x, a.p.y, a.p.z) === room;
     if (d > R && !sameRoom) continue;
@@ -71,6 +75,38 @@ function blast(n) {
     damage(a, { zone: Math.random() < 0.5 ? 'chest' : 'leg', dmg, explosive: true, attacker: n.owner, weapon: n.wname || 'Frag grenade', dist: d, dir: { x: (c.x - x) / dl, y: 0.3, z: (c.z - z) / dl }, x: c.x, y: c.y, z: c.z });
   }
   thooks.onBlast?.(x, y, z);
+}
+
+// A fragmentation grenade (M67 / F1 class): deadly within ~5 m, casualties to ~15 m, stray pieces further.
+// Each person is hit by a random number of fragments: many up close, gaps opening up with distance.
+// Lying flat shrinks what they can hit; solid cover between stops them; a closed room bounces them around.
+const ZONES = [['leg', 0.3], ['chest', 0.32], ['arm', 0.15], ['belly', 0.13], ['head', 0.1]];
+const zonePick = () => { let r = Math.random(); for (const [z, p] of ZONES) if ((r -= p) <= 0) return z; return 'chest'; };
+function poisson(l) { if (l <= 0) return 0; if (l > 30) return Math.round(l); const L = Math.exp(-l); let k = 0, p = 1; do { k++; p *= Math.random(); } while (p > L); return k - 1; }
+function fragGrenade(n, x, y, z, room) {
+  const P = new THREE.Vector3(x, y, z);
+  for (const a of actors) {
+    if (!a.alive) continue;
+    const c = chestPos(a, _c), d = c.distanceTo(P);
+    if (a.isPlayer) thooks.onConcuss?.(Math.max(0, 1 - d / 14) * (segment(x, y + 0.3, z, c.x, c.y, c.z) ? 0.45 : 1), x, z);
+    if (d < 30) a.supp = Math.min(1, a.supp + (1 - d / 30) * 0.9);
+    if (d > 100) continue;
+    if (n.owner && n.owner.team === a.team && a !== n.owner) continue; // no friendly fire
+    const blocked = !!segment(x, y + 0.3, z, c.x, c.y, c.z);
+    const sameRoom = room && d < 12 && indoors(a.p.x, a.p.y, a.p.z) === room;
+    const lying = a.p.stance === 'prone' || a.downed > 0, sil = lying ? 0.3 : a.p.h < 1.5 ? 0.65 : 1;
+    // expected fragment hits on someone standing: ~8 at 4 m, ~4 at 6 m, ~1.4 at 10 m, ~0.6 at 15 m
+    let lam = (d <= 15 ? 140 / (d * d + 2) : 0.62 * Math.exp(-(d - 15) / 3) + 0.04 * (1 - (d - 15) / 85)) * sil; // past 15 m: the odd heavy piece (fuse, casing) still flies a long way
+    if (blocked) lam *= sameRoom ? 0.4 : 0.04; else if (sameRoom) lam *= 1.6;
+    const dl = Math.max(0.1, d), dir = { x: (c.x - x) / dl, y: 0.15, z: (c.z - z) / dl };
+    // the blast itself only matters right on top of it
+    if (d < 2.5 && !blocked) damage(a, { zone: 'chest', dmg: 130 * (1 - d / 2.5), explosive: true, attacker: n.owner, weapon: 'Frag grenade', dist: d, dir, x: c.x, y: c.y, z: c.z });
+    const hits = Math.min(14, poisson(lam));
+    for (let k = 0; k < hits && a.alive; k++) {
+      const zone = lying && Math.random() < 0.5 ? 'head' : zonePick();
+      damage(a, { zone, dmg: 20 + Math.random() * 22, cal: { armor: 0.7 }, attacker: n.owner, weapon: 'Frag grenade', dist: d, dir, x: c.x + (Math.random() - .5) * 0.4, y: c.y + (Math.random() - .5) * 0.6, z: c.z + (Math.random() - .5) * 0.4 });
+    }
+  }
 }
 
 // rockets and 40 mm grenades: fly until they hit something, then explode

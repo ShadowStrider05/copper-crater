@@ -5,10 +5,10 @@ import { buildLayout, props, TDM } from './layout.js';
 import { scene, sky, followSun, buildTerrain, buildVegetation, buildProps, updateGrass, resetGrass, updateTargets, updateLOD, wind, gfx, sun } from './world.js';
 import { updatePlayer } from './player.js';
 import { WEAPONS, PRIMARIES, SECONDARIES, PISTOLS, OPTICS, ATTACH, TEAMS, build, loadWeight, weightMul } from './data.js';
-import { actors, makeActor, updateVitals, animate, wep, ammo, speedMul, kill, revive, setLoadout, hooks } from './actors.js';
+import { actors, makeActor, updateVitals, animate, wep, ammo, speedMul, kill, revive, setLoadout, hooks, updateGibs } from './actors.js';
 import { VM, gunScene, gunCam, equip, updateViewmodel, lookLag, landImpulse, zeroDist, fireMode, zoomOf, scoped, vmCamera } from './viewmodel.js';
 import { updateBullets, bhooks } from './bullets.js';
-import { updateNades } from './throwables.js';
+import { updateNades, thooks } from './throwables.js';
 import { updateFx, fxHooks } from './fx.js';
 import { segment } from './collide.js';
 import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSeat, switchSeat, aimGun, fireGun, SEATS, VSTAT, localOf } from './vehicles.js';
@@ -16,7 +16,7 @@ import { toggleMap, updateMap } from './bigmap.js';
 import { tickAI, indexFoliage, aiCfg } from './ai.js';
 import { GAME, initModes, startRange, startTDM, startFront, castVote, placeRally, spawnOptions, teamLives, attackers, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
 import { buildNav } from './nav.js';
-import { initAudio, sfx, setVolume, setListener, startAmbience, setMicStyle } from './audio.js';
+import { initAudio, sfx, setVolume, setListener, startAmbience, setMicStyle, setEars } from './audio.js';
 import { NET, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh } from './netgame.js';
 import { onlineAvailable, listMatches, PROTO } from './net.js';
 
@@ -438,7 +438,50 @@ bhooks.onTarget = (s, h) => { if (s === ME) showCard(h); };
 bhooks.onImpact = (s, h) => { if (s === ME && GAME.mode === 'range') showCard(h); };
 GAME.beforeRespawn = () => { setLoadout(ME, { ...LO }); equip(ME, 0); };
 GAME.onPlayerKill = (v, head, downed) => msg(downed ? `Downed ${v.name}` : `Killed ${v.name}${head ? ' · headshot' : ''}`, 1.6);
-hooks.onHurtPlayer = (a, info, dmg) => { sfx('hurt', { vol: Math.min(1, dmg / 40) }); if (!info.explosive && dmg > 0) sfx('flesh', { dist: 0.4 }); shake = Math.min(1, shake + dmg / 60); };
+hooks.onHurtPlayer = (a, info, dmg) => {
+  sfx('hurt', { vol: Math.min(1, dmg / 40) }); if (!info.explosive && dmg > 0) sfx('flesh', { dist: 0.4 }); shake = Math.min(1, shake + dmg / 60);
+  // the side of your head it came from
+  const side = info.dir ? sideOf(P.x - info.dir.x, P.z - info.dir.z) : null;
+  if (info.helmetHit) { sfx('helmet'); concuss(0.5 + Math.random() * 0.25, side); }
+  else if (info.zone === 'head') concuss(0.9, side);
+  if (dmg > 0) bloodScreen(Math.min(1, dmg / 45));
+};
+// ---------- knocks to the head, blasts and dying: what you see and hear
+const SENSE = { muffle: 0, ring: 0, muffleRate: 0.3, ringRate: 0.1, eyeL: 0, eyeR: 0, rateL: 0.2, rateR: 0.2, blur: 0, blood: 0, black: 0, t: 0 };
+function sideOf(x, z) { const rx = Math.cos(P.yaw), rz = -Math.sin(P.yaw); return (x - P.x) * rx + (z - P.z) * rz > 0 ? 'R' : 'L'; }
+// lvl 0..1: how hard it rattled you. Hearing goes dull and rings; a hard knock can black out the eye on that side.
+// Each comes back at its own pace: sometimes quickly, sometimes slowly.
+function concuss(lvl, side) {
+  if (lvl <= 0.03 || !ME.alive) return;
+  SENSE.muffle = Math.max(SENSE.muffle, Math.min(1, lvl * 1.05)); SENSE.ring = Math.max(SENSE.ring, Math.min(1, lvl * 1.2));
+  SENSE.muffleRate = 0.1 + Math.random() * 0.25; SENSE.ringRate = 0.04 + Math.random() * 0.1;
+  SENSE.blur = Math.max(SENSE.blur, lvl * 0.9);
+  shake = Math.min(1.4, shake + lvl * 0.8);
+  if (lvl > 0.42) { const s = side || (Math.random() < 0.5 ? 'L' : 'R'); SENSE['eye' + s] = Math.max(SENSE['eye' + s], Math.min(1, (lvl - 0.25) * 1.5)); SENSE['rate' + s] = Math.random() < 0.5 ? 0.3 + Math.random() * 0.4 : 0.05 + Math.random() * 0.07; }
+}
+thooks.onConcuss = (lvl, x, z) => concuss(lvl, sideOf(x, z));
+function bloodScreen(k) {
+  const box = $('bloodScr'); SENSE.blood = Math.min(1, SENSE.blood + k);
+  for (let i = 0; i < 1 + Math.round(k * 3); i++) {
+    const d = document.createElement('i'), edge = Math.random() < 0.5, sz = 12 + Math.random() * 22;
+    d.style.cssText = `left:${edge ? (Math.random() < 0.5 ? -4 : 78) + Math.random() * 26 : Math.random() * 90}%;top:${edge ? Math.random() * 85 : (Math.random() < 0.5 ? -4 : 70) + Math.random() * 30}%;width:${sz}vmin;height:${sz * (0.7 + Math.random() * 0.6)}vmin;transform:rotate(${Math.random() * 360}deg)`;
+    box.appendChild(d); while (box.children.length > 10) box.firstChild.remove();
+  }
+}
+function updateSenses(dt) {
+  const dead = !ME.alive;
+  SENSE.black = dead ? Math.min(1, SENSE.black + dt * 2.2) : Math.max(0, SENSE.black - dt * 1.6);
+  SENSE.muffle = Math.max(0, SENSE.muffle - dt * SENSE.muffleRate); SENSE.ring = Math.max(0, SENSE.ring - dt * SENSE.ringRate);
+  SENSE.eyeL = Math.max(0, SENSE.eyeL - dt * SENSE.rateL); SENSE.eyeR = Math.max(0, SENSE.eyeR - dt * SENSE.rateR);
+  SENSE.blur = Math.max(0, SENSE.blur - dt * 0.35); SENSE.blood = Math.max(0, SENSE.blood - dt * 0.3);
+  if (dead) { SENSE.muffle = SENSE.ring = SENSE.eyeL = SENSE.eyeR = SENSE.blur = 0; }
+  $('blackout').style.opacity = SENSE.black.toFixed(3);
+  $('eyeL').style.opacity = Math.min(1, SENSE.eyeL * 1.1).toFixed(3); $('eyeR').style.opacity = Math.min(1, SENSE.eyeR * 1.1).toFixed(3);
+  $('bloodScr').style.opacity = Math.min(0.95, SENSE.blood).toFixed(3);
+  const bl = SENSE.blur > 0.04 ? `blur(${(SENSE.blur * 4.5).toFixed(1)}px)` : '';
+  if (cv.style.filter !== bl) cv.style.filter = bl;
+  if ((SENSE.t -= dt) <= 0) { SENSE.t = 0.05; setEars(SENSE.muffle, SENSE.ring, dead && SENSE.black > 0.3); }
+}
 
 // ---------- camera
 const fovFor = z => 2 * Math.atan(Math.tan(S.fov * Math.PI / 360) / z) * 180 / Math.PI;
@@ -616,7 +659,7 @@ function frame(now) {
     updateHud(dt); vehicleHud(); updateMap(dt, ME, GAME);
     pressed.clear(); firePressed = false; wheel = 0;
   } else { placeCamera(dt); netTick(dt); updateVehicles(dt, vctl); updateMap(dt, ME, GAME); if (GAME.state === 'end') updateHud(dt); }
-  updateFx(dt);
+  updateFx(dt); updateGibs(dt); updateSenses(dt);
   // distant battle sounds during matches, not on the range
   { const want = (GAME.mode === 'tdm' || GAME.mode === 'front') && GAME.state !== 'end' && started; if (want !== ambOn) { ambOn = want; startAmbience(want); } }
   for (const a of actors) if (a !== ME) animate(a, dt, a.ai ? a.ai.aimPitch : (a.netPitch || 0));

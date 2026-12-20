@@ -3,7 +3,7 @@
 // sends back where everyone is about 15 times a second. Joiners also fly every bullet and grenade locally so
 // tracers, impacts, cracks and blasts look and sound right, but only the host's copies can hurt anyone.
 import * as THREE from 'three';
-import { actors, makeActor, spawnActor, hooks, NETF, defaultLoadout, startAction, revive, kill } from './actors.js';
+import { actors, makeActor, spawnActor, hooks, NETF, defaultLoadout, startAction, revive, kill, sever } from './actors.js';
 import { bhooks, fireBullet } from './bullets.js';
 import { thooks, throwNade, fireRocket } from './throwables.js';
 import { GAME, startNetClient, spawnRemote, placeRally, startRange, ATT_LIVES, DEF_LIVES, HOLD, respawnAt } from './mode.js';
@@ -266,7 +266,8 @@ function clientMsg(m) {
       GAME.deathInfo = null; UI.spawned?.(); return;
     }
     case 'died': NET.stats.died++; GAME.deathInfo = { by: m.by, team: m.team, w: m.w, d: num(m.d), head: !!m.head }; GAME.respawnT = 5; ME.alive = false; ME.deadT = 0; ME.downed = 0; return;
-    case 'hurt': hooks.onHurtPlayer?.(ME, {}, num(m.dmg)); if (m.dx != null) ME.hitDir = { x: -num(m.dx), z: -num(m.dz), t: 1.2 }; return;
+    case 'hurt': { const dir = m.dx != null ? { x: num(m.dx), y: 0, z: num(m.dz) } : null; hooks.onHurtPlayer?.(ME, { zone: m.z, helmetHit: !!m.hm, explosive: !!m.ex, dir }, num(m.dmg)); if (dir) ME.hitDir = { x: -dir.x, z: -dir.z, t: 1.2 }; return; }
+    case 'gore': { const a = puppets.get(m.id); if (a && Array.isArray(m.p)) { const pend = () => { for (const pt of m.p) if (/^(leg|shin|arm)[LR]$/.test(pt)) sever(a, pt, { x: num(m.d?.[0]), y: 0.3, z: num(m.d?.[1]) }); }; setTimeout(pend, 150); } return; }
     case 'hit': NET.stats.hit++; origOnHit?.(ME, null, m.z, !!m.k); return;
     case 'msg': UI.msg?.(String(m.text || '').slice(0, 120), m.big ? 4 : 1.8); return;
     case 'feed': if (m.e) { GAME.feed.unshift({ ...m.e, t: num(m.e.t, 5) }); if (GAME.feed.length > 6) GAME.feed.pop(); } return;
@@ -427,7 +428,9 @@ function installHooks() {
   };
   hooks.onDown = (v, info) => { onDown?.(v, info); if (NET.role === 'host' && info?.attacker?.remote) send(info.attacker.remote, { t: 'msg', text: `Downed ${v.name}` }); };
   hooks.onRevive = (v, by) => { onRevive?.(v, by); if (NET.role !== 'host') return; if (v.remote) send(v.remote, { t: 'msg', text: `Revived by ${by.name}` }); if (by.remote) send(by.remote, { t: 'msg', text: `You revived ${v.name}` }); };
-  hooks.onHurtRemote = (a, info, dmg) => { if (NET.role === 'host') send(a.remote, { t: 'hurt', dmg: Math.round(dmg), dx: info.dir ? r3(info.dir.x) : null, dz: info.dir ? r3(info.dir.z) : null }); };
+  hooks.onHurtRemote = (a, info, dmg) => { if (NET.role === 'host') send(a.remote, { t: 'hurt', dmg: Math.round(dmg), dx: info.dir ? r3(info.dir.x) : null, dz: info.dir ? r3(info.dir.z) : null, z: info.zone, hm: info.helmetHit ? 1 : 0, ex: info.explosive ? 1 : 0 }); };
+  // severed limbs: everyone sees the same body
+  hooks.onGore = (a, parts, dir) => { if (NET.role === 'host' && NET.peers.length) toAll({ t: 'gore', id: a.id, p: parts, d: [r3(dir.x || 0), r3(dir.z || 0)] }); };
   // joiner actions that only the host may carry out
   hooks.onNetRevive = t => { if (t.netId) NET.peer?.send({ t: 'rev', id: t.netId }); };
   hooks.onNetGiveUp = () => NET.peer?.send({ t: 'giveup' });
