@@ -1,0 +1,39 @@
+// Merges many small meshes into one, colours baked into the vertices, so a soldier or a gun costs a few
+// draw calls instead of dozens. Only for things that never change shape (body segments, third-person guns).
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+export const bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true });
+export const gunMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.35, flatShading: true });
+
+function colourGeo(geo, mat, matrix) {
+  let g = geo.index ? geo.toNonIndexed() : geo.clone();
+  for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
+  g.applyMatrix4(matrix);
+  const c = mat.color ? mat.color.clone() : new THREE.Color(1, 1, 1);
+  if (mat.emissive && mat.emissiveIntensity) c.add(mat.emissive.clone().multiplyScalar(mat.emissiveIntensity));
+  const n = g.attributes.position.count, a = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { a[i * 3] = c.r; a[i * 3 + 1] = c.g; a[i * 3 + 2] = c.b; }
+  g.setAttribute('color', new THREE.BufferAttribute(a, 3));
+  return g;
+}
+const usable = o => o.isMesh && !Array.isArray(o.material) && !o.material.transparent && o.geometry?.attributes?.position;
+
+// merge the meshes sitting directly under `node` (child groups keep moving on their own)
+export function bakeChildren(node, mat = bodyMat, keep = () => false) {
+  const meshes = node.children.filter(o => usable(o) && !keep(o));
+  if (meshes.length < 2) return null;
+  const geos = meshes.map(m => { m.updateMatrix(); return colourGeo(m.geometry, m.material, m.matrix); });
+  for (const m of meshes) { node.remove(m); m.geometry.dispose(); }
+  const out = new THREE.Mesh(mergeGeometries(geos), mat); out.castShadow = true; out.receiveShadow = true;
+  node.add(out); return out;
+}
+// merge a whole model (a third-person gun) into one mesh in the root's own space
+export function bakeTree(root, mat = gunMat) {
+  root.updateMatrixWorld(true);
+  const inv = root.matrixWorld.clone().invert(), geos = [];
+  root.traverseVisible(o => { if (usable(o)) geos.push(colourGeo(o.geometry, o.material, inv.clone().multiply(o.matrixWorld))); });
+  const g = new THREE.Group();
+  if (geos.length) { const m = new THREE.Mesh(mergeGeometries(geos), mat); m.castShadow = true; g.add(m); }
+  return g;
+}

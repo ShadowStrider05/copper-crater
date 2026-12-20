@@ -1,0 +1,285 @@
+// Game modes: firing range, Team Deathmatch, and Frontline (six capture points, lives, squad-leader spawns).
+import { actors, makeActor, spawnActor, hooks, kill, wep, setLoadout, NETF } from './actors.js';
+import { Brain, aiCfg, clearIntel, intel, aiClock } from './ai.js';
+import { bhooks } from './bullets.js';
+import { thooks, nades } from './throwables.js';
+import { SPAWN, TDM, FRONT } from './layout.js';
+import { isFree } from './collide.js';
+import { heightAt, WATER, PLAYX, PLAYZ } from './terrain.js';
+import { NAMES, RANKS, TEAMS } from './data.js';
+import { buildPoints, clearPoints, setPointState, makeRallyMesh, removeMesh } from './objviz.js';
+import { sfx } from './audio.js';
+import { buildFine } from './nav.js';
+
+export const GAME = { mode: 'range', state: 'play', score: { A: 0, B: 0 }, limit: 40, time: 600, feed: [], deathInfo: null, respawnT: 0, msg: null, teamSize: 8, front: null, clock: 0 };
+let player = null;
+export const RADIUS = 15, HOLD = 180, ATT_LIVES = 25, DEF_LIVES = 50, MAX_RALLY = 2;
+const zoneOf = () => GAME.mode === 'tdm' ? TDM.zone : GAME.mode === 'front' ? FRONT.zone : { x0: -PLAYX, x1: PLAYX, z0: -PLAYZ, z1: PLAYZ };
+export const zone = zoneOf;
+const feed = e => { GAME.feed.unshift({ t: 6, ...e }); if (GAME.feed.length > 6) GAME.feed.pop(); };
+
+export function initModes(pl) {
+  player = pl;
+  hooks.onKill = (v, k, info, head) => {
+    const w = info?.weapon || (k ? wep(k).name : 'unknown');
+    feed({ k: k ? k.name : null, kt: k?.team, v: v.name, vt: v.team, w, head });
+    if (k && k !== v && k.team !== v.team) { k.kills++; k.score += head ? 120 : 100; if (GAME.mode === 'tdm' && GAME.state === 'play') GAME.score[k.team]++; }
+    if (v === player) {
+      const d = k ? Math.hypot(k.p.x - v.p.x, k.p.z - v.p.z) : 0;
+      GAME.deathInfo = { by: k && k !== v ? k.name : null, team: k?.team, w, d, head };
+      GAME.respawnT = GAME.mode === 'range' ? 2 : 5;
+    }
+    if (k === player && v !== player) GAME.onPlayerKill?.(v, head);
+  };
+  hooks.onDown = (v, info) => {
+    feed({ down: true, v: v.name, vt: v.team, k: info?.attacker?.name, kt: info?.attacker?.team, t: 4 });
+    if (info?.attacker === player) GAME.onPlayerKill?.(v, false, true);
+  };
+  hooks.onRevive = (v, by) => { if (v === player) GAME.msg = `Revived by ${by.name}`; if (by === player) GAME.msg = `You revived ${v.name}`; };
+  bhooks.onShot = (s, o, w) => { if (!s) return; for (const a of actors) if (a.ai && a.alive && a.team !== s.team) a.ai.heard(s, o.x, o.z, w.loud); };
+  thooks.onBlast = () => { for (const a of actors) if (a.ai && a.alive) a.ai.alert = 1; };
+}
+
+function freeSpot(c, spread = 30) {
+  for (let k = 0; k < 40; k++) {
+    const x = c.x + (Math.random() - .5) * spread, z = c.z + (Math.random() - .5) * spread, g = heightAt(x, z);
+    if (g < WATER + 0.3 || !isFree(x, z, 0.45, g + 0.4, g + 1.8)) continue;
+    if (actors.some(a => a.alive && Math.hypot(a.p.x - x, a.p.z - z) < 1.5)) continue;
+    return { x, z };
+  }
+  return { x: c.x, z: c.z };
+}
+const yawTo = (x, z, tx, tz) => Math.atan2(-(tx - x), -(tz - z));
+function zoneCenter() { const z = zoneOf(); return { x: (z.x0 + z.x1) / 2, z: (z.z0 + z.z1) / 2 }; }
+
+function resetWorld() {
+  for (const n of nades.splice(0)) n.m.parent?.remove(n.m);
+  for (const a of actors) if (a !== player) a.body.root.parent?.remove(a.body.root);
+  actors.splice(0, actors.length, player);
+  if (GAME.front) { for (const r of GAME.front.rallies) removeMesh(r.mesh); }
+  GAME.front = null; clearPoints();
+  aiCfg.goalFor = null; aiCfg.onLeader = null; player.leader = false; player.lives = Infinity;
+  GAME.feed.length = 0; GAME.state = 'play'; clearIntel();
+}
+const ROLES = ['rifleman', 'medic', 'gunner', 'marksman', 'at', 'rifleman', 'smg', 'breacher', 'rifleman', 'medic'];
+function roster(teamSize, skill) {
+  aiCfg.skill = skill || 1;
+  const names = [...NAMES].sort(() => Math.random() - 0.5); let ni = 0;
+  for (const team of ['A', 'B']) {
+    const n = team === 'A' ? teamSize - 1 : teamSize;
+    for (let i = 0; i < n; i++) {
+      const a = makeActor({ team, role: ROLES[i % ROLES.length], name: `${RANKS[(ni * 3) % RANKS.length]} ${names[ni % names.length]}` }); ni++;
+      new Brain(a);
+    }
+  }
+  player.team = 'A'; player.kills = player.deaths = player.score = 0;
+}
+function spawnAI(a, x, z, yaw) { if (a.remote) { spawnActor(a, x, z, yaw); return; } spawnActor(a, x, z, yaw); a.ammo.forEach(m => m.reserve *= 2); a.ai.reset(); }
+
+// ---------------- range
+export function startRange() { resetWorld(); GAME.mode = 'range'; player.team = 'A'; respawnAt(SPAWN.x, SPAWN.z, SPAWN.yaw); }
+
+// ---------------- TDM
+export function startTDM(opts = {}) {
+  resetWorld();
+  GAME.mode = 'tdm'; GAME.score = { A: 0, B: 0 }; GAME.time = opts.time || 600; GAME.limit = opts.limit || 40; GAME.teamSize = opts.teamSize || 8;
+  aiCfg.zone = TDM.zone; aiCfg.goals = TDM.goals;
+  buildFine((TDM.zone.x0 + TDM.zone.x1) / 2, (TDM.zone.z0 + TDM.zone.z1) / 2);
+  roster(GAME.teamSize, opts.skill);
+  const c = zoneCenter();
+  for (const a of actors) if (a !== player) { const s = freeSpot(TDM.spawn[a.team]); spawnAI(a, s.x, s.z, yawTo(s.x, s.z, c.x, c.z)); }
+  respawnPlayer();
+}
+
+// ---------------- Frontline
+export function startFront(opts = {}) {
+  resetWorld();
+  GAME.mode = 'front'; GAME.state = 'vote'; GAME.teamSize = opts.teamSize || 8;
+  aiCfg.zone = FRONT.zone; aiCfg.goals = FRONT.points;
+  roster(GAME.teamSize, opts.skill);
+  const attTeam = opts.side === 'def' ? 'B' : 'A';
+  GAME.front = {
+    attTeam, defTeam: attTeam === 'A' ? 'B' : 'A', active: 0, rallies: [], leader: null, votes: new Map(), rallyCd: 0, t0: 0,
+    points: FRONT.points.map(q => ({ ...q, held: 0, status: 'idle', att: 0, def: 0 })),
+  };
+  buildPoints(FRONT.points, RADIUS);
+  fineFor(0);
+  for (const a of actors) a.lives = a.team === attTeam ? ATT_LIVES : DEF_LIVES;
+  aiCfg.goalFor = goalFor; aiCfg.onLeader = aiLeader;
+  return attTeam;
+}
+export function attackers() { return actors.filter(a => a.team === GAME.front.attTeam); }
+// pre-match vote for squad leader of the attacking team
+export function castVote(choiceId) {
+  const F = GAME.front, team = attackers();
+  const tally = new Map(team.map(a => [a.id, 0]));
+  if (choiceId != null && tally.has(choiceId)) tally.set(choiceId, tally.get(choiceId) + 1);
+  for (const a of team) if (a !== player) {
+    const pool = team.filter(b => b !== a && b.role !== 'marksman');
+    const good = pool.filter(b => b.role === 'rifleman' || b.role === 'medic'), from = Math.random() < 0.6 && good.length ? good : pool;
+    const pick = from[(Math.random() * from.length) | 0];
+    if (pick) tally.set(pick.id, tally.get(pick.id) + 1);
+  }
+  let best = -1, leader = null;
+  for (const a of team) { const v = tally.get(a.id) + Math.random() * 0.5; if (v > best) { best = v; leader = a; } }
+  F.leader = leader; leader.leader = true; F.tally = tally;
+  // deploy everyone
+  GAME.state = 'play'; GAME.clock = 0;
+  const P0 = F.points[0];
+  for (const a of actors) {
+    const s = a.team === F.attTeam ? freeSpot(FRONT.start, 26) : freeSpot(Math.random() < 0.5 ? FRONT.dspawn[0] : P0, 22);
+    const tgt = a.team === F.attTeam ? P0 : FRONT.start;
+    if (a === player) respawnAt(s.x, s.z, yawTo(s.x, s.z, tgt.x, tgt.z));
+    else spawnAI(a, s.x, s.z, yawTo(s.x, s.z, tgt.x, tgt.z));
+  }
+  feed({ info: `${leader === player ? 'You are' : leader.name + ' is'} squad leader`, t: 8 });
+  return leader;
+}
+// detailed AI routing covers the point being fought over and its approach
+function fineFor(i) {
+  const q = FRONT.points[i], prev = i > 0 ? FRONT.points[i - 1] : FRONT.start;
+  const dx = prev.x - q.x, dz = prev.z - q.z, dl = Math.hypot(dx, dz) || 1;
+  buildFine(q.x + dx / dl * 160, q.z + dz / dl * 160);
+}
+export function placeRally(a) {
+  if (NETF.client) { GAME.netRally?.(); return null; }
+  const F = GAME.front; if (!F || !a.leader || !a.alive || a.downed > 0) return 'Only the squad leader can do that';
+  if (F.rallyCd > 0) return `Wait ${Math.ceil(F.rallyCd)} s`;
+  const p = a.p, g = heightAt(p.x, p.z);
+  if (!p.onGround || g < WATER + 0.2) return 'Find solid ground first';
+  const q = F.points[F.active];
+  if (q && Math.hypot(p.x - q.x, p.z - q.z) < RADIUS + 8) return 'Too close to the point';
+  if (actors.some(e => e.team !== a.team && e.alive && Math.hypot(e.p.x - p.x, e.p.z - p.z) < 25)) return 'Enemies too close';
+  F.rallies.push({ x: p.x, z: p.z, mesh: makeRallyMesh(p.x, p.z), t: GAME.clock, n: (F.rallyN = (F.rallyN || 0) + 1) });
+  if (F.rallies.length > MAX_RALLY) removeMesh(F.rallies.shift().mesh);
+  F.rallyCd = 10;
+  feed({ info: `${a === player ? 'You' : a.name} placed spawn point ${F.rallyN}`, t: 6 });
+  sfx('ammo');
+  return null;
+}
+function aiLeader(a, brain) {
+  const F = GAME.front; if (!F || F.rallyCd > 0) return;
+  const q = F.points[F.active]; if (!q) return;
+  if (!F.rallies.length) { if (GAME.clock > 2) placeRally(a); return; }
+  // keep a spawn point within reach of the fight: drop a new one once we are well ahead of the old ones
+  const nearest = Math.min(...F.rallies.map(r => Math.hypot(r.x - q.x, r.z - q.z)));
+  const me = Math.hypot(a.p.x - q.x, a.p.z - q.z);
+  if (nearest > me + 120 && me < 300 && me > 60 && !brain.tVis && GAME.clock - F.rallies.at(-1).t > 25) placeRally(a);
+}
+// where each AI should be: attackers push into the point, defenders hold it and the approach
+function goalFor(a) {
+  const F = GAME.front, q = F.points[F.active]; if (!q) return null;
+  const s = a.ai.slot;
+  if (!s || s.i !== F.active) {
+    const prev = F.active > 0 ? F.points[F.active - 1] : FRONT.start;
+    const dx = prev.x - q.x, dz = prev.z - q.z, dl = Math.hypot(dx, dz) || 1;
+    let x, z, hold = 'crouch';
+    if (a.team === F.attTeam || Math.random() < 0.6) { const r = Math.sqrt(Math.random()) * (RADIUS - 3), an = Math.random() * 6.28; x = q.x + Math.cos(an) * r; z = q.z + Math.sin(an) * r; }
+    else { const fwd = 20 + Math.random() * 30, side = (Math.random() - .5) * 40; x = q.x + dx / dl * fwd - dz / dl * side; z = q.z + dz / dl * fwd + dx / dl * side; if (a.role === 'marksman') hold = 'prone'; }
+    a.ai.slot = { i: F.active, x, z, hold, face: yawTo(q.x, q.z, prev.x, prev.z), key: `${F.active}:${a.id}` };
+  }
+  const t = a.ai.slot;
+  return { x: t.x, z: t.z, key: t.key, hold: t.hold, face: a.team === F.defTeam ? t.face : undefined, push: a.team === F.attTeam };
+}
+export function spawnOptions(a) {
+  const F = GAME.front; if (!F) return [];
+  if (a.team === F.defTeam) { const d = FRONT.dspawn[Math.min(F.active, FRONT.dspawn.length - 1)]; return [{ x: d.x, z: d.z, name: 'Defender base' }]; }
+  return F.rallies.map(r => ({ x: r.x, z: r.z, name: `Spawn point ${r.n}` }));
+}
+export function respawnAt(x, z, yaw) { GAME.beforeRespawn?.(); spawnActor(player, x, z, yaw); GAME.deathInfo = null; }
+export function respawnPlayer(opt) {
+  if (NETF.client) { GAME.netRespawn?.(opt); return false; }
+  if (GAME.mode === 'tdm') { const s = freeSpot(TDM.spawn[player.team]), c = zoneCenter(); respawnAt(s.x, s.z, yawTo(s.x, s.z, c.x, c.z)); return true; }
+  if (GAME.mode === 'front') {
+    if (player.lives <= 0) return false;
+    const o = spawnOptions(player)[opt || 0]; if (!o) return false;
+    const s = freeSpot(o, 8), q = GAME.front.points[GAME.front.active] || o;
+    respawnAt(s.x, s.z, yawTo(s.x, s.z, q.x, q.z)); player.lives--; return true;
+  }
+  respawnAt(SPAWN.x, SPAWN.z, SPAWN.yaw); return true;
+}
+
+// ---------------- per frame
+export function updateMode(dt) {
+  for (const f of GAME.feed) f.t -= dt;
+  while (GAME.feed.length && GAME.feed[GAME.feed.length - 1].t <= 0) GAME.feed.pop();
+  if (GAME.mode === 'range') { if (!player.alive && (GAME.respawnT -= dt) <= 0) respawnPlayer(); return; }
+  if (GAME.state !== 'play') return;
+  GAME.clock += dt;
+  if (!player.alive) GAME.respawnT -= dt;
+  if (GAME.mode === 'tdm') return updateTDM(dt);
+  updateFront(dt);
+}
+function updateTDM(dt) {
+  GAME.time -= dt;
+  if (GAME.score.A >= GAME.limit || GAME.score.B >= GAME.limit || GAME.time <= 0) return end(GAME.score.A === GAME.score.B ? null : GAME.score.A > GAME.score.B ? 'A' : 'B');
+  const c = zoneCenter(), z = TDM.zone;
+  for (const a of actors) {
+    if (a === player || a.remote) continue;
+    if (!a.alive && a.deadT > 6) { const s = freeSpot(TDM.spawn[a.team]); spawnAI(a, s.x, s.z, yawTo(s.x, s.z, c.x, c.z)); }
+    if (a.alive && (a.p.x < z.x0 - 40 || a.p.x > z.x1 + 40 || a.p.z < z.z0 - 40 || a.p.z > z.z1 + 40)) a.ai.goal = { x: c.x, z: c.z };
+  }
+}
+function updateFront(dt) {
+  const F = GAME.front;
+  F.rallyCd = Math.max(0, F.rallyCd - dt);
+  const q = F.points[F.active];
+  // capture: attackers inside with no defenders build up hold time; it stays if they leave
+  let att = 0, def = 0;
+  for (const a of actors) if (a.alive && a.downed <= 0 && Math.hypot(a.p.x - q.x, a.p.z - q.z) < RADIUS) { if (a.team === F.attTeam) att++; else def++; }
+  q.att = att; q.def = def;
+  // attackers capture while they outnumber the defenders on the point
+  q.status = att > def ? 'capturing' : att ? 'contested' : def ? 'held' : 'idle';
+  if (att > def) q.held += dt;
+  F.points.forEach((p, i) => setPointState(i, i < F.active ? (F.attTeam === 'A' ? 'captured' : 'defended') : i === F.active ? 'active' : 'locked', p.held / HOLD, GAME.clock));
+  if (q.held >= HOLD) {
+    q.held = HOLD; F.active++;
+    feed({ info: `${q.n} captured`, t: 8 }); sfx(F.attTeam === player.team ? 'win' : 'lose');
+    GAME.msg = `${q.n} captured${F.active < F.points.length ? ` · next: ${F.points[F.active].n}` : ''}`;
+    if (F.active >= F.points.length) return end(F.attTeam);
+    for (const a of actors) if (a.ai) { a.ai.slot = null; a.ai.route = null; }
+    fineFor(F.active);
+  }
+  // respawns
+  const ds = FRONT.dspawn[Math.min(F.active, FRONT.dspawn.length - 1)], nq = F.points[F.active];
+  for (const a of actors) {
+    if (a === player || a.remote || a.alive || a.deadT < 6 || a.lives <= 0) continue;
+    if (a.team === F.defTeam) { const s = freeSpot(ds, 20); spawnAI(a, s.x, s.z, yawTo(s.x, s.z, nq.x, nq.z)); a.lives--; }
+    else if (F.rallies.length) { const r = F.rallies.length > 1 && Math.random() < 0.4 ? F.rallies[0] : F.rallies.at(-1); const s = freeSpot(r, 8); spawnAI(a, s.x, s.z, yawTo(s.x, s.z, nq.x, nq.z)); a.lives--; }
+  }
+  // win and loss
+  const canSpawn = t => actors.some(a => a.team === t && a.lives > 0) && (t === F.defTeam || F.rallies.length > 0);
+  const anyAlive = t => actors.some(a => a.team === t && a.alive && a.downed <= 0);
+  if (!anyAlive(F.attTeam) && !canSpawn(F.attTeam) && !actors.some(a => a.team === F.attTeam && a.alive)) return end(F.defTeam);
+  if (!anyAlive(F.defTeam) && !canSpawn(F.defTeam) && !actors.some(a => a.team === F.defTeam && a.alive)) return end(F.attTeam);
+}
+// ---------------- online
+// the host brings a joining player (or one rejoining after 'play again') into the running match
+export function spawnRemote(a, opt) {
+  if (a.alive || GAME.state !== 'play') return false;
+  if (GAME.mode === 'tdm') { const s = freeSpot(TDM.spawn[a.team]), c = zoneCenter(); spawnActor(a, s.x, s.z, yawTo(s.x, s.z, c.x, c.z)); return true; }
+  if (GAME.mode === 'front') {
+    if (a.lives <= 0) return false;
+    const o = spawnOptions(a)[opt || 0]; if (!o) return false;
+    const s = freeSpot(o, 8), q = GAME.front.points[GAME.front.active] || o;
+    spawnActor(a, s.x, s.z, yawTo(s.x, s.z, q.x, q.z)); a.lives--; return true;
+  }
+  return false;
+}
+// a joining player's own game: an empty copy of the host's mode, filled in from the host's updates
+export function startNetClient(info) {
+  resetWorld();
+  GAME.mode = info.mode; GAME.state = info.state; GAME.score = { A: 0, B: 0 }; GAME.limit = info.limit || 40; GAME.time = info.time || 600; GAME.teamSize = info.teamSize || 8;
+  GAME.winner = null; GAME.deathInfo = null; GAME.respawnT = 0;
+  player.team = info.team; player.kills = player.deaths = player.score = 0;
+  if (info.mode === 'front') {
+    GAME.front = { attTeam: info.att, defTeam: info.att === 'A' ? 'B' : 'A', active: 0, rallies: [], leader: null, votes: new Map(), rallyCd: 0, t0: 0,
+      points: FRONT.points.map(q => ({ ...q, held: 0, status: 'idle', att: 0, def: 0 })) };
+    buildPoints(FRONT.points, RADIUS);
+  }
+}
+export { feed as pushFeed };
+function end(winner) { GAME.state = 'end'; GAME.winner = winner; sfx(winner === player.team ? 'win' : winner ? 'lose' : 'ui'); }
+export function teamLives(t) { let n = 0; for (const a of actors) if (a.team === t) n += Math.max(0, a.lives); return n; }
+export function outOfZone(a) { const z = zoneOf(), m = 12; return a.p.x < z.x0 - m || a.p.x > z.x1 + m || a.p.z < z.z0 - m || a.p.z > z.z1 + m; }
+export { intel, kill, setLoadout, aiClock, TEAMS };

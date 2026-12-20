@@ -1,0 +1,323 @@
+// Sound. Gunshots are rendered sample by sample when the game starts, from the physics of a real shot:
+// the blast wave (a Friedlander pressure pulse), the turbulent gas jet, the low "whump" of expanding gas,
+// the supersonic crack of the bullet, and the action cycling. Each shot then plays through a real-time
+// environment: echoes from the hills, buildings and treelines around you (measured from the map),
+// a long outdoor tail, or a short room sound when you are indoors.
+// Recorded sounds can replace any of this: put files in sfx/ and list them in sfx/manifest.json, e.g.
+// { "shot_5.56": ["sfx/ar1.mp3", "sfx/ar2.mp3"], "far_5.56": ["sfx/ar_far.mp3"], "boom": ["sfx/boom.mp3"] }
+import { heightAt } from './terrain.js';
+import { segment } from './collide.js';
+
+let ctx = null, master = null, noiseBuf = null, verbOut = null, verbIn = null, roomIn = null, echoIn = null, crackBuf = null;
+export const audio = { volume: 0.8 };
+const samples = {}, rendered = new Map();
+const taps = [];
+let indoor = 0, envT = 0;
+
+// ---------------- tiny DSP helpers (run once at start-up)
+function rand(seed) { return () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647 * 2 - 1; }; }
+function biquad(x, type, f, q, sr) {
+  const w = 2 * Math.PI * Math.min(f, sr * 0.45) / sr, cs = Math.cos(w), al = Math.sin(w) / (2 * q);
+  let b0, b1, b2; const a0 = 1 + al, a1 = -2 * cs, a2 = 1 - al;
+  if (type === 'lp') { b0 = (1 - cs) / 2; b1 = 1 - cs; b2 = b0; } else if (type === 'hp') { b0 = (1 + cs) / 2; b1 = -(1 + cs); b2 = b0; } else { b0 = al; b1 = 0; b2 = -al; }
+  const y = new Float32Array(x.length); let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  for (let i = 0; i < x.length; i++) { const v = (b0 * x[i] + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0; x2 = x1; x1 = x[i]; y2 = y1; y1 = v; y[i] = v; }
+  return y;
+}
+// per calibre: blast pulse length (ms), turbulence band, gas whump pitch, decay, supersonic?
+const CAL = {
+  '5.56': { ts: 0.9, hi: 3400, low: 95, body: 0.09, sup: true, mech: 1 }, '5.45': { ts: 0.9, hi: 3200, low: 92, body: 0.09, sup: true, mech: 1 },
+  '7.62': { ts: 1.3, hi: 2600, low: 76, body: 0.13, sup: true, mech: 1.2 }, '.338': { ts: 1.7, hi: 2200, low: 64, body: 0.17, sup: true, mech: 0.6 },
+  '.50': { ts: 2.4, hi: 1700, low: 50, body: 0.24, sup: true, mech: 0.6 }, '5.7': { ts: 0.7, hi: 3600, low: 110, body: 0.07, sup: true, mech: 0.8 },
+  '.45': { ts: 0.8, hi: 1900, low: 90, body: 0.08, sup: false, mech: 0.8 }, '9mm': { ts: 0.6, hi: 2700, low: 115, body: 0.06, sup: false, mech: 0.7 },
+  '.357': { ts: 0.9, hi: 2500, low: 95, body: 0.1, sup: false, mech: 0.2 }, '12g': { ts: 1.6, hi: 1600, low: 68, body: 0.15, sup: false, mech: 0.9 },
+};
+function shotBuffer(cal, supp, far, variant) {
+  const key = `${cal}|${supp}|${far}|${variant}`; let b = rendered.get(key); if (b) return b;
+  const c = CAL[cal] || CAL['5.56'], sr = ctx.sampleRate, n = Math.floor(sr * (far ? 1.1 : 0.7)), r = rand(1 + variant * 7919 + cal.length * 31);
+  const out = new Float32Array(n), noiseA = new Float32Array(n);
+  for (let i = 0; i < n; i++) noiseA[i] = r();
+  const ts = c.ts * 0.001 * (supp ? 2.2 : 1) * (0.9 + 0.2 * Math.abs(r()));
+  // 1. blast wave: sharp positive pressure spike with a longer negative phase
+  const A = far ? 0.55 : supp ? 0.28 : 1;
+  for (let i = 0; i < Math.min(n, sr * ts * 8); i++) { const t = i / sr; out[i] += A * (1 - t / ts) * Math.exp(-1.6 * t / ts); }
+  // 2. turbulent gas jet: band of noise with a very fast attack
+  const hiN = biquad(noiseA, 'bp', c.hi * (supp ? 0.45 : 1), 0.7, sr), loN = biquad(noiseA, 'lp', 700, 0.7, sr);
+  const dB = c.body * (supp ? 0.6 : 1) * (far ? 1.6 : 1);
+  for (let i = 0; i < n; i++) {
+    const t = i / sr, att = Math.min(1, t / 0.0003);
+    out[i] += att * (hiN[i] * 1.5 * Math.exp(-t / (dB * 0.35)) * (far ? 0.25 : supp ? 0.35 : 1) + loN[i] * 0.9 * Math.exp(-t / dB) * (supp ? 0.4 : 1));
+  }
+  // 3. the whump of expanding gas
+  let ph = 0;
+  for (let i = 0; i < n; i++) { const t = i / sr, f = c.low * (0.55 + 1.3 * Math.exp(-t / 0.03)); ph += 2 * Math.PI * f / sr; out[i] += Math.sin(ph) * 0.75 * Math.exp(-t / (c.body * 0.7)) * (supp ? 0.45 : 1) * Math.min(1, t / 0.0015); }
+  // 4. supersonic crack (an N-wave) and the action cycling
+  if (c.sup && !far) { const nN = Math.floor(sr * 0.0012); for (let i = 0; i < nN; i++) out[i] += (1 - 2 * i / nN) * (supp ? 0.7 : 0.8); }
+  if (!far && c.mech > 0) {
+    const t0 = Math.floor(sr * (0.018 + Math.abs(r()) * 0.01)), m = c.mech * (supp ? 2.2 : 1);
+    for (let i = t0; i < Math.min(n, t0 + sr * 0.05); i++) { const t = (i - t0) / sr; out[i] += m * 0.07 * (Math.sin(2 * Math.PI * 2350 * t) + 0.6 * Math.sin(2 * Math.PI * 3720 * t) + 0.5 * noiseA[i]) * Math.exp(-t / 0.006); }
+    const t1 = t0 + Math.floor(sr * 0.045);
+    for (let i = t1; i < Math.min(n, t1 + sr * 0.03); i++) { const t = (i - t1) / sr; out[i] += m * 0.05 * (Math.sin(2 * Math.PI * 1650 * t) + 0.5 * noiseA[i]) * Math.exp(-t / 0.005); }
+  }
+  // 5. far shots: the air eats the highs and the ground rolls the boom out
+  let y = out;
+  if (far) {
+    y = biquad(biquad(out, 'lp', 1100, 0.7, sr), 'lp', 1400, 0.6, sr);
+    const roll = biquad(noiseA, 'lp', 260, 0.7, sr);
+    for (let i = 0; i < n; i++) { const t = i / sr; y[i] += roll[i] * 0.45 * Math.min(1, t / 0.02) * Math.exp(-t / 0.28); }
+  } else y = biquad(out, 'hp', 28, 0.7, sr);
+  // 6. saturate like a real recording, then normalise
+  let peak = 0; for (let i = 0; i < n; i++) { y[i] = Math.tanh(y[i] * 1.6); peak = Math.max(peak, Math.abs(y[i])); }
+  for (let i = 0; i < n; i++) y[i] *= 0.95 / (peak || 1);
+  b = ctx.createBuffer(1, n, sr); b.getChannelData(0).set(y); rendered.set(key, b);
+  return b;
+}
+function boomBuffer(variant, size = 1) {
+  const key = `boom|${variant}|${size}`; let b = rendered.get(key); if (b) return b;
+  const sr = ctx.sampleRate, n = Math.floor(sr * 2.4), r = rand(77 + variant), nz = new Float32Array(n);
+  for (let i = 0; i < n; i++) nz[i] = r();
+  const out = new Float32Array(n), ts = 0.006 * size;
+  for (let i = 0; i < sr * ts * 8; i++) { const t = i / sr; out[i] += (1 - t / ts) * Math.exp(-1.4 * t / ts); }
+  const lo = biquad(nz, 'lp', 220, 0.7, sr), mid = biquad(nz, 'bp', 900, 0.6, sr);
+  let ph = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / sr; ph += 2 * Math.PI * (40 + 50 * Math.exp(-t / 0.08)) / sr;
+    out[i] += lo[i] * 1.4 * Math.min(1, t / 0.004) * Math.exp(-t / (0.35 * size)) + mid[i] * 0.6 * Math.exp(-t / 0.08) + Math.sin(ph) * 0.9 * Math.exp(-t / 0.25);
+    if (t > 0.12 && Math.abs(nz[i]) > 0.9995) out[i] += nz[(i * 7) % n] * 0.3; // debris
+  }
+  let peak = 0; for (let i = 0; i < n; i++) { out[i] = Math.tanh(out[i] * 1.4); peak = Math.max(peak, Math.abs(out[i])); }
+  for (let i = 0; i < n; i++) out[i] *= 0.95 / peak;
+  b = ctx.createBuffer(1, n, sr); b.getChannelData(0).set(out); rendered.set(key, b); return b;
+}
+// open air: no hall reverb, just scattered reflections off ground, trees and far hills that thin out and darken
+function outdoorIR() {
+  const sr = ctx.sampleRate, n = Math.floor(sr * 3), b = ctx.createBuffer(2, n, sr);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = b.getChannelData(ch), r = rand(41 + ch * 7);
+    let t = 0.012;
+    while (t < 2.9) {
+      const amp = 0.55 * Math.exp(-t * 1.6) * (0.4 + 0.6 * Math.abs(r()));
+      const len = Math.floor(sr * (0.004 + t * 0.012)), i0 = Math.floor(t * sr), cut = 0.5 * Math.exp(-t * 2.2) + 0.02;
+      let lp = 0;
+      for (let i = 0; i < len && i0 + i < n; i++) { lp += (r() - lp) * cut; d[i0 + i] += lp * amp * Math.exp(-i / (len * 0.35)); }
+      t += 0.01 + t * 0.06 + Math.abs(r()) * (0.02 + t * 0.05);
+    }
+  }
+  return b;
+}
+function makeIR(sec, decay, bright, early) {
+  const sr = ctx.sampleRate, n = Math.floor(sr * sec), b = ctx.createBuffer(2, n, sr);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = b.getChannelData(ch), r = rand(5 + ch * 99); let lp = 0;
+    for (let i = 0; i < n; i++) {
+      const t = i / sr, e = Math.exp(-t * decay) * Math.min(1, t / 0.008);
+      lp += (r() - lp) * (0.04 + bright * Math.exp(-t * 3));
+      d[i] = lp * e;
+    }
+    for (const [t, g] of early) { const i = Math.floor((t + (ch ? 0.003 : 0)) * sr); if (i < n) d[i] += g * (ch ? -1 : 1); }
+  }
+  return b;
+}
+
+export function initAudio() {
+  if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
+  try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch { return; }
+  const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -4; comp.knee.value = 8; comp.ratio.value = 3; comp.attack.value = 0.002; comp.release.value = 0.25;
+  master = ctx.createGain(); master.gain.value = audio.volume; master.connect(comp); comp.connect(ctx.destination);
+  noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+  const nd = noiseBuf.getChannelData(0); for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+  crackBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.004), ctx.sampleRate);
+  const cd = crackBuf.getChannelData(0), nN = Math.floor(ctx.sampleRate * 0.0015);
+  for (let i = 0; i < cd.length; i++) cd[i] = i < nN ? 1 - 2 * i / nN : Math.exp(-(i - nN) / 20) * -0.2;
+  // outdoor tail: long, dark, rolling
+  const verb = ctx.createConvolver(); verb.buffer = outdoorIR();
+  verbOut = ctx.createGain(); verbOut.gain.value = 0.8; verb.connect(verbOut); verbOut.connect(master);
+  verbIn = ctx.createGain(); verbIn.connect(verb);
+  // indoor room: short and bright
+  const room = ctx.createConvolver(); room.buffer = makeIR(0.7, 7, 0.9, [[0.004, 0.6], [0.009, 0.45], [0.014, 0.35], [0.021, 0.25]]);
+  const roomOut = ctx.createGain(); roomOut.gain.value = 1.1; room.connect(roomOut); roomOut.connect(master);
+  roomIn = ctx.createGain(); roomIn.gain.value = 0; roomIn.connect(room);
+  // echoes off the terrain and buildings around the listener (updated as you move)
+  echoIn = ctx.createGain();
+  for (let k = 0; k < 4; k++) {
+    const d = ctx.createDelay(4), f = ctx.createBiquadFilter(), g = ctx.createGain(), p = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    f.type = 'lowpass'; f.frequency.value = 1500; g.gain.value = 0; d.delayTime.value = 0.3;
+    echoIn.connect(d); d.connect(f); f.connect(g); if (p) { g.connect(p); p.connect(master); p.connect(verbIn); } else g.connect(master);
+    taps.push({ d, f, g, p });
+  }
+  wind();
+  // pre-render the common shots so the first one plays instantly; the rest render on demand
+  setTimeout(() => { for (const c of ['5.56', '5.45', '7.62', '9mm']) for (let v = 0; v < 3; v++) { shotBuffer(c, false, false, v); shotBuffer(c, false, true, v); } boomBuffer(0); }, 0);
+  loadSamples();
+}
+async function loadSamples() {
+  try {
+    const r = await fetch('sfx/manifest.json'); if (!r.ok) return;
+    const m = await r.json();
+    for (const [k, list] of Object.entries(m)) { samples[k] = []; for (const url of list) { try { samples[k].push(await ctx.decodeAudioData(await (await fetch(url)).arrayBuffer())); } catch {} } }
+  } catch {}
+}
+export function setVolume(v) { audio.volume = v; if (master) master.gain.value = v; }
+
+// ---------------- the space around the listener: indoors? where are the hills and walls?
+const LIS = { x: 0, z: 0, yaw: 0 };
+export function setListener(x, y, z, yaw, dt) {
+  LIS.x = x; LIS.z = z; LIS.yaw = yaw;
+  if (!ctx || (envT -= dt) > 0) return;
+  envT = 1.2;
+  const roof = segment(x, y + 0.1, z, x, y + 8, z);
+  let walls = 0;
+  for (let k = 0; k < 4; k++) { const a = k * Math.PI / 2; if (segment(x, y, z, x + Math.cos(a) * 8, y, z + Math.sin(a) * 8)) walls++; }
+  indoor = roof && roof.obj && walls >= 2 ? 1 : roof && roof.obj ? 0.5 : 0;
+  const t = ctx.currentTime;
+  roomIn.gain.setTargetAtTime(indoor * 0.9, t, 0.2);
+  verbIn.gain.setTargetAtTime(1 - indoor * 0.7, t, 0.2);
+  // probe 12 directions for the nearest rise in the ground or a building
+  const hits = [];
+  for (let k = 0; k < 12; k++) {
+    const a = k / 12 * Math.PI * 2, dx = Math.cos(a), dz = Math.sin(a);
+    const b = segment(x, y, z, x + dx * 60, y, z + dz * 60);
+    if (b && b.obj) { hits.push({ r: Math.max(6, b.t * 60), a, hard: 1 }); continue; }
+    for (let r = 30; r <= 600; r += 15) {
+      const h = heightAt(x + dx * r, z + dz * r);
+      if (h > y + 3 + r * 0.03) { hits.push({ r, a, hard: Math.min(1, (h - y) / 30) }); break; }
+    }
+  }
+  hits.sort((u, v) => u.r - v.r);
+  taps.forEach((tp, i) => {
+    const h = hits[i];
+    if (!h || indoor >= 1) { tp.g.gain.setTargetAtTime(0, t, 0.3); return; }
+    tp.d.delayTime.setTargetAtTime(Math.min(3.8, 2 * h.r / 343), t, 0.3);
+    tp.g.gain.setTargetAtTime((0.55 * 60 / (60 + h.r)) * (0.5 + 0.5 * h.hard), t, 0.3);
+    tp.f.frequency.setTargetAtTime(600 + 2400 * 50 / (50 + h.r), t, 0.3);
+    if (tp.p) tp.p.pan.setTargetAtTime(Math.max(-1, Math.min(1, Math.cos(h.a) * Math.cos(yaw) - Math.sin(h.a) * Math.sin(yaw))), t, 0.3);
+  });
+}
+
+// ---------------- playback helpers
+function env(g, t, a, peak, dur) { g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(peak, t + a); g.gain.exponentialRampToValueAtTime(0.0001, t + a + dur); }
+function noise(t, dur, freq, q, gain, type = 'bandpass', dest = master, attack = 0.002, sweepTo = 0) {
+  const s = ctx.createBufferSource(); s.buffer = noiseBuf; s.playbackRate.value = 0.8 + Math.random() * 0.4;
+  const f = ctx.createBiquadFilter(); f.type = type; f.frequency.setValueAtTime(freq, t); f.Q.value = q;
+  if (sweepTo) f.frequency.exponentialRampToValueAtTime(sweepTo, t + dur);
+  const g = ctx.createGain(); env(g, t, attack, gain, dur);
+  s.connect(f); f.connect(g); g.connect(dest); s.start(t, Math.random()); s.stop(t + dur + attack + 0.05);
+}
+function tone(t, dur, f0, f1, gain, type = 'sine', dest = master) {
+  const o = ctx.createOscillator(); o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+  const g = ctx.createGain(); env(g, t, 0.002, gain, dur); o.connect(g); g.connect(dest); o.start(t); o.stop(t + dur + 0.05);
+}
+// play a buffer: direct, plus sends into the tail, the room and the echoes
+function play(t, b, gain, dest, { rate = 1, lp = 0, verb = 0, echo = 0, room = 0 } = {}) {
+  const s = ctx.createBufferSource(); s.buffer = b; s.playbackRate.value = rate;
+  let n = s;
+  if (lp) { const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = lp; f.Q.value = 0.6; n.connect(f); n = f; }
+  const g = ctx.createGain(); g.gain.value = gain; n.connect(g); g.connect(dest);
+  const sendTo = (node, lvl) => { if (lvl > 0.001) { const sg = ctx.createGain(); sg.gain.value = lvl; n.connect(sg); sg.connect(node); } };
+  sendTo(verbIn, verb); sendTo(echoIn, echo); sendTo(roomIn, room);
+  s.start(t);
+}
+function bus(opt) {
+  const g = ctx.createGain(); g.gain.value = opt.vol ?? 1;
+  if (opt.pan !== undefined && ctx.createStereoPanner) { const pn = ctx.createStereoPanner(); pn.pan.value = Math.max(-1, Math.min(1, opt.pan)); g.connect(pn); pn.connect(master); }
+  else g.connect(master);
+  return g;
+}
+const pick = k => { const a = samples[k]; return a && a.length ? a[(Math.random() * a.length) | 0] : null; };
+const vari = () => (Math.random() * 3) | 0;
+
+export function sfx(name, opt = {}) {
+  if (!ctx) return;
+  if (opt.vol !== undefined && opt.vol <= 0.01) return;
+  const t = ctx.currentTime + (opt.delay || 0);
+  const out = (opt.vol !== undefined || opt.pan !== undefined) ? bus(opt) : master;
+  switch (name) {
+    case 'shot': {
+      const L = opt.loud ?? 1, d = opt.dist ?? 0, supp = L < 0.5, cal = CAL[opt.cal] ? opt.cal : '5.56';
+      if (d < 1) {
+        const b = pick(`shot_${cal}`) || pick('shot') || shotBuffer(cal, supp, false, vari());
+        const g = Math.min(1.3, 0.55 + L * 0.45);
+        play(t, b, g, out, { rate: 0.97 + Math.random() * 0.06, verb: (supp ? 0.04 : 0.14) * L, echo: supp ? 0.2 : 0.55, room: 0.8 });
+      } else {
+        const v = Math.min(1, Math.pow(10 / (d + 4), 0.9)) * L * (opt.pistol ? 0.7 : 1) * 1.4;
+        if (v < 0.004) break;
+        const b = pick(`far_${cal}`) || (d < 60 ? shotBuffer(cal, supp, false, vari()) : shotBuffer(cal, supp, true, vari()));
+        const tail = 0.1 * L * Math.min(1, Math.pow(30 / (d + 10), 0.35));
+        play(t, b, v, out, { rate: 0.96 + Math.random() * 0.08, lp: Math.max(300, 18000 * Math.exp(-d / 160)), verb: tail, echo: 0.2 * L * Math.min(1, 60 / (d + 20)) });
+      }
+      break;
+    }
+    case 'crack': {
+      const d = opt.dist ?? 1;
+      if (opt.sub) { noise(t, 0.18, 1200, 2, 0.25, 'bandpass', out, 0.05, 500); break; } // a subsonic round whizzes
+      const s = ctx.createBufferSource(); s.buffer = crackBuf; s.playbackRate.value = 0.8 + Math.random() * 0.3;
+      const f = ctx.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 500;
+      const g = ctx.createGain(); g.gain.value = Math.min(1.2, 1 / Math.max(0.5, d)); s.connect(f); f.connect(g); g.connect(out);
+      const sg = ctx.createGain(); sg.gain.value = 0.3; f.connect(sg); sg.connect(echoIn); s.start(t);
+      noise(t + 0.002, 0.07, 1800, 1, 0.12, 'bandpass', out);
+      break;
+    }
+    case 'rocket': {
+      const d = opt.dist ?? 0, v = d < 1 ? 0.9 : Math.min(0.9, 60 / (60 + d));
+      play(t, boomBuffer(1, 0.6), v * 0.8, out, { lp: d < 1 ? 0 : Math.max(500, 9000 * 60 / (60 + d)), verb: 0.5, echo: 0.8, room: 0.5 });
+      noise(t + 0.05, 1.6, 1800, 0.4, 0.35 * v, 'bandpass', out, 0.05, 500); // motor hiss
+      break;
+    }
+    case 'gl': { const v = (opt.dist ?? 0) < 1 ? 1 : Math.min(0.8, 30 / (30 + opt.dist)); tone(t, 0.12, 160, 60, 0.9 * v, 'sine', out); noise(t, 0.08, 900, 0.6, 0.6 * v, 'lowpass', out); break; }
+    case 'boom': {
+      const smp = pick('boom');
+      let d = opt.dist ?? 20, tt = t, o2 = out;
+      if (opt.x !== undefined) { const dx = opt.x - LIS.x, dz = opt.z - LIS.z; d = Math.hypot(dx, dz); tt = t + d / 343; o2 = bus({ pan: (dx * Math.cos(LIS.yaw) - dz * Math.sin(LIS.yaw)) / Math.max(1, d) }); }
+      const v = Math.min(1.2, 120 / (60 + d));
+      play(tt, smp || boomBuffer(vari() % 2), v, o2, { lp: Math.max(600, 14000 * 80 / (80 + d)), verb: 0.8, echo: 1, room: 0.6 });
+      break;
+    }
+    case 'dryfire': tone(t, 0.04, 1800, 1200, 0.15, 'square', out); noise(t, 0.03, 3000, 3, 0.2, 'bandpass', out); break;
+    case 'magout': noise(t, 0.05, 1800, 5, 0.32, 'bandpass', out); tone(t, 0.04, 700, 450, 0.12, 'triangle', out); break;
+    case 'magin': noise(t, 0.035, 1500, 6, 0.5, 'bandpass', out); tone(t + 0.008, 0.05, 520, 330, 0.28, 'square', out); noise(t + 0.06, 0.02, 3800, 8, 0.25, 'bandpass', out); break;
+    case 'charge': noise(t, 0.04, 2600, 5, 0.45, 'bandpass', out); noise(t + 0.12, 0.04, 2000, 6, 0.55, 'bandpass', out); tone(t + 0.12, 0.04, 900, 520, 0.18, 'square', out); break;
+    case 'bolt': noise(t, 0.05, 2000, 5, 0.45, 'bandpass', out); noise(t + 0.22, 0.05, 1500, 6, 0.45, 'bandpass', out); tone(t + 0.4, 0.04, 760, 460, 0.2, 'square', out); noise(t + 0.6, 0.04, 2400, 6, 0.45, 'bandpass', out); break;
+    case 'pump': noise(t, 0.06, 1200, 4, 0.5, 'bandpass', out); noise(t + 0.18, 0.05, 1600, 5, 0.55, 'bandpass', out); tone(t + 0.18, 0.04, 520, 320, 0.22, 'square', out); break;
+    case 'shell': noise(t, 0.04, 1400, 6, 0.32, 'bandpass', out); tone(t, 0.035, 400, 280, 0.14, 'square', out); break;
+    case 'switch': noise(t, 0.03, 3500, 6, 0.25, 'bandpass', out); break;
+    case 'ding': { const vol = Math.min(0.6, 30 / Math.max(30, opt.dist || 30) + 0.08); tone(t, 0.6, 2150, 2080, vol, 'triangle', out); tone(t, 0.45, 3420, 3380, vol * 0.5, 'sine', out); tone(t, 0.25, 5100, 5000, vol * 0.25, 'sine', out); break; }
+    case 'impact': { const vol = Math.min(0.35, 12 / Math.max(12, opt.dist || 12)); noise(t, 0.08, opt.mat === 'wood' ? 900 : opt.mat === 'steel' ? 4000 : 1400, 1.5, vol, 'bandpass', out); break; }
+    case 'step': {
+      const s = opt.surface, l = opt.loud ?? 0.6;
+      if (s === 'water') { noise(t, 0.22, 900, 0.8, 0.22 * l, 'bandpass', out); noise(t + 0.05, 0.15, 2400, 1, 0.1 * l, 'bandpass', out); }
+      else if (s === 'gravel' || s === 'rock') { noise(t, 0.09, 2400, 1.2, 0.2 * l, 'bandpass', out); noise(t + 0.02, 0.06, 4200, 2, 0.1 * l, 'bandpass', out); }
+      else if (s === 'wood') { tone(t, 0.08, 160, 110, 0.18 * l, 'sine', out); noise(t, 0.05, 1200, 2, 0.12 * l, 'bandpass', out); }
+      else noise(t, 0.1, 1300, 0.9, 0.14 * l, 'bandpass', out);
+      break;
+    }
+    case 'jump': noise(t, 0.1, 900, 1, 0.12, 'bandpass', out); break;
+    case 'land': noise(t, 0.16, 500, 0.8, Math.min(0.45, 0.1 + (opt.speed || 6) * 0.03), 'bandpass', out); tone(t, 0.12, 90, 50, 0.2, 'sine', out); break;
+    case 'slide': noise(t, 0.7, 1100, 0.6, 0.18, 'bandpass', out, 0.05); break;
+    case 'vault': noise(t, 0.12, 700, 1, 0.16, 'bandpass', out); noise(t + 0.25, 0.12, 600, 1, 0.14, 'bandpass', out); break;
+    case 'inhale': noise(t, 0.45, 1500, 0.7, 0.08, 'bandpass', out, 0.2); break;
+    case 'exhale': noise(t, 0.6, 900, 0.6, 0.09, 'bandpass', out, 0.05); break;
+    case 'gasp': noise(t, 0.35, 1100, 0.9, 0.16, 'bandpass', out, 0.05); noise(t + 0.4, 0.4, 900, 0.8, 0.12, 'bandpass', out, 0.05); break;
+    case 'ammo': noise(t, 0.1, 1200, 2, 0.35, 'bandpass', out); noise(t + 0.15, 0.1, 1400, 2, 0.3, 'bandpass', out); tone(t + 0.15, 0.08, 500, 380, 0.12, 'square', out); break;
+    case 'ui': tone(t, 0.06, 880, 660, 0.08, 'triangle', out); break;
+    case 'throw': noise(t, 0.2, 700, 0.8, 0.2, 'bandpass', out, 0.05); tone(t, 0.03, 2400, 2000, 0.08, 'square', out); break;
+    case 'clink': tone(t, 0.08, 2600 + Math.random() * 800, 2000, 0.08, 'triangle', out); break;
+    case 'smokepop': noise(t, 1.6, 2200, 0.5, 0.25, 'bandpass', out, 0.1); tone(t, 0.05, 300, 200, 0.2, 'square', out); break;
+    case 'hit': tone(t, 0.05, 1500, 1300, 0.18, 'triangle', out); break;
+    case 'headshot': tone(t, 0.08, 2300, 2100, 0.22, 'triangle', out); tone(t + 0.02, 0.06, 3200, 3000, 0.1, 'sine', out); break;
+    case 'killmark': tone(t, 0.12, 900, 880, 0.2, 'triangle', out); tone(t + 0.06, 0.14, 1350, 1300, 0.18, 'triangle', out); break;
+    case 'hurt': noise(t, 0.12, 400, 0.6, 0.5, 'lowpass', out); tone(t, 0.1, 120, 60, 0.4, 'sine', out); break;
+    case 'heartbeat': tone(t, 0.12, 60, 40, 0.5, 'sine', out); tone(t + 0.22, 0.1, 55, 40, 0.35, 'sine', out); break;
+    case 'win': [523, 659, 784, 1046].forEach((f, i) => tone(t + i * 0.14, 0.4, f, f, 0.15, 'triangle', out)); break;
+    case 'lose': [392, 330, 262].forEach((f, i) => tone(t + i * 0.2, 0.5, f, f * 0.98, 0.15, 'triangle', out)); break;
+    case 'bandage': noise(t, 0.5, 2500, 0.6, 0.12, 'bandpass', out, 0.1); noise(t + 0.7, 0.5, 2200, 0.6, 0.12, 'bandpass', out, 0.1); break;
+  }
+}
+
+function wind() {
+  const s = ctx.createBufferSource(); s.buffer = noiseBuf; s.loop = true;
+  const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 380;
+  const g = ctx.createGain(); g.gain.value = 0.05;
+  const lfo = ctx.createOscillator(); lfo.frequency.value = 0.09; const lg = ctx.createGain(); lg.gain.value = 0.03;
+  lfo.connect(lg); lg.connect(g.gain); lfo.start();
+  s.connect(f); f.connect(g); g.connect(master); s.start();
+}

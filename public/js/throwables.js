@@ -1,0 +1,119 @@
+// Frag and smoke grenades: arcs, bounces, fuse, blast damage behind cover.
+import * as THREE from 'three';
+import { scene } from './world.js';
+import { heightAt, normalAt } from './terrain.js';
+import { segment } from './collide.js';
+import { actors, damage, chestPos } from './actors.js';
+import { explosionFx, smokeCloud, puff } from './fx.js';
+import { hitSpheres } from './actors.js';
+import { sfx } from './audio.js';
+
+export const nades = [];
+export const thooks = { onBlast: null, onThrow: null };
+const fragGeo = new THREE.SphereGeometry(0.05, 10, 8), smokeGeo = new THREE.CylinderGeometry(0.035, 0.035, 0.13, 10);
+const fragMat = new THREE.MeshStandardMaterial({ color: 0x3e4a2e, roughness: 0.7 }), smokeMat = new THREE.MeshStandardMaterial({ color: 0x8a8a80, roughness: 0.7 });
+
+export function throwNade(owner, kind, o, dir, power = 1) {
+  thooks.onThrow?.(owner, { k: kind, o, dir, power });
+  const m = new THREE.Mesh(kind === 'frag' ? fragGeo : smokeGeo, kind === 'frag' ? fragMat : smokeMat);
+  m.castShadow = true; m.position.copy(o); scene.add(m);
+  const sp = 17 * power;
+  nades.push({ owner, kind, m, x: o.x, y: o.y, z: o.z, vx: dir.x * sp, vy: dir.y * sp + 3.2, vz: dir.z * sp, fuse: kind === 'frag' ? 3.6 : 1.8, rest: 0 });
+  sfx('throw');
+}
+// where will a throw land? (used by the AI to pick a throw strength)
+export function throwPower(from, to) {
+  const d = Math.hypot(to.x - from.x, to.z - from.z);
+  return Math.max(0.3, Math.min(1.3, Math.sqrt(d * 9.81 / 2) / 17 * 0.92));
+}
+
+const _c = new THREE.Vector3();
+function blast(n) {
+  const x = n.x, y = n.y, z = n.z, R = n.r || 10, D = n.dmg || 175;
+  explosionFx(x, y, z); sfx('boom', { x, y, z });
+  for (const a of actors) {
+    if (!a.alive) continue;
+    const c = chestPos(a, _c), d = c.distanceTo(new THREE.Vector3(x, y, z));
+    if (d < 22) a.supp = Math.min(1, a.supp + (1 - d / 22) * 0.9);
+    if (d > R) continue;
+    const blocked = !!segment(x, y + 0.3, z, c.x, c.y, c.z);
+    let dmg = D * Math.pow(Math.max(0, 1 - d / R), 1.5) * (blocked ? 0.2 : 1);
+    if (n.owner && n.owner.team === a.team && a !== n.owner) dmg = 0; // no friendly fire in TDM
+    if (dmg < 2) continue;
+    const dl = Math.max(0.1, d);
+    damage(a, { zone: Math.random() < 0.5 ? 'chest' : 'leg', dmg, explosive: true, attacker: n.owner, weapon: n.wname || 'Frag grenade', dist: d, dir: { x: (c.x - x) / dl, y: 0.3, z: (c.z - z) / dl }, x: c.x, y: c.y, z: c.z });
+  }
+  thooks.onBlast?.(x, y, z);
+}
+
+// rockets and 40 mm grenades: fly until they hit something, then explode
+const rocketGeo = new THREE.CylinderGeometry(0.04, 0.04, 0.5, 8).rotateX(Math.PI / 2), glGeo = new THREE.SphereGeometry(0.03, 8, 6);
+const rocketMat = new THREE.MeshStandardMaterial({ color: 0x4d5236, roughness: 0.6 }), flameMat = new THREE.MeshBasicMaterial({ color: 0xffc060 });
+const sph = [];
+export function fireRocket(owner, o, dir, w) {
+  thooks.onThrow?.(owner, { k: 'rk', o, dir, slot: owner ? owner.weps.indexOf(w) : -1 });
+  const rk = w.cal.rocket, m = new THREE.Mesh(rk ? rocketGeo : glGeo, rk ? rocketMat : fragMat);
+  if (rk) { const f = new THREE.Mesh(new THREE.SphereGeometry(0.07, 6, 4), flameMat); f.position.z = 0.3; m.add(f); }
+  m.position.copy(o); scene.add(m);
+  nades.push({ owner, kind: rk ? 'rocket' : 'gl', m, x: o.x, y: o.y, z: o.z, vx: dir.x * w.v0, vy: dir.y * w.v0, vz: dir.z * w.v0, t: 0, r: w.blast.r, dmg: w.blast.dmg, wname: w.name, ox: o.x, oz: o.z });
+  if (rk) for (let k = 0; k < 6; k++) puff(o.x - dir.x * (1 + k * 0.6), o.y - dir.y, o.z - dir.z * (1 + k * 0.6), 0xd8d4cc, 0.8 + k * 0.2, 1.6, -dir.x * 4, 0.4, -dir.z * 4, false, 2);
+}
+function flyProjectile(n, dt) {
+  n.t += dt;
+  const sub = 4, s = dt / sub;
+  for (let k = 0; k < sub; k++) {
+    const ax = n.x, ay = n.y, az = n.z;
+    if (n.kind === 'rocket') { const sp = Math.hypot(n.vx, n.vy, n.vz), acc = n.t < 1.2 ? 60 : 0; n.vx += n.vx / sp * acc * s; n.vy += n.vy / sp * acc * s - 2.5 * s; n.vz += n.vz / sp * acc * s; }
+    else n.vy -= 9.81 * s;
+    n.x += n.vx * s; n.y += n.vy * s; n.z += n.vz * s;
+    let hit = segment(ax, ay, az, n.x, n.y, n.z);
+    // direct hits on soldiers
+    for (const a of actors) {
+      if (!a.alive || a === n.owner) continue;
+      if (Math.hypot(a.p.x - n.x, a.p.z - n.z) > 3) continue;
+      for (const q of hitSpheres(a, sph)) if (Math.hypot(q[0] - n.x, q[1] - n.y, q[2] - n.z) < q[3] + 0.15) { hit = { x: n.x, y: n.y, z: n.z, obj: a }; break; }
+      if (hit && hit.obj === a) break;
+    }
+    if (hit || n.t > 8) {
+      const armed = Math.hypot(n.x - n.ox, n.z - n.oz) > (n.kind === 'gl' ? 12 : 4);
+      if (hit) { n.x = hit.x - n.vx * 0.002; n.y = hit.y - n.vy * 0.002; n.z = hit.z - n.vz * 0.002; }
+      if (armed) blast(n); else sfx('clink');
+      return true;
+    }
+  }
+  n.m.position.set(n.x, n.y, n.z); n.m.lookAt(n.x + n.vx, n.y + n.vy, n.z + n.vz);
+  if (n.kind === 'rocket') puff(n.x - n.vx * 0.01, n.y, n.z - n.vz * 0.01, 0xd8d4cc, 0.5, 1.4, 0, 0.3, 0, false, 2.5);
+  return false;
+}
+
+export function updateNades(dt) {
+  for (let i = nades.length - 1; i >= 0; i--) {
+    const n = nades[i];
+    if (n.kind === 'rocket' || n.kind === 'gl') { if (flyProjectile(n, dt)) { scene.remove(n.m); nades.splice(i, 1); } continue; }
+    n.fuse -= dt;
+    if (n.rest < 1) {
+      const sub = 3, s = dt / sub;
+      for (let k = 0; k < sub; k++) {
+        const ax = n.x, ay = n.y, az = n.z;
+        n.vy -= 9.81 * s; n.x += n.vx * s; n.y += n.vy * s; n.z += n.vz * s;
+        const h = segment(ax, ay, az, n.x, n.y, n.z);
+        if (h) {
+          n.x = h.x + h.nx * 0.06; n.y = h.y + h.ny * 0.06; n.z = h.z + h.nz * 0.06;
+          let nx = h.nx, ny = h.ny, nz = h.nz;
+          if (!h.obj) { const t = normalAt(n.x, n.z); nx = t.x; ny = t.y; nz = t.z; }
+          const vn = n.vx * nx + n.vy * ny + n.vz * nz;
+          n.vx = (n.vx - 1.6 * vn * nx) * 0.55; n.vy = (n.vy - 1.6 * vn * ny) * 0.45; n.vz = (n.vz - 1.6 * vn * nz) * 0.55;
+          if (Math.hypot(n.vx, n.vy, n.vz) > 2) sfx('clink');
+        }
+        const g = heightAt(n.x, n.z); if (n.y < g + 0.05) { n.y = g + 0.05; if (n.vy < 0) n.vy *= -0.3; n.vx *= 0.8; n.vz *= 0.8; }
+      }
+      if (Math.hypot(n.vx, n.vy, n.vz) < 0.4) n.rest += dt * 4;
+      n.m.position.set(n.x, n.y, n.z); n.m.rotation.x += dt * 8; n.m.rotation.z += dt * 5;
+    }
+    if (n.fuse <= 0) {
+      scene.remove(n.m);
+      if (n.kind === 'frag') blast(n); else { smokeCloud(n.x, n.y, n.z); sfx('smokepop'); }
+      nades.splice(i, 1);
+    }
+  }
+}

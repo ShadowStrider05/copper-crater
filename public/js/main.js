@@ -1,0 +1,626 @@
+// Copper Crater: boot, input, camera, HUD, menus and the main loop.
+import * as THREE from 'three';
+import { generate, heightAt, MAP, MAPS, MAPID } from './terrain.js';
+import { buildLayout, props, TDM } from './layout.js';
+import { scene, sky, followSun, buildTerrain, buildVegetation, buildProps, updateGrass, resetGrass, updateTargets, updateLOD, wind, gfx, sun } from './world.js';
+import { updatePlayer } from './player.js';
+import { WEAPONS, PRIMARIES, SECONDARIES, PISTOLS, OPTICS, ATTACH, TEAMS, build, loadWeight, weightMul } from './data.js';
+import { actors, makeActor, updateVitals, animate, wep, ammo, speedMul, kill, revive, setLoadout, hooks } from './actors.js';
+import { VM, gunScene, gunCam, equip, updateViewmodel, lookLag, landImpulse, zeroDist, fireMode, zoomOf, scoped, vmCamera } from './viewmodel.js';
+import { updateBullets, bhooks } from './bullets.js';
+import { updateNades } from './throwables.js';
+import { updateFx } from './fx.js';
+import { tickAI, indexFoliage, aiCfg } from './ai.js';
+import { GAME, initModes, startRange, startTDM, startFront, castVote, placeRally, spawnOptions, teamLives, attackers, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
+import { buildNav } from './nav.js';
+import { initAudio, sfx, setVolume, setListener } from './audio.js';
+import { NET, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName } from './netgame.js';
+import { onlineAvailable, listMatches, PROTO } from './net.js';
+
+const $ = id => document.getElementById(id);
+const tick = () => new Promise(r => setTimeout(r, 0));
+const bar = $('bar').firstElementChild;
+const step = (t, k) => { $('step').textContent = t; bar.style.width = Math.round(k * 100) + '%'; return tick(); };
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// ---------- settings and loadout
+const S = { sens: 1, asens: 1, fov: 72, vol: 0.8, gfx: 'med', res: 1, perf: 1 };
+try { Object.assign(S, JSON.parse(localStorage.getItem('cc-settings') || '{}')); } catch {}
+const saveS = () => { try { localStorage.setItem('cc-settings', JSON.stringify(S)); } catch {} };
+let LO = { primary: 'k7', att: {}, secondary: 'none', secAtt: {}, sidearm: 'p9', satt: {} };
+try { const l = JSON.parse(localStorage.getItem('cc-loadout') || 'null'); if (l && WEAPONS[l.primary]) LO = { ...LO, ...l }; } catch {}
+const saveLO = () => { try { localStorage.setItem('cc-loadout', JSON.stringify(LO)); } catch {} };
+
+// ---------- renderer
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.autoClear = false;
+renderer.info.autoReset = false;
+document.body.prepend(renderer.domElement);
+const camera = new THREE.PerspectiveCamera(S.fov, 1, 0.08, 6000);
+camera.rotation.order = 'YXZ'; scene.add(camera);
+function applyGfx() {
+  const q = S.gfx;
+  renderer.setPixelRatio((q === 'low' ? 0.75 : q === 'med' ? 1 : Math.min(devicePixelRatio, 1.5)) * (S.res || 1));
+  renderer.shadowMap.enabled = q !== 'low'; sun.castShadow = q !== 'low';
+  renderer.shadowMap.type = q === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+  $('perf').style.display = S.perf ? 'block' : 'none';
+  const ms = q === 'high' ? 2048 : 1024;
+  if (sun.shadow.mapSize.x !== ms) { sun.shadow.mapSize.set(ms, ms); sun.shadow.map?.dispose(); sun.shadow.map = null; }
+  gfx.grassRadius = q === 'low' ? 40 : q === 'med' ? 60 : 90; gfx.grassDensity = q === 'low' ? 0.6 : q === 'med' ? 0.9 : 1.15; gfx.view = q === 'low' ? 0.65 : q === 'med' ? 0.85 : 1.15;
+  resetGrass(); resize();
+}
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
+  gunCam.aspect = w / h; gunCam.updateProjectionMatrix();
+  const sc = $('scope'); sc.width = w * Math.min(devicePixelRatio, 2); sc.height = h * Math.min(devicePixelRatio, 2);
+}
+addEventListener('resize', resize);
+
+// ---------- the player
+const hot = window.claude?.hot;
+let ME = null, P = null;
+function makeMe() {
+  ME = makeActor({ team: 'A', name: 'You', isPlayer: true, loadout: LO });
+  P = ME.p; equip(ME);
+}
+
+// ---------- input
+const keys = new Set(), pressed = new Set();
+let mouseL = false, mouseR = false, firePressed = false, wheel = 0, playing = false, locked = false, freeLook = false;
+addEventListener('keydown', e => {
+  if (listening) { e.preventDefault(); if (!e.repeat) finishBind(e.code); return; }
+  if (!playing) return;
+  if (['Tab', 'Space', 'AltLeft', 'AltRight', 'KeyQ'].includes(e.code) || (e.code !== 'Escape' && Object.values(KB).some(l => l.includes(e.code)))) e.preventDefault();
+  if (!e.repeat) pressed.add(e.code);
+  keys.add(e.code);
+  if (e.code === 'Escape' && !locked) pause();
+});
+addEventListener('keyup', e => keys.delete(e.code));
+addEventListener('blur', () => { keys.clear(); mouseL = mouseR = false; });
+const cv = renderer.domElement;
+cv.addEventListener('contextmenu', e => e.preventDefault());
+cv.addEventListener('mousedown', e => {
+  if (!playing) return;
+  if (!locked) lock();
+  if (e.button === 0) { mouseL = true; firePressed = true; } if (e.button === 2) mouseR = true;
+});
+addEventListener('mouseup', e => { if (e.button === 0) mouseL = false; if (e.button === 2) mouseR = false; });
+addEventListener('wheel', e => { if (playing) wheel += e.deltaY; }, { passive: true });
+addEventListener('mousemove', e => {
+  if (!playing || (!locked && !freeLook) || !ME?.alive) return;
+  const zoomK = Math.tan(camera.fov * Math.PI / 360) / Math.tan(S.fov * Math.PI / 360);
+  const k = 0.0021 * S.sens * zoomK * (VM.ads > 0.5 ? S.asens : 1);
+  P.yaw -= e.movementX * k; P.pitch -= e.movementY * k;
+  P.pitch = Math.max(-1.45, Math.min(1.45, P.pitch));
+  lookLag(e.movementX, e.movementY);
+});
+function lock() {
+  try { const r = cv.requestPointerLock?.(); if (r && r.catch) r.catch(() => { freeLook = true; }); } catch { freeLook = true; }
+}
+document.addEventListener('pointerlockchange', () => {
+  locked = document.pointerLockElement === cv;
+  if (locked) freeLook = false; else if (playing) pause();
+});
+document.addEventListener('pointerlockerror', () => { freeLook = true; });
+
+// ---------- key bindings (saved in this browser)
+const ACTIONS = [
+  ['fwd', 'Move forward', ['KeyW']], ['back', 'Move back', ['KeyS']], ['left', 'Move left', ['KeyA']], ['right', 'Move right', ['KeyD']],
+  ['sprint', 'Sprint · hold breath while aiming', ['ShiftLeft', 'ShiftRight']], ['walk', 'Walk slowly', ['AltLeft']],
+  ['jump', 'Jump · vault · climb · respawn', ['Space']], ['crouch', 'Crouch · slide while sprinting', ['KeyC', 'ControlLeft']], ['prone', 'Prone', ['KeyZ']],
+  ['leanL', 'Lean left', ['KeyQ']], ['leanR', 'Lean right', ['KeyE']],
+  ['reload', 'Reload', ['KeyR']], ['mode', 'Fire mode', ['KeyB']], ['zeroUp', 'Zero up', ['BracketRight', 'PageUp']], ['zeroDown', 'Zero down', ['BracketLeft', 'PageDown']],
+  ['slot1', 'Primary · spawn point 1', ['Digit1']], ['slot2', 'Secondary · spawn point 2', ['Digit2']], ['slot3', 'Sidearm', ['Digit3']],
+  ['frag', 'Frag grenade', ['KeyG']], ['smoke', 'Smoke grenade', ['KeyH']], ['bandage', 'Bandage', ['KeyX']], ['medkit', 'Medkit', ['KeyV']], ['plate', 'Armor plate', ['Digit4']],
+  ['use', 'Revive · refill ammo · give up when downed', ['KeyF']], ['rally', 'Place a spawn point (squad leader)', ['KeyT']], ['board', 'Scoreboard', ['Tab']],
+];
+const KB = {};
+function resetKB() { for (const [id, , d] of ACTIONS) KB[id] = [...d]; }
+resetKB();
+try { const s = JSON.parse(localStorage.getItem('cc-keys') || '{}'); for (const k in s) if (KB[k] && Array.isArray(s[k])) KB[k] = s[k].filter(c => typeof c === 'string'); } catch {}
+const saveKB = () => { try { localStorage.setItem('cc-keys', JSON.stringify(KB)); } catch {} };
+const K = a => KB[a].some(c => keys.has(c)), KP = a => KB[a].some(c => pressed.has(c));
+const KEYN = { Space: 'Space', ShiftLeft: 'Shift', ShiftRight: 'Right Shift', ControlLeft: 'Ctrl', ControlRight: 'Right Ctrl', AltLeft: 'Alt', AltRight: 'Right Alt', BracketLeft: '[', BracketRight: ']', Backquote: '`', Minus: '-', Equal: '=', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', Backslash: '\\', CapsLock: 'Caps Lock', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', PageUp: 'Page Up', PageDown: 'Page Down', MetaLeft: 'Meta', Enter: 'Enter', Backspace: 'Backspace' };
+const codeName = c => KEYN[c] || c.replace(/^Key/, '').replace(/^Digit/, '').replace(/^Numpad/, 'Num ');
+const kn = a => KB[a].length ? codeName(KB[a][0]) : '—';
+const knAll = a => KB[a].length ? KB[a].map(codeName).join(' / ') : 'Unbound';
+const actLabel = id => ACTIONS.find(x => x[0] === id)[1];
+let listening = null;
+function finishBind(code) {
+  const id = listening; listening = null;
+  if (code === 'Escape') return renderBinds();
+  const old = KB[id]; let note = '';
+  for (const [o] of ACTIONS) if (o !== id && KB[o].includes(code)) {
+    KB[o] = KB[o].filter(c => c !== code);
+    if (!KB[o].length) KB[o] = old.filter(c => c !== code).slice(0, 1);
+    note = `${codeName(code)} was on ${actLabel(o)}, which now uses ${knAll(o)}.`;
+  }
+  KB[id] = [code]; saveKB(); sfx('ui'); renderBinds(note);
+}
+function renderBinds(note = '') {
+  $('binds').innerHTML = ACTIONS.map(([id, label]) => `<div class="bind"><span>${esc(label)}</span><button class="ghost${listening === id ? ' on' : ''}" data-k="${id}">${listening === id ? 'Press a key…' : esc(knAll(id))}</button></div>`).join('');
+  $('binds').querySelectorAll('button').forEach(b => b.onclick = () => { listening = listening === b.dataset.k ? null : b.dataset.k; renderBinds(); });
+  $('bindNote').textContent = note || 'Click an action, then press its new key. Esc cancels. Mouse buttons and Esc stay fixed.';
+  renderControls();
+}
+function renderControls() {
+  const r = (k, d) => `<tr><td>${esc(k)}</td><td>${esc(d)}</td></tr>`;
+  const a = r(['fwd', 'left', 'back', 'right'].map(kn).join(' '), 'Move') + r(knAll('sprint'), actLabel('sprint')) + r(knAll('crouch'), actLabel('crouch')) + r(knAll('prone'), 'Prone')
+    + r(knAll('jump'), actLabel('jump')) + r(`${kn('leanL')} / ${kn('leanR')}`, 'Lean left / right') + r(knAll('walk'), 'Walk slowly') + r(knAll('use'), 'Revive a teammate · refill ammo · give up when downed');
+  const b = r('Left / right click', 'Fire / aim down sights · click again to work a bolt') + r(knAll('reload'), 'Reload')
+    + r(`${kn('slot1')} / ${kn('slot2')} / ${kn('slot3')} or wheel`, 'Primary / secondary / sidearm') + r('Wheel while scoped', 'Scope zoom')
+    + r(knAll('mode'), 'Fire mode') + r(`${kn('zeroDown')} and ${kn('zeroUp')}`, 'Zero down / up') + r(`${kn('frag')} / ${kn('smoke')}`, 'Frag / smoke grenade')
+    + r(`${kn('bandage')} / ${kn('medkit')} / ${kn('plate')}`, 'Bandage / medkit / armor plate') + r(knAll('rally'), 'Place a spawn point (squad leader, Frontline)')
+    + r(`${kn('slot1')} / ${kn('slot2')} when dead`, 'Pick a spawn point') + r(knAll('board'), 'Scoreboard') + r('Esc', 'Pause');
+  $('ctrl').innerHTML = `<table>${a}</table><table>${b}</table>`;
+}
+$('bindReset').onclick = () => { resetKB(); saveKB(); listening = null; sfx('ui'); renderBinds('All keys are back to their defaults.'); };
+renderBinds();
+
+// ---------- menus
+const menu = $('menu');
+let started = false;
+function pause() { playing = false; menu.style.display = 'grid'; keys.clear(); mouseL = mouseR = false; $('resume').style.display = started ? '' : 'none'; $('mTitle').textContent = started ? 'Paused' : 'Copper Crater'; showTab('play'); }
+function resume() { menu.style.display = 'none'; playing = true; initAudio(); lock(); last = performance.now(); $('board').style.display = 'none'; }
+function showTab(t) { document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t)); document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'p-' + t)); if (t === 'loadout') renderLoadout(); if (listening || t === 'settings') { listening = null; renderBinds(); } }
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { sfx('ui'); showTab(b.dataset.t); });
+$('resume').onclick = resume;
+$('goRange').onclick = () => { netOff(); applyLoadout(); startRange(); started = true; equip(ME); hudMode(); resume(); msg(`${MAP.name} · firing range`, 2.5); };
+$('goTdm').onclick = () => {
+  if (isClient()) leave();
+  applyLoadout(); started = true;
+  startTDM({ skill: +$('diff').value, limit: +$('limit').value, teamSize: +$('tsize').value });
+  netAfterStart();
+  for (const a of actors) if (a !== ME) animate(a, 0.016, 0);
+  equip(ME); hudMode(); resume(); msg(`Team Deathmatch · first to ${GAME.limit}`, 3);
+};
+$('again').onclick = () => { if (isClient()) { msg('Waiting for the host to start the next match', 3); return; } (GAME.mode === 'front' ? $('goFront') : $('goTdm')).onclick(); };
+$('goFront').onclick = () => {
+  if (isClient()) leave();
+  applyLoadout(); started = true;
+  const att = startFront({ side: $('fside').value, skill: +$('fdiff').value, teamSize: +$('fsize').value });
+  netAfterStart();
+  hudMode(); showTab('play');
+  $('modeCards').style.display = 'none'; $('vote').style.display = ''; $('resume').style.display = 'none';
+  $('board').style.display = 'none';
+  if (att === ME.team) {
+    $('voteList').innerHTML = attackers().map(a => `<button data-v="${a.id}">${esc(a.name)}<span>${esc(a.role)}</span></button>`).join('');
+    $('voteList').querySelectorAll('button').forEach(b => b.onclick = () => finishVote(+b.dataset.v));
+  } else { $('voteList').innerHTML = '<p class="note">You are defending. The attackers are voting for their squad leader.</p>'; setTimeout(() => finishVote(null), 1400); }
+};
+function finishVote(id) {
+  const L = castVote(id);
+  $('vote').style.display = 'none'; $('modeCards').style.display = '';
+  for (const a of actors) if (a !== ME) animate(a, 0.016, 0);
+  equip(ME); resume();
+  msg(L === ME ? `You are squad leader · press ${kn('rally')} to place a spawn point` : `${L.name} is squad leader`, 4);
+}
+$('toMenu').onclick = () => { netOff(); $('board').style.display = 'none'; started = false; startRange(); hudMode(); pause(); };
+const bind = (id, key, fmt, after) => {
+  const el = $(id), out = $(id + 'V'); el.value = S[key]; if (out) out.textContent = fmt(S[key]);
+  el.oninput = () => { S[key] = +el.value; if (out) out.textContent = fmt(S[key]); saveS(); after?.(); };
+};
+bind('sens', 'sens', v => (+v).toFixed(1)); bind('asens', 'asens', v => (+v).toFixed(1));
+bind('res', 'res', v => Math.round(v * 100), () => applyGfx());
+$('perfSel').value = String(S.perf); $('perfSel').onchange = () => { S.perf = +$('perfSel').value; saveS(); applyGfx(); };
+bind('fov', 'fov', v => v); bind('vol', 'vol', v => Math.round(v * 100), () => setVolume(S.vol));
+$('gfx').value = S.gfx; $('gfx').onchange = () => { S.gfx = $('gfx').value; saveS(); applyGfx(); };
+
+function applyLoadout() { setLoadout(ME, { ...LO }); if (GAME.mode === 'range' && ME.alive) { ME.ammo = ME.weps.map(w => ({ mag: w.mag, reserve: w.reserve })); } equip(ME); }
+let loSlot = 'primary';
+function renderLoadout() {
+  const lists = { primary: PRIMARIES, secondary: SECONDARIES, sidearm: PISTOLS };
+  const attKey = { primary: 'att', secondary: 'secAtt', sidearm: 'satt' };
+  const tabs = `<div style="display:flex;gap:6px;margin-bottom:8px">${['primary', 'secondary', 'sidearm'].map(k => `<button data-slot="${k}" style="${loSlot === k ? '' : 'background:#2a271f'}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div>`;
+  $('guns').innerHTML = tabs + lists[loSlot].map(id => id === 'none' ? `<button data-g="none" class="${(LO.secondary || 'none') === 'none' ? 'on' : ''}">Nothing<span>travel light</span></button>`
+    : `<button data-g="${id}" class="${LO[loSlot] === id ? 'on' : ''}">${esc(WEAPONS[id].name)}<span>${esc(WEAPONS[id].cls)} · ${esc(WEAPONS[id].cal)}</span></button>`).join('');
+  $('guns').querySelectorAll('button[data-slot]').forEach(b => b.onclick = () => { loSlot = b.dataset.slot; renderLoadout(); sfx('ui'); });
+  $('guns').querySelectorAll('button[data-g]').forEach(b => b.onclick = () => { LO[loSlot] = b.dataset.g; LO[attKey[loSlot]] = {}; saveLO(); renderLoadout(); sfx('ui'); if (GAME.mode === 'range') applyLoadout(); });
+  const id = LO[loSlot];
+  const wt = loadWeight(LO), mul = weightMul(wt);
+  const kit = `<p class="note">Carrying ${esc(WEAPONS[LO.primary].name)}${LO.secondary && LO.secondary !== 'none' ? ', ' + esc(WEAPONS[LO.secondary].name) : ''} and ${esc(WEAPONS[LO.sidearm || 'p9'].name)} · weight ${wt.toFixed(1)} · move speed ${Math.round(mul * 100)}%${started && GAME.mode !== 'range' ? ' · changes apply when you next respawn' : ''}</p>`;
+  if (!id || id === 'none') { $('atts').innerHTML = kit; $('stats').innerHTML = ''; return; }
+  const w = WEAPONS[id], cur = build(id, LO[attKey[loSlot]] || {});
+  const names = { optic: 'Optic', muzzle: 'Muzzle', under: 'Underbarrel', mag: 'Magazine' };
+  $('atts').innerHTML = kit + Object.keys(w.slots).filter(k => w.slots[k].length > 1).map(k => `<label>${names[k]}<select data-s="${k}">${w.slots[k].map(v => `<option value="${v}" ${cur.att[k] === v ? 'selected' : ''}>${esc(k === 'optic' ? OPTICS[v].name : ATTACH[k][v].name)}</option>`).join('')}</select><span></span></label>`).join('')
+    + `<p class="note">${esc(Object.keys(w.slots).filter(k => k !== 'optic').map(k => ATTACH[k][cur.att[k]]?.note).filter(Boolean).join(' · '))}</p>`;
+  $('atts').querySelectorAll('select').forEach(sel => sel.onchange = () => { LO[attKey[loSlot]] = { ...cur.att, [sel.dataset.s]: sel.value }; saveLO(); renderLoadout(); if (GAME.mode === 'range') applyLoadout(); });
+  const st = w.launcher ? [['Blast', cur.blast.dmg / 350], ['Blast radius', cur.blast.r / 8], ['Handling', 1 - Math.min(1, cur.ads / 0.6)], ['Rounds', Math.min(1, (cur.mag + cur.reserve) / 10)]]
+    : [['Damage', cur.dmg / 220], ['Fire rate', Math.min(1, cur.rpm / 1100)], ['Range', cur.falloff[1] / 1400], ['Control', 1 - Math.min(1, cur.kick / 0.08)], ['Handling', 1 - Math.min(1, cur.ads / 0.55)], ['Magazine', Math.min(1, cur.mag / 100)]];
+  $('stats').innerHTML = `<p style="margin:10px 0 4px;font:600 18px 'Barlow Condensed'">${esc(cur.name)} · ${cur.mag} round${cur.mag > 1 ? 's' : ''}${w.launcher ? ` + ${cur.reserve} spare` : ` · ${cur.rpm} rpm · ${Math.round(cur.v0)} m/s`}</p>` + st.map(([n, v]) => `<div>${n}<i style="width:${Math.max(4, Math.round(v * 100))}%"></i></div>`).join('');
+}
+
+// ---------- HUD
+let msgT = 0, cardT = 0, hitT = 0, hbT = 0;
+function msg(t, secs = 2.2) { $('msg').textContent = t; $('msg').style.opacity = 1; msgT = secs; }
+function hudMode() { $('score').style.display = GAME.mode === 'tdm' ? 'flex' : 'none'; $('obj').style.display = GAME.mode === 'front' ? 'block' : 'none'; $('marks').innerHTML = ''; }
+const compC = $('compC').getContext('2d');
+function drawCompass(heading) {
+  const c = compC, w = 460, h = 28; c.clearRect(0, 0, w, h);
+  c.fillStyle = '#efe8d8'; c.font = '600 14px "Barlow Condensed",sans-serif'; c.textAlign = 'center';
+  const names = { 0: 'N', 45: 'NE', 90: 'E', 135: 'SE', 180: 'S', 225: 'SW', 270: 'W', 315: 'NW' };
+  for (let d = -80; d <= 80; d += 5) {
+    const a = Math.round(heading / 5) * 5 + d, x = w / 2 + (a - heading) * 3, ad = ((a % 360) + 360) % 360;
+    if (names[ad] !== undefined) { c.fillStyle = ad === 0 ? '#e39a5f' : '#efe8d8'; c.fillText(names[ad], x, 20); c.fillStyle = '#efe8d8'; }
+    else if (ad % 15 === 0) c.fillRect(x - 0.5, 8, 1, 9); else c.fillRect(x - 0.5, 12, 1, 5);
+  }
+  // teammates on the compass
+  for (const a of actors) {
+    if (a === ME || !a.alive || a.team !== ME.team) continue;
+    let hd = Math.atan2(a.p.x - P.x, -(a.p.z - P.z)) * 180 / Math.PI; if (hd < 0) hd += 360;
+    let dd = hd - heading; if (dd > 180) dd -= 360; if (dd < -180) dd += 360;
+    if (Math.abs(dd) < 75) { c.fillStyle = a.downed > 0 ? '#ffd060' : '#7db4ec'; c.fillRect(w / 2 + dd * 3 - 2, 23, 4, 4); }
+  }
+  c.fillStyle = '#e39a5f'; c.fillRect(w / 2 - 1, 0, 2, 6);
+}
+const scopeX = $('scope').getContext('2d');
+function drawScope(w) {
+  const cvs = $('scope'), c = scopeX, W = cvs.width, H = cvs.height, cx = W / 2, cy = H / 2, R = Math.min(W, H) * 0.46;
+  const o = OPTICS[w.optic];
+  c.clearRect(0, 0, W, H);
+  c.fillStyle = '#000'; c.beginPath(); c.rect(0, 0, W, H); c.arc(cx, cy, R, 0, Math.PI * 2, true); c.fill();
+  const g = c.createRadialGradient(cx, cy, R * 0.8, cx, cy, R); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,0.85)');
+  c.fillStyle = g; c.beginPath(); c.arc(cx, cy, R, 0, Math.PI * 2); c.fill();
+  const ppm = (H / 2) / Math.tan(camera.fov * Math.PI / 360) * 0.001, lw = Math.max(1, H / 900);
+  c.strokeStyle = '#111'; c.fillStyle = '#111'; c.lineWidth = lw;
+  if (o.reticle === 'chevron') {
+    c.strokeStyle = '#d83a20'; c.lineWidth = lw * 1.6;
+    c.beginPath(); c.moveTo(cx - ppm * 1.2, cy + ppm * 1.2); c.lineTo(cx, cy); c.lineTo(cx + ppm * 1.2, cy + ppm * 1.2); c.stroke();
+    c.strokeStyle = '#111'; c.lineWidth = lw;
+    for (const m of [2.2, 4.5, 7.5]) { c.beginPath(); c.moveTo(cx - ppm * 1.4, cy + m * ppm); c.lineTo(cx + ppm * 1.4, cy + m * ppm); c.stroke(); }
+    c.lineWidth = lw * 2.4; c.beginPath(); c.moveTo(cx - R, cy); c.lineTo(cx - ppm * 6, cy); c.moveTo(cx + ppm * 6, cy); c.lineTo(cx + R, cy); c.moveTo(cx, cy + ppm * 9); c.lineTo(cx, cy + R); c.stroke();
+  } else {
+    c.beginPath(); c.moveTo(cx - R, cy); c.lineTo(cx - ppm * 0.5, cy); c.moveTo(cx + ppm * 0.5, cy); c.lineTo(cx + R, cy);
+    c.moveTo(cx, cy - R); c.lineTo(cx, cy - ppm * 0.5); c.moveTo(cx, cy + ppm * 0.5); c.lineTo(cx, cy + R); c.stroke();
+    c.lineWidth = lw * 2.4; c.beginPath(); c.moveTo(cx - R, cy); c.lineTo(cx - ppm * 10, cy); c.moveTo(cx + ppm * 10, cy); c.lineTo(cx + R, cy); c.moveTo(cx, cy + ppm * 10); c.lineTo(cx, cy + R); c.stroke();
+    c.lineWidth = lw; c.font = `${Math.max(10, H / 70)}px Barlow,sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle';
+    for (let m = 1; m <= 10; m++) {
+      const L = (m % 5 === 0 ? 0.5 : m % 2 === 0 ? 0.35 : 0.2) * ppm;
+      for (const s of [-1, 1]) { c.beginPath(); c.moveTo(cx + s * m * ppm, cy - L); c.lineTo(cx + s * m * ppm, cy + L); c.stroke(); c.beginPath(); c.moveTo(cx - L, cy + s * m * ppm); c.lineTo(cx + L, cy + s * m * ppm); c.stroke(); }
+      if (m % 2 === 0 && ppm > 6) { c.fillText(m, cx + m * ppm, cy + ppm * 1.2); c.fillText(m, cx - ppm * 1.3, cy + m * ppm); }
+    }
+    for (let m = 0.5; m < 10; m += 1) { c.beginPath(); c.moveTo(cx - ppm * 0.12, cy + m * ppm); c.lineTo(cx + ppm * 0.12, cy + m * ppm); c.stroke(); }
+    c.fillStyle = '#c33'; c.beginPath(); c.arc(cx, cy, Math.max(1.2, lw * 1.3), 0, 7); c.fill();
+  }
+  c.fillStyle = 'rgba(239,232,216,.85)'; c.font = `600 ${Math.max(13, H / 48)}px "Barlow Condensed",sans-serif`; c.textAlign = 'center';
+  c.fillText(`${zoomOf(w).toFixed(0)}x · zero ${zeroDist(w)} m${o.reticle === 'mil' ? ' · 1 mil = 1 m at 1000 m' : ''}`, cx, cy + R * 0.86);
+  if (VM.ads > 0.9) { const bw = R * 0.5, by = cy + R * 0.74; c.fillStyle = 'rgba(255,255,255,.18)'; c.fillRect(cx - bw / 2, by, bw, 4); c.fillStyle = VM.gasp > 0 ? '#e0603a' : '#9fd0e6'; c.fillRect(cx - bw / 2, by, bw * VM.breath, 4); }
+}
+const EQN = [['frag', 'frag', 'Frag'], ['smoke', 'smoke', 'Smoke'], ['bandage', 'bandage', 'Bandage'], ['medkit', 'medkit', 'Medkit'], ['plate', 'plate', 'Plates']];
+let lastEq = '';
+// only touch the page when something actually changed (rewriting it every frame is slow)
+const _dom = {};
+function setH(id, v) { if (_dom[id] !== v) { _dom[id] = v; $(id).innerHTML = v; } }
+function setT(id, v) { if (_dom['t' + id] !== v) { _dom['t' + id] = v; $(id).textContent = v; } }
+function updateHud(dt) {
+  const w = wep(ME), am = ammo(ME);
+  const sc = scoped(ME);
+  $('scope').style.display = sc ? 'block' : 'none'; if (sc) drawScope(w);
+  const spread = VM.ads > 0.3 || P.sprinting || !ME.alive ? 0 : 1;
+  $('xh').style.opacity = spread * 0.9;
+  const gap = 4 + Math.hypot(P.vx, P.vz) * 1.5 + (VM.sinceShot < 0.2 ? 5 : 0);
+  $('xh').style.transform = `scale(${(1 + gap / 12).toFixed(2)})`;
+  let hd = Math.atan2(-Math.sin(P.yaw), Math.cos(P.yaw)) * 180 / Math.PI; if (hd < 0) hd += 360;
+  drawCompass(hd);
+  setT('stance', ME.downed > 0 ? 'Downed' : P.vault ? (P.vault.kind === 'vault' ? 'Vaulting' : 'Climbing') : P.slide ? 'Sliding' : P.sprinting ? 'Sprinting' : P.inWater > 0.3 ? 'Wading' : { stand: 'Standing', crouch: 'Crouched', prone: 'Prone' }[P.stance] + (VM.rested ? ' · rested' : ''));
+  setT('hpN', Math.max(0, Math.ceil(ME.hp)));
+  $('hpb').style.width = Math.max(0, ME.hp) + '%'; $('hpb').style.background = ME.hp < 35 ? '#e0603a' : '#e8dccb';
+  $('arb').style.width = ME.armor / 1.5 + '%';
+  const wd = [];
+  if (ME.bleed > 0.05) wd.push(ME.bleed > 1 ? 'Bleeding heavily' : 'Bleeding');
+  if (ME.legHurt) wd.push('Leg wound'); if (ME.armHurt) wd.push('Arm wound'); if (!ME.helmet) wd.push('No helmet');
+  setT('wounds', wd.join(' · '));
+  $('stam').style.width = P.stamina + '%';
+  $('breath').style.width = VM.breath * 100 + '%'; $('breath').style.background = VM.gasp > 0 ? '#e0603a' : '#9fd0e6';
+  const eqs = EQN.map(([k, key, n]) => `<span class="${(ME.eq[k] | 0) ? '' : 'z'}"><b>${esc(kn(key))}</b>${n} ${ME.eq[k] | 0}</span>`).join('');
+  if (eqs !== lastEq) { setH('equip', eqs); lastEq = eqs; }
+  setH('ammoN', `${am.mag} <small>/ ${am.reserve}</small>`);
+  setT('ammoM', `${w.name} · ${({ auto: 'Auto', semi: 'Semi', bolt: 'Bolt', pump: 'Pump' })[fireMode(w)]}${VM.reload ? ' · reloading' : ''}${w.def.bolt && am.chambered === false && am.mag > 0 && VM.cycle <= 0 && !VM.reload ? ' · click to chamber' : ''}`);
+  setT('ammoO', `${OPTICS[w.optic].name} · zero ${zeroDist(w)} m`);
+  if (GAME.msg) { msg(GAME.msg, 3); GAME.msg = null; }
+  if ((msgT -= dt) <= 0) $('msg').style.opacity = 0;
+  if ((cardT -= dt) <= 0) $('card').style.display = 'none';
+  if ((hitT -= dt) <= 0) $('hitm').style.opacity = 0;
+  // vignettes
+  $('vig').style.opacity = ME.alive ? Math.max(0, Math.min(0.9, (60 - ME.hp) / 60)) + (ME.downed > 0 ? 0.3 : 0) : 0.6;
+  $('sup').style.opacity = Math.min(0.85, ME.supp * 0.9);
+  if (ME.alive && ME.hp < 35 && (hbT -= dt) <= 0) { hbT = 0.9 + ME.hp / 50; sfx('heartbeat', { vol: 0.8 }); }
+  // damage direction
+  const dirs = $('dirs').children;
+  if (ME.hitDir) { const a = Math.atan2(ME.hitDir.x, -ME.hitDir.z) * 180 / Math.PI - hd; const i = Math.floor(performance.now() / 300) % 1; dirs[i].style.transform = `rotate(${a}deg)`; dirs[i].style.opacity = Math.min(1, ME.hitDir.t); }
+  else for (const d of dirs) d.style.opacity = 0;
+  // action progress
+  const ac = ME.action || (ME.reviving && { kind: 'revive', t: ME.reviving.reviveT, dur: 4 });
+  $('act').style.display = ac ? 'block' : 'none';
+  if (ac) { setT('actT', { bandage: 'Bandaging', medkit: 'Using medkit', plate: 'Fitting armor plate', revive: 'Reviving' }[ac.kind]); $('actB').style.width = Math.min(100, ac.t / ac.dur * 100) + '%'; }
+  // score and feed
+  if (GAME.mode === 'tdm') {
+    setT('scA', `${TEAMS.A.short} ${GAME.score.A}`); setT('scB', `${GAME.score.B} ${TEAMS.B.short}`);
+    const t = Math.max(0, GAME.time); setT('scT', `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`);
+  }
+  setH('feed', GAME.feed.map(f => f.info ? `<div>${esc(f.info)}</div>` : f.down
+    ? `<div>${f.k ? `<span class="${f.kt === 'A' ? 'a' : 'b'}">${esc(f.k)}</span><em>downed</em>` : ''}<span class="${f.vt === 'A' ? 'a' : 'b'}">${esc(f.v)}</span>${f.k ? '' : '<em>is down</em>'}</div>`
+    : `<div>${f.k && f.k !== f.v ? `<span class="${f.kt === 'A' ? 'a' : 'b'}">${esc(f.k)}</span>` : ''}<em>${esc(f.w)}${f.head ? ' · head' : ''}</em><span class="${f.vt === 'A' ? 'a' : 'b'}">${esc(f.v)}</span></div>`).join(''));
+  // death / downed overlays
+  const over = $('over');
+  if (!ME.alive) {
+    over.style.display = 'grid'; const d = GAME.deathInfo || {};
+    setT('overH', d.by ? `Killed by ${d.by}` : 'You died');
+    setT('overP', d.by ? `${d.w}${d.head ? ' · headshot' : ''} · ${Math.round(d.d)} m` : '');
+    if (GAME.mode === 'front') {
+      const opts = spawnOptions(ME);
+      setT('overQ', ME.lives <= 0 ? 'No lives left · watch your team' : !opts.length ? 'Waiting for the squad leader to place a spawn point' : GAME.respawnT > 0 ? `Respawn in ${Math.ceil(GAME.respawnT)} s · ${ME.lives} lives left` : opts.map((o, i) => `${kn('slot' + (i + 1))}: ${o.name} (${Math.round(Math.hypot(o.x - GAME.front.points[GAME.front.active].x, o.z - GAME.front.points[GAME.front.active].z))} m from point)`).join(' · ') + ` · ${ME.lives} lives left`);
+    } else setT('overQ', GAME.respawnT > 0 ? `Respawn in ${Math.ceil(GAME.respawnT)} s` : `Press ${kn('jump')} to respawn · Esc to change loadout`);
+  } else if (ME.downed > 0) {
+    over.style.display = 'grid'; setT('overH', 'Downed');
+    setT('overP', ME.reviveT > 0 ? `Being revived… ${Math.round(ME.reviveT / 4 * 100)}%` : `Bleeding out in ${Math.ceil(ME.downed)} s · a teammate can revive you`);
+    setT('overQ', `Crawl with ${['fwd', 'left', 'back', 'right'].map(kn).join(' ')} · hold ${kn('use')} to give up`);
+  } else over.style.display = 'none';
+  // prompts: revive, ammo crate
+  let hint = '';
+  const a = props.ammo;
+  if (GAME.mode === 'range' && a && Math.hypot(P.x - (a.x0 + a.x1) / 2, P.z - (a.z0 + a.z1) / 2) < 2.2) { hint = `Press ${kn('use')} to refill ammo`; if (KP('use')) { ME.ammo.forEach((m, i) => { m.reserve = ME.weps[i].reserve; }); ME.eq = { frag: 2, smoke: 1, bandage: 3, medkit: 1, plate: 2 }; sfx('ammo'); msg('Ammo and gear refilled', 1.2); } }
+  if (GAME.mode === 'front' && ME.leader && ME.alive && GAME.front.rallies.length === 0) hint = `You are squad leader · press ${kn('rally')} to place a spawn point`;
+  const rt = reviveTarget();
+  if (rt) hint = `Hold ${kn('use')} to revive ${rt.name}`;
+  $('hint').style.display = hint ? 'block' : 'none'; setT('hint', hint);
+  // out of bounds
+  $('oob').style.display = ME.alive && ME.oobT > 0 ? 'grid' : 'none';
+  if (ME.oobT > 0) setT('oobT', `${Math.max(0, 6 - ME.oobT).toFixed(0)} s`);
+  if (GAME.mode === 'front' && GAME.front) drawObjective();
+  // scoreboard
+  const showBoard = GAME.state === 'end' || K('board');
+  if (showBoard && GAME.mode !== 'range') drawBoard(); else if (GAME.state !== 'end') $('board').style.display = 'none';
+}
+const _pv = new THREE.Vector3();
+function marker(id, x, y, z, html, cls) {
+  let el = document.getElementById(id);
+  if (!el) { el = document.createElement('div'); el.id = id; $('marks').appendChild(el); }
+  _pv.set(x, y, z).project(camera);
+  const vis = _pv.z < 1 && Math.abs(_pv.x) < 1.1 && Math.abs(_pv.y) < 1.1 && !scoped(ME);
+  el.style.display = vis ? 'block' : 'none';
+  if (vis) { el.style.left = ((_pv.x + 1) / 2 * innerWidth) + 'px'; el.style.top = ((1 - _pv.y) / 2 * innerHeight) + 'px'; if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; } el.className = cls || ''; }
+}
+function drawObjective() {
+  const F = GAME.front, q = F.points[Math.min(F.active, F.points.length - 1)];
+  const amAtt = ME.team === F.attTeam;
+  setT('objH', `${amAtt ? 'Capture' : 'Defend'} ${String.fromCharCode(65 + F.active)} · ${q.n}`);
+  setH('objPts', F.points.map((p, i) => `<span class="${i < F.active ? 'c' : i === F.active ? 'a' : ''}">${String.fromCharCode(65 + i)}</span>`).join(''));
+  const t = q.held, fmt = v => `${Math.floor(v / 60)}:${String(Math.floor(v % 60)).padStart(2, '0')}`;
+  $('objB').style.width = (t / HOLD * 100) + '%';
+  const st = { contested: 'Contested', capturing: amAtt ? 'Capturing' : 'Being captured', held: amAtt ? 'Defenders on the point' : 'Holding', idle: 'Empty' }[q.status];
+  setT('objS', `${fmt(t)} / ${fmt(HOLD)} · ${st} · lives ${teamLives(F.attTeam)} attack, ${teamLives(F.defTeam)} defend · you ${ME.lives}`);
+  const d = Math.round(Math.hypot(q.x - P.x, q.z - P.z));
+  marker('mk-pt', q.x, heightAt(q.x, q.z) + 7.5, q.z, `<b>${String.fromCharCode(65 + F.active)}</b><br>${d} m`);
+  if (amAtt) F.rallies.forEach((r, i) => marker('mk-r' + i, r.x, heightAt(r.x, r.z) + 2.4, r.z, `<b>${r.n}</b><br>${Math.round(Math.hypot(r.x - P.x, r.z - P.z))} m`, 'r'));
+  for (let i = amAtt ? F.rallies.length : 0; i < 3; i++) { const el = document.getElementById('mk-r' + i); if (el) el.style.display = 'none'; }
+  const L = F.leader; if (L && L !== ME && L.team === ME.team && L.alive) marker('mk-l', L.p.x, L.p.y + 2.3, L.p.z, `<span style="color:#7db4ec">Leader</span>`); else { const el = document.getElementById('mk-l'); if (el) el.style.display = 'none'; }
+}
+let boardT = 0;
+function drawBoard() {
+  if ((boardT -= 1) > 0 && GAME.state !== 'end') return; boardT = 10;
+  const b = $('board'); b.style.display = 'grid';
+  const fw = GAME.mode === 'front' && GAME.state === 'end' ? (GAME.winner === GAME.front.attTeam ? `${TEAMS[GAME.winner].name} captured every point` : `${TEAMS[GAME.winner].name} held the line`) : null;
+  $('bH').textContent = fw || (GAME.state === 'end' ? (GAME.winner === 'A' ? `${TEAMS.A.name} wins ${GAME.score.A} to ${GAME.score.B}` : GAME.winner === 'B' ? `${TEAMS.B.name} wins ${GAME.score.B} to ${GAME.score.A}` : `Draw ${GAME.score.A} to ${GAME.score.B}`) : 'Scoreboard');
+  for (const t of ['A', 'B']) {
+    const rows = actors.filter(a => a.team === t).sort((x, y) => y.score - x.score);
+    $('b' + t).innerHTML = `<table><tr><th style="color:${TEAMS[t].css}">${esc(TEAMS[t].name)} · ${GAME.mode === 'front' ? (t === GAME.front.attTeam ? 'attack' : 'defend') + ' · ' + teamLives(t) + ' lives' : GAME.score[t]}</th><th>K</th><th>D</th><th>Score</th></tr>${rows.map(a => `<tr class="${a === ME ? 'me' : ''}"><td>${esc(a.name)}${a.leader ? ' ★' : ''}${a.alive ? (a.downed > 0 ? ' · down' : '') : ' · dead'}</td><td>${a.kills}</td><td>${a.deaths}</td><td>${a.score}</td></tr>`).join('')}</table>`;
+  }
+  $('bBtns').style.display = GAME.state === 'end' ? 'flex' : 'none';
+  if (GAME.state === 'end' && playing) { playing = false; document.exitPointerLock?.(); }
+}
+function reviveTarget() {
+  if (!ME.alive || ME.downed > 0) return null;
+  let best = null;
+  for (const a of actors) if (a !== ME && a.team === ME.team && a.alive && a.downed > 0 && Math.hypot(a.p.x - P.x, a.p.z - P.z) < 1.8) best = a;
+  return best;
+}
+bhooks.onHit = (s, v, zone, killed, wasDown) => {
+  if (s !== ME) return;
+  const head = zone === 'head';
+  const h = $('hitm'); h.style.color = killed ? '#ff4a2a' : head ? '#ffd060' : '#ffffff'; h.style.opacity = 1; hitT = killed ? 0.5 : 0.18;
+  h.style.transform = `scale(${killed ? 1.5 : 1})`;
+  sfx(killed ? 'killmark' : head ? 'headshot' : 'hit');
+};
+const showCard = h => {
+  if (h.kind === 'target') { $('card').innerHTML = `<b>Hit · ${h.d} m plate</b><br>Range ${h.dist.toFixed(0)} m · flight ${h.time.toFixed(2)} s<br>Impact speed ${h.speed.toFixed(0)} m/s`; $('hitm').style.color = '#fff'; $('hitm').style.opacity = 1; hitT = 0.2; }
+  else $('card').innerHTML = `<b>Impact ${h.dist.toFixed(0)} m</b><br>Flight ${h.time.toFixed(2)} s · ${h.speed.toFixed(0)} m/s`;
+  $('card').style.display = 'block'; cardT = 4;
+};
+bhooks.onTarget = (s, h) => { if (s === ME) showCard(h); };
+bhooks.onImpact = (s, h) => { if (s === ME && GAME.mode === 'range') showCard(h); };
+GAME.beforeRespawn = () => { setLoadout(ME, { ...LO }); equip(ME, 0); };
+GAME.onPlayerKill = (v, head, downed) => msg(downed ? `Downed ${v.name}` : `Killed ${v.name}${head ? ' · headshot' : ''}`, 1.6);
+hooks.onHurtPlayer = (a, info, dmg) => { sfx('hurt', { vol: Math.min(1, dmg / 40) }); shake = Math.min(1, shake + dmg / 60); };
+
+// ---------- camera
+const fovFor = z => 2 * Math.atan(Math.tan(S.fov * Math.PI / 360) / z) * 180 / Math.PI;
+let bobT = 0, shake = 0, deathCam = 0;
+function placeCamera(dt) {
+  const rx = Math.cos(P.yaw), rz = -Math.sin(P.yaw);
+  const hs = Math.hypot(P.vx, P.vz);
+  if (P.onGround && hs > 0.5 && !P.slide) bobT += dt * hs * 1.7;
+  const bob = (1 - VM.ads * 0.9) * Math.min(1, hs / 5) * 0.028;
+  const vc = vmCamera();
+  shake = Math.max(0, shake - dt * 2);
+  const sh = shake * 0.02, sx = (Math.random() - .5) * sh, sy = (Math.random() - .5) * sh;
+  if (!ME.alive) deathCam = Math.min(1, deathCam + dt * 1.5); else deathCam = 0;
+  const eye = ME.downed > 0 ? 0.32 : P.eye;
+  camera.position.set(P.x + rx * P.lean * 0.42, P.y + eye - Math.abs(P.lean) * 0.07 + Math.abs(Math.sin(bobT)) * bob - deathCam * (P.eye - 0.25), P.z + rz * P.lean * 0.42);
+  camera.rotation.set(P.pitch + VM.swayY + vc.kick + sy - deathCam * 0.3, P.yaw + VM.swayX + sx, -P.lean * 0.14 + Math.sin(bobT) * bob * 0.15 + deathCam * 0.9 + (ME.downed > 0 ? 0.25 : 0));
+  const w = wep(ME), sc = scoped(ME);
+  const target = sc ? fovFor(zoomOf(w)) : fovFor(1 + (OPTICS[w.optic].scoped ? 0.5 : OPTICS[w.optic].zoom - 1) * (VM.adsE || 0)) + (P.sprinting ? 4 : 0) + vc.fov;
+  if (Math.abs(camera.fov - target) > 0.01) { camera.fov += (target - camera.fov) * Math.min(1, dt * (sc ? 30 : 14)); camera.updateProjectionMatrix(); }
+  sky.position.copy(camera.position);
+  followSun(P.x, P.y, P.z);
+  aiCfg.listener = { x: camera.position.x, z: camera.position.z, yaw: P.yaw };
+  setListener(camera.position.x, camera.position.y, camera.position.z, P.yaw, dt);
+}
+
+// ---------- loop
+let last = performance.now(), time = 0, fHold = 0, lodT = 0;
+const perf = { n: 0, acc: 0, logic: 0, draw: 0, t: 0, gpu: '' };
+try { const gl = renderer.getContext(), ext = gl.getExtension('WEBGL_debug_renderer_info'); perf.gpu = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER); } catch {}
+function perfTick(dt, logicMs, drawMs) {
+  perf.n++; perf.acc += dt; perf.logic += logicMs; perf.draw += drawMs;
+  if (perf.acc < 0.5) return;
+  const fps = perf.n / perf.acc, i = renderer.info.render;
+  const weak = /intel|uhd|iris|radeon\(tm\) graphics|vega \d graphics|microsoft basic|swiftshader|llvmpipe/i.test(perf.gpu);
+  setH('perf', `${fps.toFixed(0)} fps · game ${(perf.logic / perf.n).toFixed(1)} ms · draw ${(perf.draw / perf.n).toFixed(1)} ms · ${i.calls} draws · ${(i.triangles / 1e6).toFixed(2)}M tris<br>${esc(perf.gpu || 'GPU unknown')}${weak ? '<br><b>This is the built-in graphics chip, not your gaming GPU. See Settings.</b>' : ''}`);
+  perf.n = perf.acc = perf.logic = perf.draw = 0;
+}
+function frame(now) {
+  requestAnimationFrame(frame);
+  const t0 = performance.now();
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; time += dt;
+  wind.value = time;
+  // online, the match keeps running while the menu is open: other people are still playing
+  if ((playing || NET.role) && GAME.state === 'play') {
+    const inp = {
+      f: K('fwd'), b: K('back'), l: K('left'), r: K('right'),
+      sprint: K('sprint'), walk: K('walk'),
+      jumpPressed: KP('jump'), crouchPressed: KP('crouch'), pronePressed: KP('prone'),
+      leanL: K('leanL'), leanR: K('leanR'), ads: mouseR,
+      fire: mouseL, firePressed, reloadPressed: KP('reload'), modePressed: KP('mode'),
+      zeroUp: KP('zeroUp'), zeroDown: KP('zeroDown'),
+      breath: K('sprint') && mouseR, wheel,
+      slot1: KP('slot1'), slot2: KP('slot2'), slot3: KP('slot3'), fragPressed: KP('frag'), smokePressed: KP('smoke'),
+      bandagePressed: KP('bandage'), medkitPressed: KP('medkit'), platePressed: KP('plate'),
+      speedMul: speedMul(ME), noSprint: !!ME.legHurt,
+    };
+    if (VM.ads > 0.5) inp.sprint = false;
+    inp.holdingBreath = VM.holding;
+    if (!ME.alive) {
+      if (GAME.respawnT <= 0) {
+        if (GAME.mode === 'front') { const k = KP('slot2') ? 1 : (KP('slot1') || KP('jump')) ? 0 : -1; if (k >= 0 && respawnPlayer(Math.min(k, spawnOptions(ME).length - 1))) equip(ME); }
+        else if (KP('jump') || GAME.respawnT < -10) { respawnPlayer(); equip(ME); }
+      }
+    } else {
+      if (ME.downed > 0) { inp.downed = true; if (K('use')) { fHold += dt; if (fHold > 1.2) { kill(ME); fHold = 0; } } else fHold = 0; }
+      // revive a teammate by holding F
+      const rt = reviveTarget();
+      if (rt && K('use')) { rt.reviveT = (rt.reviveT || 0) + dt; rt.revivedBy = ME; ME.reviving = rt; inp.f = inp.b = inp.l = inp.r = false; if (rt.reviveT >= 4) { rt.reviveT = 0; revive(rt, ME); ME.reviving = null; } }
+      else { if (ME.reviving) ME.reviving.reviveT = 0; ME.reviving = null; }
+      if (KP('rally') && GAME.mode === 'front') { const r = placeRally(ME); if (r) msg(r, 1.6); }
+      const ev = updatePlayer(P, inp, dt);
+      for (const e of ev) {
+        if (e.type === 'step') sfx('step', e);
+        else if (e.type === 'land') { sfx('land', e); landImpulse(e.speed); }
+        else if (e.type === 'jump') sfx('jump');
+        else if (e.type === 'slide') sfx('slide');
+        else if (e.type === 'vault' || e.type === 'mantle') sfx('vault');
+      }
+      // zone limits
+      ME.oobT = outOfZone(ME) ? (ME.oobT || 0) + dt : 0;
+      if (ME.oobT > 6) { ME.oobT = 0; if (GAME.mode === 'tdm') kill(ME, { weapon: 'Left the area' }); else { $('fade').style.opacity = 1; setTimeout(() => { respawnPlayer(); $('fade').style.opacity = 0; }, 350); } }
+    }
+    placeCamera(dt);
+    updateViewmodel(ME, dt, camera, inp, {});
+    updateBullets(dt, camera.position);
+    updateNades(dt);
+    if (!isClient()) { for (const a of actors) updateVitals(a, dt); tickAI(dt); updateMode(dt); }
+    netTick(dt);
+    updateHud(dt);
+    pressed.clear(); firePressed = false; wheel = 0;
+  } else { placeCamera(dt); netTick(dt); if (GAME.state === 'end') updateHud(dt); }
+  updateFx(dt);
+  for (const a of actors) if (a !== ME) animate(a, dt, a.ai ? a.ai.aimPitch : (a.netPitch || 0));
+  const t1 = performance.now();
+  updateTargets(dt);
+  updateGrass(P.x, P.z);
+  if ((lodT -= dt) <= 0) { lodT = 0.25; updateLOD(camera.position.x, camera.position.z); }
+  renderer.info.reset(); renderer.clear();
+  renderer.render(scene, camera);
+  renderer.clearDepth();
+  if (!scoped(ME) && ME.alive) renderer.render(gunScene, gunCam);
+  if (S.perf) perfTick(dt, t1 - t0, performance.now() - t1);
+}
+
+// ---------- online: host from your own computer, or join someone else's match
+let onlineOK = false, listT = null;
+const netUI = {
+  status: s => { const e = $('netStatus'); if (e) e.textContent = s; },
+  msg: (t, secs) => msg(t, secs),
+  joined: m => { started = true; hudMode(); $('board').style.display = 'none'; resume(); msg(`Joined ${m.mode === 'tdm' ? 'Team Deathmatch' : 'Frontline'} · ${TEAMS[m.team].name}`, 3); },
+  spawned: () => equip(ME, 0),
+  left: why => { started = false; hudMode(); pause(); netUI.status(why); msg(why, 4); refreshList(); },
+};
+function netOff() { if (isClient()) leave(); stopHosting(); }
+function netAfterStart() {
+  if (!onlineOK || !$('openNet').checked) { stopHosting(); return; }
+  S.pname = cleanName($('pname').value); S.mname = $('mname').value.trim().slice(0, 18); saveS();
+  if (NET.role === 'host') { startHosting(S.mname, S.pname); rehost(); } else startHosting(S.mname, S.pname);
+}
+async function refreshList() {
+  if (!onlineOK) return;
+  const box = $('mlist');
+  let list;
+  try { list = await listMatches(); } catch { box.innerHTML = '<p class="note">Couldn\'t load the list. Try again in a moment.</p>'; return; }
+  list = list.filter(m => m.v === PROTO && m.st !== 'end' && m.id !== NET.hostConn?.id);
+  if (!list.length) { box.innerHTML = '<p class="note">No public matches right now. Start one: tick the box above, then deploy.</p>'; return; }
+  box.innerHTML = list.map(m => `<button data-j="${esc(m.id)}" data-map="${esc(m.map)}">${esc(m.name || 'Match')}<span>${esc(m.mode === 'tdm' ? 'Team Deathmatch' : m.mode === 'front' ? 'Frontline' : m.mode)} · ${esc(m.mapName || m.map)} · ${m.n | 0}/${m.max | 0} players</span></button>`).join('');
+  box.querySelectorAll('button').forEach(b => b.onclick = () => joinFromList(b.dataset.j, b.dataset.map));
+}
+async function joinFromList(id, map) {
+  S.pname = cleanName($('pname').value); saveS();
+  if (map !== MAPID) { // the world is built for one map at a time: reload into the host's map, then join
+    try { sessionStorage.setItem('cc-join', JSON.stringify({ id, t: Date.now() })); } catch {}
+    location.hash = map; location.reload(); return;
+  }
+  stopHosting();
+  netUI.status('Connecting to the host…');
+  try { applyLoadout(); await joinMatch(id, S.pname, { ...LO }); }
+  catch (e) { netUI.status(e.message); refreshList(); }
+}
+async function setupOnline() {
+  if (setupOnline.done) return; setupOnline.done = true;
+  onlineOK = await onlineAvailable();
+  $('online').style.display = onlineOK ? '' : 'none';
+  $('onlineOff').style.display = onlineOK ? 'none' : '';
+  if (!onlineOK) return;
+  $('pname').value = S.pname || ''; $('mname').value = S.mname || '';
+  $('pname').onchange = () => { S.pname = cleanName($('pname').value); $('pname').value = S.pname; saveS(); };
+  $('mname').onchange = () => { S.mname = $('mname').value.trim().slice(0, 18); saveS(); };
+  $('refresh').onclick = refreshList;
+  refreshList();
+  // refresh while the menu is open (each refresh is a request on the free plan, so not too often)
+  clearInterval(listT); listT = setInterval(() => { if (menu.style.display !== 'none' && $('p-play').classList.contains('on')) refreshList(); }, 20000);
+  let pend = null; try { pend = JSON.parse(sessionStorage.getItem('cc-join') || 'null'); sessionStorage.removeItem('cc-join'); } catch {}
+  if (pend && Date.now() - pend.t < 120000) joinFromList(pend.id, MAPID);
+}
+addEventListener('beforeunload', () => netOff());
+
+// ---------- map choice: the page reloads with the map in its address and builds that world
+$('mapSub').textContent = `Phase 2 build · ${MAP.name}`;
+$('mapSel').innerHTML = Object.entries(MAPS).map(([k, m]) => `<option value="${k}" ${k === MAPID ? 'selected' : ''}>${esc(m.name)}</option>`).join('');
+$('mapBlurb').textContent = MAP.blurb;
+$('mapSel').onchange = () => { const k = $('mapSel').value; if (k === MAPID) return; $('mapBlurb').textContent = `Loading ${MAPS[k].name}…`; location.hash = k; location.reload(); };
+// ---------- boot
+async function boot(saved) {
+  await step('Shaping the valley', 0.1);
+  generate();
+  await step('Building the village, farm and range', 0.25);
+  buildLayout(); indexFoliage();
+  await step('Mapping routes for the AI', 0.33);
+  buildNav();
+  await step('Building the terrain', 0.4);
+  buildTerrain();
+  await step('Growing trees and bushes', 0.55);
+  buildVegetation();
+  await step('Placing cover and targets', 0.7);
+  buildProps();
+  makeMe(); initModes(ME); initNet(ME, netUI); startRange();
+  applyGfx(); placeCamera(0.016); updateLOD(P.x, P.z);
+  await step('Warming up shaders', 0.88);
+  updateGrass(P.x, P.z); updateGrass(P.x, P.z); updateGrass(P.x, P.z);
+  renderer.compile(scene, camera); renderer.compile(gunScene, gunCam);
+  await step('Ready', 1);
+  const go = $('go'); go.style.visibility = 'visible'; go.focus();
+  go.onclick = () => { initAudio(); $('load').style.display = 'none'; $('hud').style.display = 'block'; pause(); setupOnline(); };
+  requestAnimationFrame(frame);
+  void saved; void TDM; void heightAt;
+}
+if (hot?.ready) hot.ready(d => boot(d)); else boot(hot?.data);

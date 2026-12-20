@@ -1,0 +1,288 @@
+// Soldiers (player and AI share this): body model, animation, hit zones, damage, armor, bleeding, downed and revive.
+import * as THREE from 'three';
+import { scene } from './world.js';
+import { makePlayer, R as PR } from './player.js';
+import { build, TEAMS, EQUIP, WEAPONS, loadWeight, weightMul } from './data.js';
+import { makeGun } from './gunmodel.js';
+import { bloodDrop, bloodHit } from './fx.js';
+import { heightAt } from './terrain.js';
+import { bakeChildren, bakeTree } from './bake.js';
+
+export const actors = [];
+export const hooks = { onKill: null, onDown: null, onHurtPlayer: null, onHurtRemote: null, onRevive: null, onNetRevive: null, onNetGiveUp: null };
+// online: a joining player's game only draws what the host decides (damage, deaths, revives happen on the host)
+export const NETF = { client: false };
+let nextId = 1;
+
+const M = c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9, flatShading: true });
+const SKIN = [0xc99a78, 0xa5734f, 0x7a5236, 0xe0b896, 0x5c3c28].map(M);
+const BOOT = M(0x2a2620), GLOVE = M(0x2e2a24), DARK = M(0x23231f);
+const teamMats = {};
+for (const k of Object.keys(TEAMS)) { const t = TEAMS[k]; teamMats[k] = { uni: M(t.uniform), vest: M(t.vest), helm: M(t.helmet), band: new THREE.MeshStandardMaterial({ color: t.color, roughness: 0.6, emissive: t.color, emissiveIntensity: 0.25 }), pack: M(t.vest) }; }
+const box = (p, m, w, h, d, x, y, z) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.position.set(x, y, z); o.castShadow = true; p.add(o); return o; };
+
+function makeBody(team, skin) {
+  const tm = teamMats[team], root = new THREE.Group(), hips = new THREE.Group(), torso = new THREE.Group(), head = new THREE.Group();
+  root.add(hips); hips.add(torso); torso.add(head);
+  hips.position.y = 0.95;
+  const legs = [];
+  for (const s of [-1, 1]) {
+    const thigh = new THREE.Group(); thigh.position.set(s * 0.1, 0, 0); hips.add(thigh);
+    box(thigh, tm.uni, 0.14, 0.44, 0.15, 0, -0.22, 0);
+    box(thigh, DARK, 0.15, 0.08, 0.1, s * 0.01, -0.34, -0.04); // knee pad
+    const knee = new THREE.Group(); knee.position.y = -0.44; thigh.add(knee);
+    box(knee, tm.uni, 0.12, 0.42, 0.13, 0, -0.21, 0);
+    box(knee, BOOT, 0.13, 0.1, 0.24, 0, -0.45, -0.04);
+    legs.push({ thigh, knee });
+  }
+  box(hips, tm.uni, 0.34, 0.16, 0.2, 0, 0.02, 0);
+  box(hips, DARK, 0.36, 0.05, 0.22, 0, 0.09, 0); // belt
+  box(torso, tm.uni, 0.34, 0.5, 0.2, 0, 0.32, 0);
+  box(torso, tm.vest, 0.39, 0.36, 0.27, 0, 0.34, 0);
+  for (let i = -1; i <= 1; i++) box(torso, tm.vest, 0.1, 0.12, 0.06, i * 0.11, 0.24, -0.16);
+  box(torso, tm.pack, 0.3, 0.34, 0.13, 0, 0.36, 0.19);
+  box(head, skin, 0.08, 0.08, 0.08, 0, 0.04, 0);
+  box(head, skin, 0.2, 0.22, 0.22, 0, 0.17, -0.01);
+  const helm = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), tm.helm);
+  helm.position.set(0, 0.22, 0); helm.scale.set(1, 0.9, 1.08); helm.castShadow = true; head.add(helm);
+  box(head, DARK, 0.17, 0.035, 0.03, 0, 0.21, -0.13); // goggles strap
+  head.position.y = 0.6;
+  const arms = [];
+  for (const s of [-1, 1]) {
+    const sh = new THREE.Group(); sh.position.set(s * 0.22, 0.52, 0); torso.add(sh);
+    box(sh, tm.uni, 0.11, 0.3, 0.11, 0, -0.15, 0);
+    box(sh, tm.band, 0.115, 0.06, 0.115, 0, -0.08, 0);
+    const el = new THREE.Group(); el.position.y = -0.3; sh.add(el);
+    box(el, tm.uni, 0.1, 0.28, 0.1, 0, -0.14, 0);
+    box(el, GLOVE, 0.09, 0.1, 0.09, 0, -0.32, 0);
+    arms.push({ sh, el });
+  }
+  const gunMount = new THREE.Group(); gunMount.position.set(0.06, 0.4, -0.12); torso.add(gunMount);
+  // each moving segment becomes one mesh (the helmet stays apart so it can be knocked off)
+  for (const n of [hips, torso, ...legs.flatMap(l => [l.thigh, l.knee]), ...arms.flatMap(a => [a.sh, a.el])]) bakeChildren(n);
+  bakeChildren(head, undefined, o => o === helm);
+  scene.add(root);
+  return { root, hips, torso, head, legs, arms, gunMount, helm };
+}
+
+export function makeActor({ team, name, isPlayer = false, role = 'rifleman', loadout }) {
+  const a = {
+    id: nextId++, team, name, isPlayer, role, p: makePlayer(0, 0, 0),
+    hp: 100, armor: 100, helmet: 1, bleed: 0, legHurt: 0, armHurt: 0, alive: false, downed: 0, deadT: 0,
+    supp: 0, kills: 0, deaths: 0, score: 0, spawnProt: 0, lastAttacker: null, lastHitBy: null, hitDir: null,
+    eq: {}, action: null, lives: Infinity, dropT: 0, revivedBy: null, reviveT: 0, fireT: 0, ai: null, flash: 0,
+  };
+  a.body = makeBody(team, SKIN[(a.id * 7) % SKIN.length]);
+  a.body.root.visible = false; // shown once spawned
+  setLoadout(a, loadout || defaultLoadout(role, team));
+  actors.push(a);
+  return a;
+}
+// each side has its own kit: Copper Squad carries western-style guns, Iron Front the eastern-style ones
+const KIT = {
+  A: { rifleman: 'k7', marksman: 'dmr', gunner: 'l249', medic: 'k7', breacher: 's12', smg: 'v45', sniper: 'r338', at: 'k7' },
+  B: { rifleman: 'kr74', marksman: 'br', gunner: 'l240', medic: 'kr74', breacher: 's20', smg: 'pdw', sniper: 'r338', at: 'kr74' },
+};
+export function defaultLoadout(role, team = 'A') {
+  const id = (KIT[team] || KIT.A)[role] || 'k7';
+  const att = role === 'marksman' ? { optic: 'scope', under: 'bipod' } : team === 'B' && id === 'kr74' && Math.random() < 0.5 ? { optic: 'x3' } : {};
+  return { primary: id, att, secondary: role === 'at' ? 'rk7' : role === 'breacher' && Math.random() < 0.5 ? 'gl40' : null, secAtt: {}, sidearm: team === 'B' ? 'mp18' : 'p9', satt: {} };
+}
+export function setLoadout(a, lo) {
+  a.loadout = lo;
+  a.weps = [build(lo.primary, lo.att)];
+  if (lo.secondary && lo.secondary !== 'none' && WEAPONS[lo.secondary]) a.weps.push(build(lo.secondary, lo.secAtt || {}));
+  a.weps.push(build(lo.sidearm || 'p9', lo.satt || {}));
+  a.slotIdx = { primary: 0, secondary: a.weps.length === 3 ? 1 : -1, sidearm: a.weps.length - 1 };
+  a.wmul = weightMul(loadWeight(lo));
+  a.ammo = a.weps.map(w => ({ mag: w.mag, reserve: w.reserve, chambered: true }));
+  a.cur = 0;
+  if (a.body.gun) a.body.gunMount.remove(a.body.gun.root);
+  const g = makeGun(a.weps[0], a.weps[0].att, true);
+  a.body.gun = { ...g, root: bakeTree(g.root) };
+  a.body.gunMount.add(a.body.gun.root);
+}
+export const wep = a => a.weps[a.cur];
+export const ammo = a => a.ammo[a.cur];
+
+export function spawnActor(a, x, z, yaw) {
+  const p = a.p; Object.assign(p, makePlayer(x, z, yaw));
+  Object.assign(a, { hp: 100, armor: 100, helmet: 1, bleed: 0, legHurt: 0, armHurt: 0, alive: true, downed: 0, deadT: 0, supp: 0, action: null, spawnProt: 3, lastAttacker: null, reviveT: 0, revivedBy: null });
+  a.eq = { frag: 2, smoke: 1, bandage: 3, medkit: a.role === 'medic' ? 2 : 1, plate: 2 };
+  a.ammo = a.weps.map(w => ({ mag: w.mag, reserve: w.reserve, chambered: true }));
+  a.cur = 0;
+  a.body.root.rotation.set(0, 0, 0); a.body.root.visible = !a.isPlayer;
+  a.body.helm.visible = true;
+  a.anim = { phase: 0, fall: 0, fallDir: 1 };
+  a.spawnSeq = (a.spawnSeq || 0) + 1;
+}
+
+// ---------- hit zones
+const F = new THREE.Vector3();
+export function hitSpheres(a, out) {
+  const p = a.p, fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw), x = p.x, y = p.y, z = p.z;
+  out.length = 0;
+  const lying = a.downed > 0 || p.stance === 'prone';
+  if (lying) {
+    out.push([x + fx * 0.85, y + 0.25, z + fz * 0.85, 0.14, 'head'], [x + fx * 0.45, y + 0.22, z + fz * 0.45, 0.22, 'chest'],
+      [x + fx * 0.05, y + 0.2, z + fz * 0.05, 0.2, 'belly'], [x - fx * 0.5, y + 0.15, z - fz * 0.5, 0.18, 'leg'], [x - fx * 0.9, y + 0.12, z - fz * 0.9, 0.16, 'leg']);
+  } else if (p.h < 1.5) {
+    out.push([x + fx * 0.12, y + 1.12, z + fz * 0.12, 0.14, 'head'], [x + fx * 0.06, y + 0.86, z + fz * 0.06, 0.21, 'chest'],
+      [x, y + 0.6, z, 0.2, 'belly'], [x - fx * 0.1, y + 0.3, z - fz * 0.1, 0.24, 'leg']);
+  } else {
+    const lx = Math.cos(p.yaw) * p.lean * 0.3, lz = -Math.sin(p.yaw) * p.lean * 0.3;
+    out.push([x + lx * 1.4, y + 1.66, z + lz * 1.4, 0.14, 'head'], [x + lx, y + 1.34, z + lz, 0.21, 'chest'],
+      [x + lx * 0.4, y + 1.04, z + lz * 0.4, 0.2, 'belly'], [x, y + 0.7, z, 0.17, 'leg'], [x, y + 0.3, z, 0.16, 'leg']);
+  }
+  return out;
+}
+export function eyePos(a, v = new THREE.Vector3()) {
+  const p = a.p; const lx = Math.cos(p.yaw) * p.lean * 0.42, lz = -Math.sin(p.yaw) * p.lean * 0.42;
+  return v.set(p.x + lx, p.y + (a.downed > 0 ? 0.3 : p.eye), p.z + lz);
+}
+export const chestPos = (a, v = new THREE.Vector3()) => { const s = hitSpheres(a, []); const c = s[1]; return v.set(c[0], c[1], c[2]); };
+
+// ---------- damage
+// info: {zone, dmg, cal, attacker, dir:{x,y,z}, explosive, weapon, dist, x,y,z}
+export function damage(a, info) {
+  if (!a.alive || a.spawnProt > 0) return 0;
+  if (NETF.client) { if (info.dir && !info.explosive) bloodHit(info.x ?? a.p.x, info.y ?? a.p.y + 1.2, info.z ?? a.p.z, info.dir.x, info.dir.y, info.dir.z, 1); return 0; }
+  let dmg = info.dmg, zone = info.zone, head = false;
+  const cal = info.cal || {};
+  if (zone === 'head') {
+    const face = Math.random() < 0.35;
+    if (a.helmet > 0 && !face && !cal.heavy && !info.explosive) { dmg *= 0.3; a.helmet = 0; a.body.helm.visible = false; a.flash = 0.5; }
+    else { dmg *= 3.4; head = true; }
+  } else if (zone === 'chest' || zone === 'belly') {
+    if (Math.random() < 0.18) { zone = 'arm'; dmg *= 0.7; a.armHurt = 1; }
+    else if (a.armor > 0 && !info.explosive) { a.armor = Math.max(0, a.armor - dmg * (cal.armor || 1) * 1.8); dmg *= cal.heavy ? 0.6 : 0.33; }
+    else if (info.explosive && a.armor > 0) { a.armor = Math.max(0, a.armor - dmg * 0.6); dmg *= 0.6; }
+  } else if (zone === 'leg') { dmg *= 0.75; a.legHurt = 1; }
+  a.hp -= dmg;
+  a.bleed += dmg * 0.014 + (dmg > 32 ? 0.6 : 0);
+  a.lastAttacker = info.attacker || a.lastAttacker; a.lastHitBy = info;
+  a.supp = Math.min(1, a.supp + 0.5);
+  if (info.dir) { a.hitDir = { x: -info.dir.x, z: -info.dir.z, t: 1.2 }; if (zone !== 'head' || !head) bloodHit(info.x ?? a.p.x, info.y ?? a.p.y + 1.2, info.z ?? a.p.z, info.dir.x, info.dir.y, info.dir.z, dmg > 40 ? 1.5 : 1); }
+  if (a.isPlayer) hooks.onHurtPlayer?.(a, info, dmg); else if (a.remote) hooks.onHurtRemote?.(a, info, dmg);
+  if (a.ai) a.ai.hurt(info);
+  if (a.hp <= 0) {
+    if (a.downed > 0 || head || dmg > 95 || (info.explosive && dmg > 70) || Math.random() < 0.12) kill(a, info, head);
+    else down(a, info);
+  }
+  return dmg;
+}
+function down(a, info) {
+  a.hp = 0; a.downed = 30; a.action = null; a.p.stance = 'prone'; a.p.slide = null; a.p.vault = null;
+  a.bleed = Math.max(a.bleed, 0.8);
+  hooks.onDown?.(a, info);
+}
+export function kill(a, info = a.lastHitBy || {}, head = false) {
+  if (!a.alive) return;
+  if (NETF.client) { if (a.isPlayer) hooks.onNetGiveUp?.(); return; }
+  a.alive = false; a.downed = 0; a.deadT = 0; a.hp = 0; a.action = null; a.deaths++;
+  a.anim.fall = 0.001; a.anim.fallDir = Math.random() < 0.5 ? 1 : -1;
+  if (info.dir) { const fwdx = -Math.sin(a.p.yaw), fwdz = -Math.cos(a.p.yaw); a.anim.fallDir = (info.dir.x * fwdx + info.dir.z * fwdz) > 0 ? 1 : -1; }
+  for (let k = 0; k < 3; k++) bloodDrop(a.p.x, a.p.z, 0.5);
+  hooks.onKill?.(a, info.attacker || a.lastAttacker, info, head);
+}
+
+// ---------- vitals, actions, revive
+export function startAction(a, kind) {
+  if (a.action || !a.alive || a.downed > 0 || (a.eq[kind] | 0) <= 0) return false;
+  if (kind === 'plate' && a.armor >= 150) return false;
+  if (kind === 'bandage' && a.bleed <= 0.05) return false;
+  if (kind === 'medkit' && a.hp >= 100 && a.bleed <= 0.05 && !a.legHurt && !a.armHurt) return false;
+  a.action = { kind, t: 0, dur: EQUIP[kind].time };
+  return true;
+}
+function finishAction(a) {
+  const k = a.action.kind; a.eq[k]--;
+  if (k === 'bandage') { a.bleed = a.bleed < 1.2 ? 0 : a.bleed * 0.3; }
+  if (k === 'medkit') { a.hp = Math.min(100, a.hp + 55); a.bleed = 0; a.legHurt = 0; a.armHurt = 0; }
+  if (k === 'plate') a.armor = Math.min(150, a.armor + 50);
+  a.action = null;
+}
+export function revive(a, by) {
+  if (NETF.client) { hooks.onNetRevive?.(a); return; }
+  a.downed = 0; a.hp = 30; a.bleed = Math.min(a.bleed, 0.3); a.p.stance = 'crouch'; a.spawnProt = 1;
+  by.score += 50; hooks.onRevive?.(a, by);
+}
+export function updateVitals(a, dt) {
+  if (!a.alive) { a.deadT += dt; return; }
+  a.spawnProt = Math.max(0, a.spawnProt - dt);
+  a.flash = Math.max(0, a.flash - dt);
+  a.supp = Math.max(0, a.supp - dt * (a.supp > 0.6 ? 0.25 : 0.4));
+  if (a.hitDir && (a.hitDir.t -= dt) <= 0) a.hitDir = null;
+  if (a.bleed > 0) {
+    if (a.downed <= 0) a.hp -= a.bleed * dt;
+    if (a.bleed < 0.7 && a.downed <= 0) a.bleed = Math.max(0, a.bleed - dt * 0.012);
+    const moving = Math.hypot(a.p.vx, a.p.vz);
+    a.dropT -= dt * (0.6 + a.bleed * 1.6) * (moving > 0.3 ? 1.6 : 0.5);
+    if (a.dropT <= 0) { a.dropT = 0.35 + Math.random() * 0.4; bloodDrop(a.p.x, a.p.z, 0.08 + Math.min(0.2, a.bleed * 0.06), groundY(a)); }
+    if (a.hp <= 0 && a.downed <= 0) { a.hp = 0; down(a, a.lastHitBy || {}); }
+  }
+  if (a.downed > 0) {
+    a.downed -= dt;
+    if (a.reviveT > 0 && a.revivedBy) { if (!a.revivedBy.alive || a.revivedBy.downed > 0) { a.reviveT = 0; a.revivedBy = null; } }
+    if (a.downed <= 0) kill(a);
+  }
+  if (a.action) { a.action.t += dt; if (a.action.t >= a.action.dur) finishAction(a); }
+}
+function groundY(a) { return a.p.y > heightAt(a.p.x, a.p.z) + 0.05 ? a.p.y : undefined; }
+
+// movement modifiers from wounds and actions
+export function speedMul(a) {
+  let m = 1;
+  if (a.legHurt) m *= 0.72;
+  if (a.action) m *= 0.5;
+  m *= a.wmul || 1;
+  return m;
+}
+
+// ---------- animation
+export function animate(a, dt, aimPitch) {
+  const b = a.body, p = a.p, an = a.anim;
+  if (a.isPlayer) return;
+  if (!an) { b.root.visible = false; return; } // not deployed yet (e.g. during the squad-leader vote)
+  b.root.position.set(p.x, p.y, p.z);
+  b.root.rotation.y = p.yaw;
+  if (!a.alive) {
+    an.fall = Math.min(1, an.fall + dt * 2.6);
+    const e = 1 - Math.pow(1 - an.fall, 3);
+    b.root.rotation.x = -an.fallDir * e * 1.45;
+    b.hips.position.y = 0.95 - e * 0.75;
+    for (const l of b.legs) { l.thigh.rotation.x = e * 0.2; l.knee.rotation.x = -e * 0.3; }
+    b.torso.rotation.set(0, 0, 0); b.head.rotation.x = 0;
+    for (const [i, ar] of b.arms.entries()) { ar.sh.rotation.set(e * 0.4, 0, (i ? 1 : -1) * e * 0.9); ar.el.rotation.x = 0.3; }
+    b.gunMount.visible = e < 0.5;
+    b.root.visible = a.deadT < 25;
+    return;
+  }
+  b.gunMount.visible = true;
+  const hs = Math.hypot(p.vx, p.vz);
+  an.phase += hs * dt * (p.sprinting ? 2.2 : 2.9);
+  const sw = Math.sin(an.phase) * Math.min(1, hs / 3) * (p.sprinting ? 0.85 : 0.55);
+  const lying = a.downed > 0 || p.stance === 'prone';
+  const crouch = !lying && p.h < 1.5;
+  b.root.rotation.x = lying ? -1.42 : 0;
+  b.root.rotation.z = a.downed > 0 ? 0.6 : 0;
+  b.hips.position.y = lying ? 0.18 : crouch ? 0.62 : 0.95;
+  if (lying) b.root.position.y += 0.12;
+  const pitch = lying ? 0 : Math.max(-0.8, Math.min(0.8, aimPitch));
+  b.torso.rotation.x = lying ? 0.3 + aimPitch * 0.3 : crouch ? -0.22 + pitch * 0.8 : pitch * 0.8 - (p.sprinting ? 0.18 : 0);
+  b.torso.rotation.z = -p.lean * 0.35;
+  b.head.rotation.x = lying ? -0.2 : pitch * 0.2;
+  b.legs.forEach((l, i) => {
+    const s = i ? 1 : -1;
+    if (lying) { l.thigh.rotation.x = sw * 0.3 * s; l.knee.rotation.x = -0.2; l.thigh.rotation.z = s * 0.15; }
+    else if (crouch) { l.thigh.rotation.x = 1.05 + sw * s * 0.6; l.knee.rotation.x = -1.6; l.thigh.rotation.z = s * 0.08; }
+    else { l.thigh.rotation.x = sw * s; l.knee.rotation.x = -(Math.max(0, -sw * s) * 1.3 + 0.08); l.thigh.rotation.z = 0; }
+  });
+  // arms hold the weapon
+  const sprintArm = p.sprinting ? 1 : 0;
+  b.arms[0].sh.rotation.set(1.25 - sprintArm * 0.7, -0.5, 0.2); b.arms[0].el.rotation.set(0.7, 0, 0);
+  b.arms[1].sh.rotation.set(0.9 - sprintArm * 0.5, 0.25, -0.1); b.arms[1].el.rotation.set(1.05, 0, 0);
+  b.gunMount.rotation.set(-sprintArm * 0.5 - (a.action ? 0.8 : 0), sprintArm * 0.6, 0);
+  if (a.downed > 0) { b.arms[0].sh.rotation.set(2.6, 0, 0.3); b.gunMount.visible = false; }
+}
+export { PR };

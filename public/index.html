@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Copper Crater</title>
+<meta name="claude:search" content="Copper Crater is a grounded, stylized first-person tactical shooter by WildHavenGames Studio, playable in the browser. Push through six capture points in Frontline, fight 8 against 8 Team Deathmatch with AI soldiers who hunt, take cover and revive each other, or practise on a firing range out to 800 metres. Over a dozen weapons including rocket and grenade launchers, three-weapon loadouts with attachments, grenades, armor plates, bleeding with blood trails, and real bullet drop and penetration across a 6 km valley with villages, forests and a copper mine.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--ink:#efe8d8;--dim:#b8ae98;--cu:#c8743f;--cu2:#e39a5f;--ol:#3b4128;--bg:#14130f;--panel:rgba(20,19,15,.82)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font:15px/1.5 Barlow,system-ui,sans-serif;user-select:none}
+canvas{display:block}
+h1,h2,.cond{font-family:'Barlow Condensed',Barlow,sans-serif;letter-spacing:.02em}
+button{font:600 17px 'Barlow Condensed',sans-serif;letter-spacing:.04em;color:var(--ink);background:var(--cu);border:0;border-radius:6px;padding:12px 26px;cursor:pointer;min-height:44px}
+button:hover{background:var(--cu2)}button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+button.ghost{background:transparent;border:1px solid #6b6450}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#load{position:fixed;inset:0;z-index:50;display:grid;grid-template-rows:1fr auto;background:radial-gradient(120% 80% at 70% 110%,#6a3a1c 0%,#2b1d12 38%,#14130f 70%);overflow:hidden}
+#load .art{position:absolute;inset:auto 0 0 0;height:58%;pointer-events:none}
+#load .mid{position:relative;display:grid;place-content:center;justify-items:center;text-align:center;padding:24px;gap:6px}
+#load .studio{font:600 15px 'Barlow Condensed',sans-serif;color:var(--cu2);letter-spacing:.08em}
+#load h1{margin:0;font-size:clamp(44px,9vw,104px);line-height:.95;font-weight:700;color:#f3e6cc;text-shadow:0 4px 30px rgba(200,116,63,.35)}
+#load .sub{color:var(--dim);font-size:16px}
+#bar{width:min(420px,80vw);height:6px;background:rgba(255,255,255,.12);border-radius:3px;margin-top:22px;overflow:hidden}
+#bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--cu),var(--cu2));transition:width .2s}
+#step{font-size:14px;color:var(--dim);min-height:22px}
+#go{margin-top:14px;visibility:hidden}
+#load .foot{position:relative;display:flex;flex-wrap:wrap;gap:8px 22px;justify-content:center;padding:16px 20px 22px;font-size:13px;color:#cbbfa5;background:linear-gradient(transparent,rgba(0,0,0,.55))}
+#load .foot b{color:var(--ink);font-weight:600}
+#load .tools{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+#load .tools span{border:1px solid rgba(239,232,216,.25);border-radius:4px;padding:3px 9px;background:rgba(0,0,0,.25)}
+#err{color:#ffb39a;max-width:560px;font-size:14px}
+</style>
+<div id="load">
+  <svg class="art" viewBox="0 0 1200 400" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+    <path d="M0 260 L120 200 L210 230 L330 150 L420 190 L520 120 L640 180 L760 140 L880 200 L1000 150 L1200 210 V400 H0Z" fill="#3a2516"/>
+    <path d="M0 310 L160 260 L300 290 L380 250 L470 275 L560 300 L700 240 L820 280 L940 250 L1080 290 L1200 260 V400 H0Z" fill="#2a1d12"/>
+    <path d="M520 300 Q600 250 680 300 L700 312 Q600 270 500 312Z" fill="#8a4a24" opacity=".7"/>
+    <path d="M540 312 Q600 282 660 312" stroke="#a85e31" stroke-width="4" fill="none" opacity=".7"/>
+    <g fill="#1b150e">
+      <path d="M90 330 l14 -46 l14 46z M120 334 l18 -60 l18 60z M960 326 l16 -52 l16 52z M990 330 l12 -40 l12 40z M1040 334 l18 -58 l18 58z"/>
+      <rect x="0" y="330" width="1200" height="70"/>
+    </g>
+  </svg>
+  <div class="mid">
+    <div class="studio">WildHavenGames Studio presents</div>
+    <h1>Copper Crater</h1>
+    <div class="sub" id="mapSub">Phase 2 build</div>
+    <div id="bar"><i></i></div>
+    <div id="step">Loading three.js…</div>
+    <div id="err"></div>
+    <button id="go">Deploy</button>
+  </div>
+  <div class="foot">
+    <div>Made by <b>WildHavenGames Studio</b></div>
+    <div class="tools"><span>three.js r160</span><span>WebGL 2</span><span>Web Audio API</span><span>Custom ballistics and movement</span><span>Built with Claude by Anthropic</span></div>
+  </div>
+</div>
+
+<style>
+#hud{position:fixed;inset:0;pointer-events:none;z-index:10;display:none;font-family:'Barlow Condensed',sans-serif}
+#xh{position:absolute;left:50%;top:50%;width:26px;height:26px;margin:-13px;transition:opacity .15s}
+#xh i{position:absolute;background:rgba(255,255,255,.9);box-shadow:0 0 2px #000}
+#xh i:nth-child(1){left:12px;top:0;width:2px;height:8px}#xh i:nth-child(2){left:12px;bottom:0;width:2px;height:8px}#xh i:nth-child(3){top:12px;left:0;height:2px;width:8px}#xh i:nth-child(4){top:12px;right:0;height:2px;width:8px}
+#hitm{position:absolute;left:50%;top:50%;width:24px;height:24px;margin:-12px;opacity:0}
+#hitm::before,#hitm::after{content:"";position:absolute;left:50%;top:0;width:2px;height:100%;background:currentColor;margin-left:-1px;transform:rotate(45deg)}
+#hitm::after{transform:rotate(-45deg)}
+#comp{position:absolute;top:10px;left:50%;transform:translateX(-50%);width:min(460px,60vw);height:28px;overflow:hidden;-webkit-mask:linear-gradient(90deg,transparent,#000 20%,#000 80%,transparent);mask:linear-gradient(90deg,transparent,#000 20%,#000 80%,transparent)}
+#comp canvas{width:100%;height:100%}
+#score{position:absolute;top:42px;left:50%;transform:translateX(-50%);display:none;gap:10px;align-items:center;font-size:22px;font-weight:700;text-shadow:0 1px 3px #000}
+#score .t{font-size:16px;color:var(--dim);font-weight:500;min-width:44px;text-align:center}
+#score .a{color:#7db4ec}#score .b{color:#f08a6e}
+.box{position:absolute;bottom:16px;background:var(--panel);border-radius:8px;padding:10px 14px;text-shadow:0 1px 1px #000}
+#ammo{right:16px;text-align:right;min-width:190px}
+#ammo .n{font-size:40px;font-weight:700;line-height:1}#ammo .n small{font-size:20px;color:var(--dim);font-weight:500}
+#ammo .m{font-size:14px;color:var(--dim)}
+#me{left:16px;width:250px}
+#me .row{display:flex;justify-content:space-between;align-items:baseline;font-size:15px}
+#me .st{font-size:18px;font-weight:600}
+.meter{height:6px;background:rgba(255,255,255,.15);border-radius:3px;margin-top:5px;overflow:hidden}.meter i{display:block;height:100%;width:100%}
+#hpb{background:#e8dccb}#arb{background:#8fb4cf}#stam{background:rgba(239,232,216,.6)}#breath{background:#9fd0e6}
+#wounds{font-size:14px;color:#ff8a70;min-height:18px}
+#equip{position:absolute;left:16px;bottom:150px;display:flex;gap:6px;flex-wrap:wrap;max-width:260px}
+#equip span{background:var(--panel);border-radius:5px;padding:3px 7px;font-size:14px;color:var(--ink)}#equip b{color:var(--cu2);margin-right:4px}
+#equip span.z{opacity:.4}
+#feed{position:absolute;right:16px;top:14px;display:grid;gap:4px;justify-items:end;font-size:16px}
+#feed div{background:var(--panel);border-radius:5px;padding:2px 9px;white-space:nowrap}
+#feed .a{color:#7db4ec}#feed .b{color:#f08a6e}#feed em{font-style:normal;color:var(--dim);margin:0 6px;font-size:14px}
+#card{position:absolute;right:16px;bottom:120px;background:var(--panel);border-radius:8px;padding:8px 12px;font-size:15px;min-width:190px;display:none}
+#card b{color:var(--cu2);font-size:19px}
+#msg{position:absolute;left:50%;top:26%;transform:translateX(-50%);font-size:24px;font-weight:600;text-align:center;text-shadow:0 2px 4px #000;opacity:0;transition:opacity .4s}
+#hint{position:absolute;left:50%;bottom:128px;transform:translateX(-50%);font-size:18px;background:var(--panel);padding:4px 12px;border-radius:6px;display:none}
+#act{position:absolute;left:50%;bottom:160px;transform:translateX(-50%);width:220px;text-align:center;display:none;font-size:17px;text-shadow:0 1px 2px #000}
+#act .meter i{background:var(--cu2)}
+#oob{position:absolute;inset:0;display:none;place-content:center;text-align:center;background:rgba(80,10,0,.25);font-size:28px;font-weight:700}
+#scope{position:absolute;inset:0;display:none}
+#vig{position:absolute;inset:0;opacity:0;background:radial-gradient(ellipse at center,transparent 45%,rgba(120,0,0,.75) 100%)}
+#sup{position:absolute;inset:0;opacity:0;background:radial-gradient(ellipse at center,transparent 35%,rgba(0,0,0,.8) 100%);backdrop-filter:blur(1.5px)}
+#dirs{position:absolute;left:50%;top:50%;width:0;height:0}
+#dirs i{position:absolute;left:-60px;top:-150px;width:120px;height:26px;border-radius:50% 50% 0 0/100% 100% 0 0;border-top:6px solid rgba(220,40,20,.9);transform-origin:60px 150px;opacity:0;transition:opacity .4s}
+#fade{position:absolute;inset:0;background:#000;opacity:0;transition:opacity .3s}
+#obj{position:absolute;top:42px;left:50%;transform:translateX(-50%);width:min(380px,80vw);text-align:center;display:none;text-shadow:0 1px 3px #000}
+#obj .h{font-size:20px;font-weight:700}#obj .s{font-size:15px;color:var(--dim)}
+#obj .pts{display:flex;justify-content:center;gap:6px;margin:4px 0}
+#obj .pts span{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:14px;font-weight:700;background:rgba(0,0,0,.45);border:2px solid #8a8a80}
+#obj .pts .c{border-color:#6aa8e8;background:rgba(80,140,210,.45)}#obj .pts .a{border-color:#e39a5f;background:rgba(220,120,50,.55)}
+#obj .meter i{background:#e39a5f}
+#marks{position:absolute;inset:0}
+#marks div{position:absolute;transform:translate(-50%,-100%);text-align:center;font-size:14px;font-weight:600;text-shadow:0 1px 2px #000;white-space:nowrap}
+#marks b{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;border:2px solid #e39a5f;background:rgba(0,0,0,.4);font-size:14px}
+#marks .r b{border-color:#6aa8e8;border-radius:4px}
+#over{position:absolute;inset:0;display:none;place-content:center;text-align:center;background:rgba(20,8,4,.5);pointer-events:none}
+#over h3{margin:0;font-size:40px;line-height:1.1}#over p{margin:6px 0;font-size:20px;color:var(--dim)}
+@media (max-width:600px){#ammo .n{font-size:30px}#me{width:190px}}
+</style>
+<div id="hud">
+  <div id="perf" style="position:absolute;left:12px;top:10px;font:500 12px Barlow,sans-serif;color:#d8d2c0;background:rgba(0,0,0,.45);padding:4px 8px;border-radius:5px;max-width:340px;line-height:1.35"></div>
+  <canvas id="scope"></canvas>
+  <div id="sup"></div><div id="vig"></div>
+  <div id="comp"><canvas id="compC" width="460" height="28"></canvas></div>
+  <div id="score"><span class="a" id="scA">0</span><span class="t" id="scT">10:00</span><span class="b" id="scB">0</span></div>
+  <div id="obj"><div class="h" id="objH"></div><div class="pts" id="objPts"></div><div class="meter"><i id="objB"></i></div><div class="s" id="objS"></div></div>
+  <div id="marks"></div>
+  <div id="xh"><i></i><i></i><i></i><i></i></div><div id="hitm"></div>
+  <div id="dirs"><i></i><i></i><i></i><i></i></div>
+  <div id="feed"></div>
+  <div id="card"></div>
+  <div id="msg"></div><div id="hint"></div>
+  <div id="act"><div id="actT"></div><div class="meter"><i id="actB"></i></div></div>
+  <div id="oob">Return to the combat area<br><span id="oobT" style="font-size:20px;font-weight:500"></span></div>
+  <div id="equip"></div>
+  <div class="box" id="me">
+    <div class="row"><span class="st" id="stance">Standing</span><span id="hpN">100</span></div>
+    <div class="meter"><i id="hpb"></i></div><div class="meter"><i id="arb"></i></div>
+    <div id="wounds"></div>
+    <div class="meter"><i id="stam"></i></div><div class="meter"><i id="breath"></i></div>
+  </div>
+  <div class="box" id="ammo"><div class="n" id="ammoN">30 <small>/ 180</small></div><div class="m" id="ammoM"></div><div class="m" id="ammoO"></div></div>
+  <div id="over"><h3 id="overH"></h3><p id="overP"></p><p id="overQ"></p></div>
+  <div id="fade"></div>
+</div>
+
+<style>
+#menu{position:fixed;inset:0;z-index:40;display:none;place-items:center;background:rgba(12,11,9,.78);backdrop-filter:blur(4px);padding:16px;overflow:auto}
+#menu .card{width:min(980px,100%);background:#1d1b16;border:1px solid #3d382c;border-radius:12px;padding:22px}
+#menu h2{margin:0;font-size:34px;line-height:1.05}
+#menu .top{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:14px}
+#tabs{display:flex;gap:6px;flex-wrap:wrap}
+#tabs button{background:#2a271f;padding:8px 16px;font-size:16px}#tabs button.on{background:var(--cu)}
+.pane{display:none}.pane.on{display:block}
+.modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+.mode{background:#26231c;border:1px solid #3d382c;border-radius:10px;padding:16px;display:grid;gap:8px}
+.mode h3{margin:0;font:700 24px 'Barlow Condensed',sans-serif}.mode p{margin:0;color:var(--dim)}
+#menu label{display:grid;grid-template-columns:120px minmax(0,1fr) 46px;align-items:center;gap:10px;margin:6px 0;font-size:15px}
+#menu input[type=range]{width:100%;accent-color:var(--cu);min-height:30px}
+#menu input[type=text]{font:16px Barlow,sans-serif;background:#2a271f;color:var(--ink);border:1px solid #4a4334;border-radius:6px;padding:6px 8px;min-height:40px;width:100%;box-sizing:border-box}
+#menu label.chk{display:flex;gap:10px;align-items:center}#menu label.chk input{width:20px;height:20px;accent-color:var(--cu)}
+#menu select{font:16px Barlow,sans-serif;background:#2a271f;color:var(--ink);border:1px solid #4a4334;border-radius:6px;padding:6px 8px;min-height:40px;width:100%}
+#menu table{width:100%;border-collapse:collapse;font-size:14px}#menu td{padding:4px 6px;border-bottom:1px solid #2f2b22}#menu td:first-child{color:var(--cu2);font-family:'Barlow Condensed',sans-serif;font-weight:600;font-size:15px;white-space:nowrap;width:140px}
+.lo{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:18px}
+.guns{display:grid;gap:6px}
+.guns button{display:flex;justify-content:space-between;background:#26231c;border:1px solid #3d382c;text-align:left;font-size:17px;padding:10px 14px}
+.guns button span{color:var(--dim);font:500 14px Barlow,sans-serif}
+.guns button.on{border-color:var(--cu);background:#3a2a1e}
+.stats div{display:grid;grid-template-columns:110px minmax(0,1fr);gap:10px;align-items:center;font-size:14px;margin:4px 0}
+.stats i{display:block;height:6px;border-radius:3px;background:var(--cu2)}
+.note{font-size:13px;color:var(--dim)}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+.binds{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:2px 24px}
+.bind{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:14px;border-bottom:1px solid #2f2b22;padding:3px 0}
+.bind button{min-width:130px;min-height:36px;padding:6px 12px;font-size:15px}.bind button.on{background:var(--cu);border-color:var(--cu)}
+@media (max-width:760px){.lo,.cols{grid-template-columns:minmax(0,1fr)}}
+#board{position:fixed;inset:0;z-index:30;display:none;place-items:center;pointer-events:none;padding:16px}
+#board .in{width:min(900px,100%);background:rgba(20,19,15,.92);border:1px solid #3d382c;border-radius:12px;padding:18px;pointer-events:auto}
+#board h2{margin:0 0 10px;font-size:32px;text-align:center}
+#board .tm{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+#board table{width:100%;border-collapse:collapse;font-size:15px}#board th{text-align:left;color:var(--dim);font-weight:500;padding:4px}#board td{padding:4px;border-top:1px solid #2f2b22}
+#board .me td{color:var(--cu2);font-weight:600}
+#board .btns{display:none;justify-content:center;gap:10px;margin-top:14px}
+@media (max-width:640px){#board .tm{grid-template-columns:minmax(0,1fr)}}
+</style>
+<div id="board"><div class="in"><h2 id="bH">Scoreboard</h2><div class="tm"><div id="bA"></div><div id="bB"></div></div><div class="btns" id="bBtns"><button id="again">Play again</button><button class="ghost" id="toMenu">Main menu</button></div></div></div>
+<div id="menu">
+  <div class="card">
+    <div class="top"><h2 id="mTitle">Copper Crater</h2><div id="tabs"><button data-t="play" class="on">Play</button><button data-t="loadout">Loadout</button><button data-t="settings">Settings</button><button data-t="controls">Controls</button></div></div>
+    <div class="pane on" id="p-play">
+      <div class="btns" style="display:flex;gap:10px;margin-bottom:14px"><button id="resume" style="display:none">Resume</button></div>
+      <div id="vote" style="display:none;margin-bottom:14px" class="mode"><h3>Vote for your squad leader</h3><p>The squad leader places the spawn points your team respawns on. Until the first one is placed, nobody who dies can come back. Placing a third removes the oldest.</p><div class="guns" id="voteList"></div></div>
+      <div class="mode" style="margin-bottom:14px"><label>Map<select id="mapSel"></select><span></span></label><p class="note" id="mapBlurb"></p></div>
+      <div class="modes" id="modeCards">
+        <div class="mode"><h3>Frontline</h3><p>Six capture points about a kilometre apart, from a farm to the far end of the map. Attackers must hold each point for 3 minutes in total, and time already held is kept if they're pushed off. Attackers get 25 lives each and respawn on their squad leader's spawn points. Defenders get 50 lives each and respawn behind the point.</p>
+          <label>Side<select id="fside"><option value="att">Attack</option><option value="def">Defend</option></select><span></span></label>
+          <label>Difficulty<select id="fdiff"><option value="0.75">Recruit</option><option value="1" selected>Regular</option><option value="1.3">Veteran</option></select><span></span></label>
+          <label>Team size<select id="fsize"><option value="6">6 v 6</option><option value="8" selected>8 v 8</option></select><span></span></label>
+          <button id="goFront">Deploy</button></div>
+        <div class="mode"><h3>Team Deathmatch</h3><p>Copper Squad against Iron Front, 8 against 8. You and 7 AI teammates fight 8 AI enemies around the village, farm and outposts. First team to the kill limit wins.</p>
+          <label>Difficulty<select id="diff"><option value="0.75">Recruit</option><option value="1" selected>Regular</option><option value="1.3">Veteran</option></select><span></span></label>
+          <label>Kill limit<select id="limit"><option>30</option><option selected>40</option><option>60</option><option>100</option></select><span></span></label>
+          <label>Team size<select id="tsize"><option value="4">4 v 4</option><option value="6">6 v 6</option><option value="8" selected>8 v 8</option></select><span></span></label>
+          <button id="goTdm">Deploy</button></div>
+        <div class="mode"><h3>Firing Range</h3><p>Steel targets from 25 to 800 m, a movement course, and a crate to refill ammo. Good for trying weapons and attachments.</p><button id="goRange">Go to the range</button></div>
+      </div>
+      <div class="mode" id="online" style="margin-top:14px;display:none"><h3>Online</h3>
+        <p>Host a match from your own computer, or join someone else's. People who join take the place of AI soldiers. The match runs on the host's computer, so it ends if the host leaves.</p>
+        <label>Your name<input type="text" id="pname" maxlength="18" placeholder="Player" autocomplete="off"><span></span></label>
+        <label>Match name<input type="text" id="mname" maxlength="18" placeholder="optional" autocomplete="off"><span></span></label>
+        <label class="chk"><input type="checkbox" id="openNet"> List my Team Deathmatch and Frontline matches so others can join</label>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button id="refresh" class="ghost">Refresh list</button><span class="note" id="netStatus"></span></div>
+        <div class="guns" id="mlist"></div>
+      </div>
+      <p class="note" id="onlineOff" style="margin-top:12px;display:none">Online play works on the game's website, not here inside Claude.</p>
+    </div>
+    <div class="pane" id="p-loadout"><div class="lo"><div><div class="guns" id="guns"></div><p class="note">Pick a primary, an optional secondary (a launcher or a second gun) and a sidearm. Changes apply when you next spawn. On the range they apply right away.</p></div><div><div id="atts"></div><div class="stats" id="stats"></div></div></div></div>
+    <div class="pane" id="p-settings"><div class="cols"><div>
+      <label>Mouse speed<input type="range" id="sens" min="0.2" max="3" step="0.05" value="1"><span id="sensV">1.0</span></label>
+      <label>Aim speed<input type="range" id="asens" min="0.3" max="1.5" step="0.05" value="1"><span id="asensV">1.0</span></label>
+      <label>Field of view<input type="range" id="fov" min="60" max="90" step="1" value="72"><span id="fovV">72</span></label>
+      <label>Volume<input type="range" id="vol" min="0" max="1" step="0.05" value="0.8"><span id="volV">80</span></label>
+      <label>Graphics<select id="gfx"><option value="low">Low</option><option value="med">Medium</option><option value="high">High</option></select><span></span></label>
+      <label>Resolution<input type="range" id="res" min="0.5" max="1" step="0.05" value="1"><span id="resV">100</span></label>
+      <label>Performance<select id="perfSel"><option value="1">Show</option><option value="0">Hide</option></select><span></span></label>
+    </div><div class="note">Graphics changes shadows, grass and how far detail is drawn. Resolution below 100% renders fewer pixels and is the quickest way to gain speed.<br><br><b>Gaming laptop?</b> Browsers often run on the weak built-in graphics chip instead of your gaming GPU. The performance readout in the top left names the chip in use. To switch: Windows Settings → System → Display → Graphics, add your browser, choose High performance, then fully close and reopen the browser. In Chrome, also turn on Settings → System → Use graphics acceleration.</div></div>
+      <div class="top" style="margin:18px 0 4px"><h3 style="margin:0;font:700 24px 'Barlow Condensed',sans-serif">Key bindings</h3><button class="ghost" id="bindReset">Reset keys</button></div>
+      <p class="note" id="bindNote" style="margin:0 0 8px"></p>
+      <div class="binds" id="binds"></div>
+    </div>
+    <div class="pane" id="p-controls"><div class="cols" id="ctrl"><table>
+      <tr><td>W A S D</td><td>Move</td></tr><tr><td>Shift</td><td>Sprint · hold breath while aiming</td></tr>
+      <tr><td>C</td><td>Crouch · slide while sprinting</td></tr><tr><td>Z</td><td>Prone</td></tr>
+      <tr><td>Space</td><td>Jump · vault · climb · respawn</td></tr><tr><td>Q / E</td><td>Lean left / right</td></tr>
+      <tr><td>Alt</td><td>Walk slowly</td></tr><tr><td>F</td><td>Revive a teammate · refill ammo · give up when downed</td></tr>
+      </table><table>
+      <tr><td>Left / right click</td><td>Fire / aim down sights</td></tr><tr><td>R</td><td>Reload</td></tr>
+      <tr><td>1 / 2 / 3 or wheel</td><td>Primary / secondary / sidearm</td></tr><tr><td>Wheel while scoped</td><td>Scope zoom</td></tr>
+      <tr><td>B</td><td>Fire mode</td></tr><tr><td>[ and ]</td><td>Zero down / up</td></tr>
+      <tr><td>G / H</td><td>Frag / smoke grenade</td></tr><tr><td>X / V / 4</td><td>Bandage / medkit / armor plate</td></tr>
+      <tr><td>T</td><td>Place a spawn point (squad leader, Frontline)</td></tr><tr><td>1 / 2 when dead</td><td>Pick a spawn point</td></tr><tr><td>Tab</td><td>Scoreboard</td></tr><tr><td>Esc</td><td>Pause</td></tr>
+    </table></div></div>
+  </div>
+</div>
+
+<script>
+// Show load errors on the loading screen instead of a blank page
+addEventListener('error', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Something failed to load: ' + (e.message || e.target?.src || 'unknown error') + '. Try reloading the page.'; });
+addEventListener('unhandledrejection', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Error: ' + (e.reason?.message || e.reason); });
+</script>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

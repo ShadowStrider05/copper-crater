@@ -1,0 +1,484 @@
+// AI soldiers: sight (partial exposure, slow to spot at range), hearing, team callouts, A* routes,
+// cover, peeking, bursts, suppression, grenades, healing, reviving, and squad-leader spawn points.
+import * as THREE from 'three';
+import { segment, isFree, near } from './collide.js';
+import { heightAt, grassCover } from './terrain.js';
+import { bushes, trees } from './layout.js';
+import { updatePlayer } from './player.js';
+import { actors, eyePos, wep, ammo, startAction, revive, speedMul, hitSpheres } from './actors.js';
+import { fireBullet } from './bullets.js';
+import { zeroFor, OPTICS } from './data.js';
+import { inSmoke, puff } from './fx.js';
+import { throwNade, throwPower, fireRocket } from './throwables.js';
+import { findPath, vaultAt, inFine } from './nav.js';
+import { sfx } from './audio.js';
+
+export const intel = { A: new Map(), B: new Map() };
+export const aiCfg = { skill: 1, listener: null, zone: null, goals: [], goalFor: null, onLeader: null };
+let clock = 0;
+
+// foliage that blocks sight (not bullets): tree crowns and bushes as soft spheres
+const FG = 8, fgrid = new Map(), fk = (i, j) => (i + 1000) * 4000 + (j + 1000);
+function addLeaf(x, y, z, r, k) {
+  const o = { x, y, z, r, k, s: 0 };
+  for (let i = Math.floor((x - r) / FG); i <= Math.floor((x + r) / FG); i++) for (let j = Math.floor((z - r) / FG); j <= Math.floor((z + r) / FG); j++) { let a = fgrid.get(fk(i, j)); if (!a) fgrid.set(fk(i, j), a = []); a.push(o); }
+}
+export function indexFoliage() {
+  for (const t of trees) {
+    const s = t.s;
+    const k = t.kind || (t.pine ? 'pine' : 'broad');
+    if (k === 'pine' || k === 'spruce') { addLeaf(t.x, t.y + 2.9 * s, t.z, 2.2 * s, 0.6); addLeaf(t.x, t.y + 4.9 * s, t.z, 1.8 * s, 0.6); addLeaf(t.x, t.y + 6.9 * s, t.z, 1.1 * s, 0.6); }
+    else if (k === 'broad') { addLeaf(t.x, t.y + 5.2 * s, t.z, 2.9 * s, 0.5); }
+    else if (k === 'birch') { addLeaf(t.x, t.y + 5.3 * s, t.z, 1.7 * s, 0.4); }
+  }
+  for (const b of bushes) addLeaf(b.x, b.y + 0.55 * b.s, b.z, 1.0 * b.s, 1.1);
+  indexBushes();
+}
+let fstamp = 1;
+// how much light gets through foliage between two points (1 = clear, 0 = solid)
+export function foliage(ax, ay, az, bx, by, bz) {
+  const dx = bx - ax, dy = by - ay, dz = bz - az, L = Math.hypot(dx, dy, dz) || 1, ux = dx / L, uy = dy / L, uz = dz / L;
+  let optical = 0; fstamp++;
+  let ci = -99999, cj = -99999;
+  for (let t = 0; t <= L; t += 3) {
+    const i = Math.floor((ax + ux * t) / FG), j = Math.floor((az + uz * t) / FG);
+    if (i === ci && j === cj) continue; ci = i; cj = j;
+    const a = fgrid.get(fk(i, j)); if (!a) continue;
+    for (const o of a) {
+      if (o.s === fstamp) continue; o.s = fstamp;
+      const fx = o.x - ax, fy = o.y - ay, fz = o.z - az, tc = fx * ux + fy * uy + fz * uz;
+      if (tc < 0.5 || tc > L - 0.5) continue; // ignore leaves right at either end
+      const d2 = fx * fx + fy * fy + fz * fz - tc * tc, r2 = o.r * o.r;
+      if (d2 >= r2) continue;
+      optical += 2 * Math.sqrt(r2 - d2) * o.k;
+      if (optical > 4) return 0;
+    }
+  }
+  return Math.exp(-optical);
+}
+const BG = 4, bgrid = new Map();
+function indexBushes() { for (const b of bushes) { const k = Math.floor(b.x / BG) * 10000 + Math.floor(b.z / BG); let a = bgrid.get(k); if (!a) bgrid.set(k, a = []); a.push(b); } }
+function inBush(x, z) {
+  const a = bgrid.get(Math.floor(x / BG) * 10000 + Math.floor(z / BG)); if (!a) return false;
+  for (const b of a) if (Math.hypot(b.x - x, b.z - z) < b.s * 1.1) return true; return false;
+}
+
+const _e = new THREE.Vector3(), _t = new THREE.Vector3(), _v = new THREE.Vector3(), sph = [];
+const angDiff = (a, b) => { let d = a - b; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2; return d; };
+const yawTo = (dx, dz) => Math.atan2(-dx, -dz);
+function report(team, e, x, z, exact) {
+  const m = intel[team], o = m.get(e.id);
+  if (!o || exact || !o.exact || clock - o.t > 2) m.set(e.id, { x, z, t: clock, exact, e });
+}
+const los = (ax, ay, az, bx, by, bz) => !segment(ax, ay, az, bx, by, bz) && !inSmoke(ax, ay, az, bx, by, bz);
+const EXPO = [0.15, 0.4, 0.3, 0.15, 0.1]; // how much each body part counts towards being seen
+
+export class Brain {
+  constructor(a) {
+    this.a = a; a.ai = this;
+    this.spot = new Map(); this.vis = new Map(); this.reset();
+    this.thinkT = Math.random() * 0.3; this.decideT = Math.random() * 0.5;
+  }
+  reset() {
+    this.spot.clear(); this.target = null; this.tVis = false; this.state = 'advance'; this.goal = null; this.cover = null; this.reload = 0;
+    this.reviveTarget = null; this.alert = 0; this.aimYaw = this.a.p.yaw; this.aimPitch = 0; this.engageT = 0; this.reactT = 0;
+    this.peek = 0; this.peekT = 0; this.burst = 0; this.burstGap = 0; this.err = { x: 0, y: 0 }; this.nadeT = 8 + Math.random() * 10;
+    this.stuck = { t: 0, x: this.a.p.x, z: this.a.p.z }; this.avoidT = 0; this.avoidSide = 0; this.lean = 0; this.far = false;
+    this.route = null; this.stanceCd = 0; this.lastSeen = -99; this.rallyT = 0;
+  }
+  hurt(info) {
+    this.alert = 1;
+    const s = info.attacker;
+    if (s && s.alive && s.team !== this.a.team) { const d = Math.hypot(s.p.x - this.a.p.x, s.p.z - this.a.p.z), j = 2 + d * 0.08; report(this.a.team, s, s.p.x + (Math.random() - .5) * j, s.p.z + (Math.random() - .5) * j, false); this.spot.set(s.id, Math.max(this.spot.get(s.id) || 0, 0.45)); }
+    this.cover = null; this.decideT = 0;
+  }
+  nearMiss(b) {
+    this.alert = 1;
+    const s = b.shooter; if (s && s.team !== this.a.team && s.alive) {
+      const d = Math.hypot(s.p.x - this.a.p.x, s.p.z - this.a.p.z), j = d * 0.2;
+      report(this.a.team, s, s.p.x + (Math.random() - .5) * j, s.p.z + (Math.random() - .5) * j, false);
+      this.spot.set(s.id, Math.max(this.spot.get(s.id) || 0, 0.25));
+    }
+  }
+  heard(s, x, z, loud) {
+    const a = this.a, d = Math.hypot(x - a.p.x, z - a.p.z);
+    if (d > 220 * loud) return;
+    this.alert = Math.max(this.alert, 0.6);
+    const j = d * (loud < 0.5 ? 0.45 : 0.15);
+    report(a.team, s, x + (Math.random() - .5) * j, z + (Math.random() - .5) * j, false);
+  }
+
+  // ---- sight: 5 times a second. Spotting builds up over time, faster for close, moving, firing, fully exposed targets.
+  perceive(dt) {
+    const a = this.a, eye = eyePos(a, _e);
+    let best = null, bestScore = -1;
+    for (const e of actors) {
+      if (e.team === a.team || !e.alive) continue;
+      const dx = e.p.x - eye.x, dz = e.p.z - eye.z, d = Math.hypot(dx, dz);
+      if (d > 300) { this.spot.delete(e.id); continue; }
+      const ang = Math.abs(angDiff(yawTo(dx, dz), this.aimYaw));
+      let s = this.spot.get(e.id) || 0, expo = 0, vis = null;
+      if (ang < 1.5 || d < 6) {
+        hitSpheres(e, sph);
+        const parts = d > 120 ? 2 : sph.length; // far away only head and chest matter
+        for (let k = 0; k < parts; k++) { const h = sph[k]; if (los(eye.x, eye.y, eye.z, h[0], h[1], h[2])) { expo += EXPO[k] || 0.1; if (vis === null) vis = k; } }
+        if (expo > 0) { const c = sph[vis]; const tr = foliage(eye.x, eye.y, eye.z, c[0], c[1], c[2]); expo *= tr < 0.2 ? 0 : tr; }
+      }
+      if (expo > 0) {
+        const st = e.downed > 0 ? 0.3 : e.p.stance === 'prone' ? 0.3 : e.p.h < 1.5 ? 0.6 : 1;
+        const sp = Math.hypot(e.p.vx, e.p.vz), mv = sp < 0.3 ? 0.55 : 1 + sp * 0.25;
+        const fire = e.fireT > 0 ? 2.5 : 1;
+        const bush = e.p.stance !== 'stand' && inBush(e.p.x, e.p.z) ? 0.3 : 1;
+        // lying or crouching in grass: hard to make out except up close
+        const gc = e.p.stance === 'stand' ? 0 : grassCover(e.p.x, e.p.z) * Math.min(1, Math.max(0, (d - 6) / 30));
+        const grass = e.p.stance === 'prone' || e.downed > 0 ? 1 - 0.85 * gc : e.p.h < 1.5 ? 1 - 0.4 * gc : 1;
+        const periph = ang < 0.35 ? 1 : ang < 0.8 ? 0.4 : 0.12;
+        const rate = expo * st * mv * fire * bush * grass * periph * (1 + this.alert * 0.5) * 40 / (20 + d) * aiCfg.skill;
+        s = Math.min(1.5, s + rate * dt * 0.9);
+        this.vis.set(e.id, vis);
+        if (s >= 1 && e.downed <= 0) { report(a.team, e, e.p.x, e.p.z, true); const sc = 1 / (d + 5) * (e === this.target ? 1.6 : 1); if (sc > bestScore) { bestScore = sc; best = e; } }
+      } else { s = Math.max(0, s - dt * (s >= 1 ? 0.15 : 0.5)); this.vis.delete(e.id); }
+      this.spot.set(e.id, s);
+    }
+    if (best) {
+      if (best !== this.target || !this.tVis) { this.reactT = (0.45 + Math.random() * 0.6) / aiCfg.skill; this.engageT = 0; }
+      this.target = best; this.tVis = true; this.lastSeen = clock; this.alert = 1;
+    } else this.tVis = false;
+  }
+
+  // ---- decisions: 2.5 times a second
+  decide() {
+    const a = this.a, p = a.p;
+    if (a.action) return;
+    const known = this.knownThreat();
+    if (!this.tVis) {
+      if (a.bleed > 0.5 && a.eq.bandage > 0 && startAction(a, 'bandage')) return;
+      if ((a.hp < 50 || a.legHurt) && a.eq.medkit > 0 && startAction(a, 'medkit')) return;
+      if (a.armor < 60 && a.eq.plate > 0 && !known && startAction(a, 'plate')) return;
+      if (ammo(a).mag < wep(a).mag * 0.4 && ammo(a).reserve > 0 && !this.reload) this.startReload();
+    }
+    if (a.leader && aiCfg.onLeader) aiCfg.onLeader(a, this);
+    if (!this.tVis || a.role === 'medic') {
+      let best = null, bd = (a.role === 'medic' ? 70 : 35) * (this.obj && !this.obj.push ? 0.5 : 1);
+      for (const f of actors) if (f.team === a.team && f.alive && f.downed > 0 && f !== a && (!f.revivedBy || f.revivedBy === a)) { const d = Math.hypot(f.p.x - p.x, f.p.z - p.z); if (d < bd) { bd = d; best = f; } }
+      if (best) { this.state = 'revive'; this.reviveTarget = best; best.revivedBy = a; return; }
+    }
+    if (this.reviveTarget) { if (this.reviveTarget.revivedBy === a) this.reviveTarget.revivedBy = null; this.reviveTarget = null; }
+    this.obj = aiCfg.goalFor ? aiCfg.goalFor(a, this) : null;
+    if (this.tVis) { this.state = 'engage'; this.pickCover(); return; }
+    const huntR = !this.obj ? 1e9 : this.obj.push ? 30 : 25;
+    if (known && Math.hypot(known.x - p.x, known.z - p.z) < huntR && (!this.obj || this.obj.push || Math.hypot(known.x - this.obj.x, known.z - this.obj.z) < 30)) {
+      this.state = 'hunt'; this.goal = { x: known.x, z: known.z };
+      const d = Math.hypot(known.x - p.x, known.z - p.z);
+      if (a.eq.frag > 0 && this.nadeT <= 0 && d > 12 && d < 38 && clock - known.t < 6) {
+        this.nadeT = 14 + Math.random() * 12; a.eq.frag--;
+        const eye = eyePos(a, _e), hx = (known.x - p.x) / d, hz = (known.z - p.z) / d;
+        this.aimYaw = yawTo(hx, hz);
+        throwNade(a, 'frag', eye.clone().add(_v.set(hx * 0.4, 0, hz * 0.4)), new THREE.Vector3(hx * 0.82, 0.57, hz * 0.82), throwPower(p, known) * 1.05);
+      }
+      return;
+    }
+    this.state = 'advance';
+    const g = this.obj;
+    if (g) { if (!this.goal || this.goal.key !== g.key || Math.hypot(this.goal.x - p.x, this.goal.z - p.z) < 3) this.goal = g; }
+    else if (!this.goal || Math.hypot(this.goal.x - p.x, this.goal.z - p.z) < 6) this.goal = this.pickGoal();
+  }
+  knownThreat() {
+    let best = null, bd = 1e9; const p = this.a.p;
+    for (const [, o] of intel[this.a.team]) {
+      if (clock - o.t > 25 || !o.e.alive) continue;
+      const d = Math.hypot(o.x - p.x, o.z - p.z) + (clock - o.t) * 4;
+      if (d < bd) { bd = d; best = o; }
+    }
+    return best;
+  }
+  pickGoal() {
+    const g = aiCfg.goals, z = aiCfg.zone;
+    if (g.length && Math.random() < 0.75) { const q = g[(Math.random() * g.length) | 0]; return { x: q.x + (Math.random() - .5) * 20, z: q.z + (Math.random() - .5) * 20 }; }
+    if (z) return { x: z.x0 + Math.random() * (z.x1 - z.x0), z: z.z0 + Math.random() * (z.z1 - z.z0) };
+    return { x: (Math.random() - .5) * 400, z: (Math.random() - .5) * 400 };
+  }
+
+  pickCover() {
+    const a = this.a, p = a.p, t = this.target; if (!t) return;
+    if (this.cover && clock - this.coverT < 4 && this.coverOk(this.cover)) return;
+    const te = eyePos(t, _t), myD = Math.hypot(te.x - p.x, te.z - p.z);
+    let best = null, bs = 1e9; const cand = [];
+    const anchor = this.obj && !this.obj.push ? this.obj : null;
+    for (const o of near(p.x - 18, p.z - 18, p.x + 18, p.z + 18)) {
+      if (o.kind === 'box') {
+        if (o.y1 - heightAt((o.x0 + o.x1) / 2, (o.z0 + o.z1) / 2) < 0.85 || o.target) continue;
+        const cx = (o.x0 + o.x1) / 2, cz = (o.z0 + o.z1) / 2, dx = cx - te.x, dz = cz - te.z;
+        const hw = (o.x1 - o.x0) / 2, hd = (o.z1 - o.z0) / 2;
+        if (Math.abs(dx) / (hw + 0.1) > Math.abs(dz) / (hd + 0.1)) cand.push([cx + Math.sign(dx) * (hw + 0.6), Math.max(o.z0 + 0.4, Math.min(o.z1 - 0.4, p.z)), o]);
+        else cand.push([Math.max(o.x0 + 0.4, Math.min(o.x1 - 0.4, p.x)), cz + Math.sign(dz) * (hd + 0.6), o]);
+      } else if (o.r > 0.25) {
+        const dx = o.x - te.x, dz = o.z - te.z, dl = Math.hypot(dx, dz) || 1;
+        cand.push([o.x + dx / dl * (o.r + 0.55), o.z + dz / dl * (o.r + 0.55), o]);
+      }
+    }
+    cand.sort((u, v) => Math.hypot(u[0] - p.x, u[1] - p.z) - Math.hypot(v[0] - p.x, v[1] - p.z));
+    for (const c of cand.slice(0, 10)) {
+      const d = Math.hypot(c[0] - p.x, c[1] - p.z); if (d > 20) break;
+      if (anchor && Math.hypot(c[0] - anchor.x, c[1] - anchor.z) > 28) continue; // defenders stay near their post
+      const cov = { x: c[0], z: c[1], o: c[2], side: Math.random() < 0.5 ? -1 : 1 };
+      const g = heightAt(cov.x, cov.z);
+      if (!isFree(cov.x, cov.z, 0.3, g + 0.5, g + 1.2) || !this.coverOk(cov)) continue;
+      const toT = Math.hypot(te.x - cov.x, te.z - cov.z);
+      const s = d + Math.max(0, myD - toT) * 0.8 + (toT < 10 ? 20 : 0);
+      if (s < bs) { bs = s; best = cov; }
+    }
+    this.cover = best; this.coverT = clock; this.peek = 0; this.peekT = 0;
+  }
+  coverOk(c) {
+    const t = this.target; if (!t || !t.alive) return false;
+    const te = eyePos(t, _t), g = heightAt(c.x, c.z);
+    return !los(te.x, te.y, te.z, c.x, g + 0.95, c.z);
+  }
+  startReload() { const w = wep(this.a), am = ammo(this.a); if (am.reserve <= 0 || am.mag >= w.mag) return; this.reload = am.mag === 0 ? w.reloadEmpty : w.reload; sfx('magout', at(this.a, 0.2)); }
+
+  // ---- routes: A* on the nav grid for anything further than a few metres
+  steer(target, dt) {
+    const p = this.a.p, d = Math.hypot(target.x - p.x, target.z - p.z);
+    if (d < 7) { this.route = null; return { x: target.x, z: target.z, v: false }; }
+    const r = this.route;
+    const wantFine = r && !r.fine && !r.triedFine && inFine(p.x, p.z) && inFine(target.x, target.z);
+    if (!r || wantFine || Math.hypot(r.tx - target.x, r.tz - target.z) > 5 || clock - r.t > 8 || r.bad) {
+      // only one route is planned per frame, so a squad changing plans at once never stalls the game
+      if (pathBudget <= 0) return r ? (r.pts[Math.min(r.i, r.pts.length - 1)] || target) : { x: target.x, z: target.z, v: false };
+      pathBudget--;
+      const path = findPath(p.x, p.z, target.x, target.z);
+      this.route = { pts: path || [{ x: target.x, z: target.z }], i: 1, tx: target.x, tz: target.z, t: clock, fine: !!path?.fine, triedFine: !!r?.triedFine || wantFine };
+    }
+    const R = this.route, pts = R.pts;
+    while (R.i < pts.length - 1 && Math.hypot(pts[R.i].x - p.x, pts[R.i].z - p.z) < (pts[R.i].v ? 0.6 : 1.4)) R.i++;
+    return pts[Math.min(R.i, pts.length - 1)] || target;
+  }
+
+  setStance(inp, want, dt) {
+    const p = this.a.p;
+    this.stanceCd -= dt;
+    if (want === p.stance || this.stanceCd > 0 || p.vault || p.sprinting) return;
+    this.stanceCd = 0.5;
+    if (want === 'prone' || p.stance === 'prone') inp.pronePressed = true;
+    else inp.crouchPressed = true;
+  }
+
+  // ---- every frame
+  update(dt) {
+    const a = this.a, p = a.p;
+    this.thinkT -= dt; this.decideT -= dt; this.nadeT -= dt; this.alert = Math.max(0, this.alert - dt * 0.03);
+    if (a.fireT > 0) a.fireT -= dt;
+    if (this.thinkT <= 0 && perceiveBudget > 0) { perceiveBudget--; const dtp = 0.25 - this.thinkT; this.thinkT = 0.25; this.perceive(Math.min(0.5, dtp)); }
+    if (this.decideT <= 0) { this.decideT = 0.4; this.decide(); }
+    if (this.reload > 0) { this.reload -= dt; if (this.reload <= 0) { const w = wep(a), am = ammo(a), take = Math.min(w.mag - am.mag, am.reserve); am.mag += take; am.reserve -= take; sfx('magin', at(a)); } }
+    const inp = { speedMul: speedMul(a) };
+    if (a.downed > 0) { inp.downed = true; updatePlayer(p, inp, dt); return; }
+    let moveTo = null, run = 'run', stance = 'stand';
+    this.far = false;
+    const t = this.target, tv = this.tVis && t && t.alive;
+    if (tv) this.engageT += dt;
+    let wantYaw = this.aimYaw, wantPitch = 0;
+    if (tv) {
+      const eye = eyePos(a, _e), aimP = this.aimPoint(t, eye);
+      wantYaw = yawTo(aimP.x - eye.x, aimP.z - eye.z);
+      wantPitch = Math.atan2(aimP.y - eye.y, Math.hypot(aimP.x - eye.x, aimP.z - eye.z));
+    }
+    let lean = 0;
+    if (a.action) stance = 'crouch';
+    else if (this.state === 'revive' && this.reviveTarget) {
+      const f = this.reviveTarget, d = Math.hypot(f.p.x - p.x, f.p.z - p.z);
+      if (d > 1.3) { moveTo = f.p; run = d > 12 ? 'sprint' : 'run'; if (d < 5) stance = 'crouch'; }
+      else {
+        stance = 'crouch'; f.reviveT = (f.reviveT || 0) + dt; f.revivedBy = a;
+        wantYaw = yawTo(f.p.x - p.x, f.p.z - p.z); wantPitch = -0.5;
+        if (f.reviveT > 4) { f.reviveT = 0; revive(f, a); this.reviveTarget = null; this.state = 'advance'; }
+      }
+    } else if (this.state === 'engage' && t) {
+      const d = Math.hypot(t.p.x - p.x, t.p.z - p.z);
+      const shotgun = !!wep(a).cal.pellets;
+      this.far = d > engageRange(a);
+      // attackers keep pushing onto the objective: fight for a few seconds, then move up while firing
+      const ob = this.obj && this.obj.push ? this.obj : null;
+      let pushing = false;
+      if (ob) {
+        this.pushT = (this.pushT || 0) - dt;
+        if (this.pushT <= 0) { this.pushing = !this.pushing; this.pushT = this.pushing ? 5 + Math.random() * 4 : 2.5 + Math.random() * 3; }
+        const od = Math.hypot(ob.x - p.x, ob.z - p.z);
+        if (this.pushing && a.eq.smoke > 0 && od > 25 && clock > (this.smokeT || 0)) {
+          // cover the advance with smoke between us and them
+          this.smokeT = clock + 25; a.eq.smoke--;
+          const hx = (t.p.x - p.x) / d, hz = (t.p.z - p.z) / d, eye = eyePos(a, _e);
+          throwNade(a, 'smoke', eye.clone().add(_v.set(hx * 0.4, 0, hz * 0.4)), new THREE.Vector3(hx * 0.85, 0.5, hz * 0.85), throwPower(p, { x: p.x + hx * Math.min(30, d * 0.4), z: p.z + hz * Math.min(30, d * 0.4) }));
+        }
+        if (od > 9 && (this.pushing || this.far)) { pushing = true; this.cover = null; moveTo = ob; run = 'run'; stance = 'stand'; this.far = d > engageRange(a) * 1.3; }
+      }
+      const holding = this.obj && !this.obj.push;
+      if (pushing) { /* moving up */ }
+      else if (this.far && holding) { stance = d > 90 ? 'prone' : 'crouch'; this.far = d > engageRange(a) * 1.6; }
+      else if (this.far) { this.cover = null; run = 'run'; moveTo = { x: p.x + (t.p.x - p.x) / d * 25, z: p.z + (t.p.z - p.z) / d * 25 }; }
+      else if (this.cover) {
+        const cd = Math.hypot(this.cover.x - p.x, this.cover.z - p.z);
+        if (cd > 0.7) { moveTo = this.cover; run = cd > 8 && !tv ? 'sprint' : 'run'; stance = cd < 3 ? 'crouch' : 'stand'; }
+        else {
+          this.peekT -= dt;
+          if (this.peekT <= 0) { this.peek = this.peek ? 0 : 1; this.peekT = this.peek ? 1.4 + Math.random() * 1.6 : (1 + Math.random() * 1.4) * (1 + a.supp * 2); }
+          const g = heightAt(this.cover.x, this.cover.z);
+          const low = this.cover.o.kind === 'box' && this.cover.o.y1 - g < 1.5;
+          const up = this.peek && !this.reload && a.supp < 0.75;
+          stance = up && low ? 'stand' : 'crouch';
+          lean = up && !low ? this.cover.side : 0;
+          if (!up) wantPitch = 0;
+        }
+      } else {
+        stance = d > 90 && !shotgun ? 'prone' : d > 25 ? 'crouch' : 'stand';
+        if (shotgun && d > 25) { moveTo = t.p; stance = 'stand'; }
+        else if (d < 12 && !shotgun) {
+          this.strafeT = (this.strafeT || 0) - dt; if (this.strafeT <= 0) { this.strafeDir = Math.random() < 0.5 ? -1 : 1; this.strafeT = 0.7 + Math.random(); }
+          const yy = this.aimYaw + this.strafeDir * Math.PI / 2; moveTo = { x: p.x - Math.sin(yy) * 3, z: p.z - Math.cos(yy) * 3 };
+        }
+      }
+      if (!tv) {
+        const k = intel[a.team].get(t.id);
+        if (k && clock - k.t > 2.5) moveTo = this.obj && !this.obj.push ? (Math.hypot(k.x - this.obj.x, k.z - this.obj.z) < 30 ? k : this.obj) : k;
+        if (this.cover && clock - this.lastSeen > 3) this.cover = null;
+        stance = 'crouch';
+        if (k) wantYaw = yawTo(k.x - p.x, k.z - p.z);
+        if (clock - this.lastSeen > 8) this.state = 'hunt';
+      }
+    } else if (this.state === 'hunt' && this.goal) {
+      const d = Math.hypot(this.goal.x - p.x, this.goal.z - p.z);
+      moveTo = d > 3 ? this.goal : null; run = d > 50 ? 'run' : 'walk'; stance = d < 40 ? 'crouch' : 'stand';
+      if (d < 4) { this.goal = null; intel[a.team].forEach((o, k) => { if (Math.hypot(o.x - p.x, o.z - p.z) < 10) intel[a.team].delete(k); }); }
+    } else if (this.goal) {
+      const d = Math.hypot(this.goal.x - p.x, this.goal.z - p.z);
+      if (d > 2) { moveTo = this.goal; run = d > 150 && this.alert < 0.3 && p.stamina > 40 ? 'sprint' : 'run'; }
+      else if (this.goal.hold) { stance = this.goal.hold; wantYaw = this.goal.face ?? wantYaw; }
+    }
+    // a moving soldier never stays prone
+    if (moveTo && stance === 'prone' && Math.hypot(moveTo.x - p.x, moveTo.z - p.z) > 2) stance = 'crouch';
+    // route and look direction
+    let wp = null;
+    if (moveTo) {
+      wp = this.steer(moveTo, dt);
+      if (!tv && this.state !== 'revive') wantYaw = yawTo(wp.x - p.x, wp.z - p.z);
+    }
+    const turn = (tv ? 5 : 3.5) * dt;
+    this.aimYaw += Math.max(-turn, Math.min(turn, angDiff(wantYaw, this.aimYaw)));
+    this.aimPitch += (wantPitch - this.aimPitch) * Math.min(1, dt * 6);
+    p.yaw = this.aimYaw; p.pitch = this.aimPitch;
+    this.setStance(inp, stance, dt);
+    if (wp) {
+      const dx = wp.x - p.x, dz = wp.z - p.z, d = Math.hypot(dx, dz);
+      if (d > 0.3) {
+        let my = yawTo(dx, dz);
+        my = this.avoid(my, dt);
+        const rel = angDiff(my, this.aimYaw);
+        inp.f = Math.abs(rel) < 1.2; inp.b = Math.abs(rel) > 1.95;
+        inp.l = rel > 0.4 && rel < 2.75; inp.r = rel < -0.4 && rel > -2.75;
+        if (run === 'sprint' && inp.f && Math.abs(rel) < 0.3 && !a.legHurt && !tv && p.stance === 'stand') inp.sprint = true;
+        if (run === 'walk') inp.walk = true;
+        if ((wp.v || vaultAt(p.x - Math.sin(my) * 0.9, p.z - Math.cos(my) * 0.9)) && d < 1.6 && p.onGround) { inp.jumpPressed = true; this.vaultYaw = my; }
+        this.checkStuck(dt, d);
+      }
+    }
+    inp.leanL = lean < 0; inp.leanR = lean > 0;
+    inp.ads = tv;
+    if (inp.jumpPressed && this.vaultYaw !== undefined) { p.yaw = this.vaultYaw; this.aimYaw = this.vaultYaw; } // vault the way we are going
+    this.vaultYaw = undefined;
+    const ev = updatePlayer(p, inp, dt);
+    for (const e of ev) if (e.type === 'step' && aiCfg.listener) { const L = aiCfg.listener, d = Math.hypot(L.x - p.x, L.z - p.z); if (d < 30) sfx('step', { ...e, loud: e.loud * Math.max(0, 1 - d / 30) * 0.9 }); }
+    if (tv && !this.far && !this.reload && !a.action && !p.sprinting && !p.vault) this.shoot(dt, t);
+    else this.burst = 0;
+    if (ammo(a).mag <= 0 && !this.reload) this.startReload();
+  }
+
+  // aim at whatever part of the target we can actually see
+  aimPoint(t, eye) {
+    hitSpheres(t, sph);
+    const k = this.vis.get(t.id), h = sph[k ?? 1] || sph[1];
+    const d = Math.hypot(t.p.x - eye.x, t.p.z - eye.z), w = wep(this.a), tof = d / (w.v0 * 0.85);
+    return _v.set(h[0] + t.p.vx * tof, h[1], h[2] + t.p.vz * tof);
+  }
+  shoot(dt, t) {
+    const a = this.a, w = wep(a), am = ammo(a), p = a.p;
+    if (this.reactT > 0) { this.reactT -= dt; return; }
+    const eye = eyePos(a, _e), d = Math.hypot(t.p.x - eye.x, t.p.z - eye.z);
+    this.cool = (this.cool || 0) - dt; this.burstGap -= dt;
+    if (this.burstGap > 0 || this.cool > 0 || am.mag <= 0) return;
+    // aim error in metres at the target; large at first, settling over a few seconds
+    const settle = 2.3 - Math.min(1, this.engageT / 3) * 1.5;
+    const mv = 1 + Math.hypot(p.vx, p.vz) * 0.25 + Math.hypot(t.p.vx, t.p.vz) * 0.3;
+    const st = p.stance === 'prone' ? 0.6 : p.stance === 'crouch' ? 0.8 : 1;
+    const opt = OPTICS[w.optic].zoom > 2 ? 0.55 : 1;
+    const errM = (0.22 + d * 0.0072 * opt) * settle * mv * st * (1 + a.supp * 2.4) * (a.armHurt ? 1.4 : 1) / aiCfg.skill;
+    const g2 = () => (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
+    if (this.burst <= 0) { this.err.x = g2() * errM; this.err.y = g2() * errM * 0.8; }
+    const aim = this.aimPoint(t, eye);
+    const side = _t.set(Math.cos(this.aimYaw), 0, -Math.sin(this.aimYaw));
+    aim.addScaledVector(side, this.err.x + (Math.random() - .5) * errM * 0.35); aim.y += this.err.y + (Math.random() - .5) * errM * 0.3;
+    const dir = aim.sub(eye); const dist = dir.length(); dir.normalize();
+    dir.y += zeroFor(Math.max(25, Math.round(dist / 25) * 25), 0, w.v0, w.drag); dir.normalize();
+    if (Math.abs(angDiff(yawTo(dir.x, dir.z), this.aimYaw)) > 0.2) return;
+    const o = eye.clone().addScaledVector(dir, 0.6);
+    const li = a.weps.findIndex(x => x.launcher);
+    this.rocketCd = (this.rocketCd || 0);
+    if (li >= 0 && a.ammo[li].mag + a.ammo[li].reserve > 0 && clock > this.rocketCd && d > 30 && d < 220 && (t.p.stance !== 'stand' || Math.random() < 0.3)) {
+      const L = a.weps[li], rd = aim.clone().sub(eye).normalize(); rd.y += L.cal.rocket ? 0.004 + d * 0.00004 : zeroFor(Math.max(25, Math.round(d / 25) * 25), 0, L.v0, 0); rd.normalize();
+      fireRocket(a, o.clone().addScaledVector(rd, 0.6), rd, L);
+      const am2 = a.ammo[li]; if (am2.mag > 0) am2.mag--; else am2.reserve--;
+      this.rocketCd = clock + 10 + Math.random() * 8; a.fireT = 1;
+      const Lr = aiCfg.listener; if (Lr) { const ld = Math.hypot(Lr.x - o.x, Lr.z - o.z); sfx(L.cal.rocket ? 'rocket' : 'gl', { dist: Math.max(1, ld), delay: ld / 343, pan: panOf(Lr, o), vol: Math.min(1, 60 / (30 + ld)) }); }
+      this.cool = 1.2; return;
+    }
+    fireBullet(a, o, dir, w); am.mag--; a.fireT = 0.7;
+    const mzl = o.clone().addScaledVector(dir, 0.4);
+    if (w.flash > 0.2) puff(mzl.x, mzl.y, mzl.z, 0xffc070, 0.35 * w.flash, 0.06, 0, 0, 0, true, 0.5);
+    const L = aiCfg.listener;
+    if (L) { const ld = Math.hypot(L.x - o.x, L.z - o.z); sfx('shot', { cal: w.def.cal, loud: w.loud, dist: Math.max(1, ld), delay: ld / 343, pan: panOf(L, o), pistol: !!w.def.pistol }); }
+    const mode = w.def.bolt ? 'bolt' : w.def.pump ? 'pump' : d > 90 ? 'tap' : 'burst';
+    this.cool = 60 / w.rpm;
+    if (mode === 'bolt') { this.cool = w.def.bolt + 0.5; this.burst = 0; }
+    else if (mode === 'pump') this.cool = w.def.pump + 0.15;
+    else if (mode === 'tap') this.cool = 0.35 + Math.random() * 0.45;
+    else {
+      if (this.burst <= 0) this.burst = w.id === 'l249' ? 6 + (Math.random() * 10 | 0) : 2 + (Math.random() * 4 | 0);
+      this.burst--; if (this.burst <= 0) this.burstGap = 0.3 + Math.random() * 0.5;
+    }
+  }
+
+  // small dodges for things the grid does not know about (other soldiers, corners)
+  avoid(my, dt) {
+    const p = this.a.p;
+    if (this.avoidT > 0) { this.avoidT -= dt; return my + this.avoidSide; }
+    const fx = -Math.sin(my), fz = -Math.cos(my);
+    for (const o of actors) if (o !== this.a && o.alive && Math.hypot(o.p.x - p.x - fx * 0.8, o.p.z - p.z - fz * 0.8) < 0.7) { this.avoidSide = 0.8; this.avoidT = 0.4; return my + 0.8; }
+    return my;
+  }
+  checkStuck(dt, d) {
+    const s = this.stuck, p = this.a.p; s.t += dt;
+    if (s.t > 2.2) {
+      if (Math.hypot(p.x - s.x, p.z - s.z) < 0.6 && d > 1) {
+        this.avoidSide = (Math.random() < 0.5 ? -1 : 1) * 1.4; this.avoidT = 0.8;
+        if (this.route) this.route.bad = true;
+        if (this.state === 'advance' && !aiCfg.goalFor) this.goal = this.pickGoal();
+      }
+      s.t = 0; s.x = p.x; s.z = p.z;
+    }
+  }
+}
+
+function engageRange(a) {
+  const w = wep(a);
+  if (w.cal.pellets) return 40;
+  if (w.def.bolt || a.role === 'marksman') return 320;
+  if (w.id === 'v45' || w.def.pistol) return 70;
+  if (w.id === 'l249') return 170;
+  return 130;
+}
+export function panOf(L, o) { const dx = o.x - L.x, dz = o.z - L.z, d = Math.hypot(dx, dz) || 1; return Math.max(-1, Math.min(1, (dx * Math.cos(L.yaw) - dz * Math.sin(L.yaw)) / d)); }
+function at(a, delay = 0) { const L = aiCfg.listener; if (!L) return { delay, vol: 0 }; const d = Math.hypot(L.x - a.p.x, L.z - a.p.z); return { delay, vol: Math.max(0, 1 - d / 25), pan: panOf(L, a.p) }; }
+let perceiveBudget = 0, pathBudget = 0;
+export function tickAI(dt) { clock += dt; perceiveBudget = 4; pathBudget = 1; for (const a of actors) if (a.ai && a.alive) a.ai.update(dt); } // at most 4 soldiers look around per frame
+export function clearIntel() { intel.A.clear(); intel.B.clear(); clock = 0; }
+export function aiClock() { return clock; }
