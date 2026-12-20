@@ -436,7 +436,7 @@ bhooks.onTarget = (s, h) => { if (s === ME) showCard(h); };
 bhooks.onImpact = (s, h) => { if (s === ME && GAME.mode === 'range') showCard(h); };
 GAME.beforeRespawn = () => { setLoadout(ME, { ...LO }); equip(ME, 0); };
 GAME.onPlayerKill = (v, head, downed) => msg(downed ? `Downed ${v.name}` : `Killed ${v.name}${head ? ' · headshot' : ''}`, 1.6);
-hooks.onHurtPlayer = (a, info, dmg) => { sfx('hurt', { vol: Math.min(1, dmg / 40) }); shake = Math.min(1, shake + dmg / 60); };
+hooks.onHurtPlayer = (a, info, dmg) => { sfx('hurt', { vol: Math.min(1, dmg / 40) }); if (!info.explosive && dmg > 0) sfx('flesh', { dist: 0.4 }); shake = Math.min(1, shake + dmg / 60); };
 
 // ---------- camera
 const fovFor = z => 2 * Math.atan(Math.tan(S.fov * Math.PI / 360) / z) * 180 / Math.PI;

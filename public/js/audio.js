@@ -266,7 +266,7 @@ export function sfx(name, opt = {}) {
       const rate = (ws ? ws[1] : 1) * (0.99 + Math.random() * 0.02);
       if (d < 1) {
         const g = Math.min(1.3, 0.55 + L * 0.45);
-        if (rec) play(t, rec, g * (ws[2] || 1), out, { rate, verb: 0.12 * L, echo: 0.5, room: 0.8 });
+        if (rec) play(t, rec, g * (ws[2] || 1), out, { rate, verb: 0.03 * L, echo: 0.3, room: 0.8 });
         else play(t, shotBuffer(cal, supp, false, vari()), g, out, { rate: 0.97 + Math.random() * 0.06, verb: (supp ? 0.04 : 0.14) * L, echo: supp ? 0.2 : 0.55, room: 0.8 });
       } else {
         const v = Math.min(1, Math.pow(10 / (d + 4), 0.9)) * L * (opt.pistol ? 0.7 : 1) * 1.4;
@@ -274,7 +274,7 @@ export function sfx(name, opt = {}) {
         // the same recording, with the air taking the top off and more of the valley's echo the further it is
         const lp = Math.max(300, 18000 * Math.exp(-d / 160));
         const tail = 0.1 * L * Math.min(1, Math.pow(30 / (d + 10), 0.35)), echo = 0.2 * L * Math.min(1, 60 / (d + 20));
-        if (rec) play(t, rec, v * (ws[2] || 1), out, { rate: rate * (1 - Math.min(0.05, d / 8000)), lp, verb: tail * 1.6, echo: echo * 1.2 });
+        if (rec) play(t, rec, v * (ws[2] || 1), out, { rate: rate * (1 - Math.min(0.05, d / 8000)), lp, verb: tail * 0.9, echo: echo * 1.1 });
         else play(t, pick(`far_${cal}`) || shotBuffer(cal, supp, d >= 60, vari()), v, out, { rate: 0.96 + Math.random() * 0.08, lp, verb: tail, echo });
       }
       break;
@@ -325,11 +325,11 @@ export function sfx(name, opt = {}) {
       if (opt.x !== undefined) { const at = { x: opt.x, y: opt.y, z: opt.z }; d = Math.hypot(opt.x - LIS.x, opt.z - LIS.z); tt = t + d / 343; o2 = bus({ at }); }
       const v = Math.min(1.2 + (big - 1) * 0.3, 120 * Math.sqrt(big) / (60 + d));
       const lp = Math.max(500, 14000 * 80 / (80 + d));
-      const key = { frag: 'boom_frag', gl: 'boom_gl', rocket: 'boom_rocket', vehicle: 'boom_vehicle' }[opt.kind];
-      const rb = key && (d > 350 ? one('boom_far') : one(key));
+      const size = { frag: 1.12, gl: 1.22, rocket: 0.95, vehicle: 0.84 }[opt.kind];
+      const rb = size && (d > 350 ? one('boom_far') : one('boom_real'));
       if (rb) {
         const far = d > 350, k = { frag: 0.95, gl: 0.85, rocket: 1.1, vehicle: 1.25 }[opt.kind];
-        play(tt, rb, Math.min(1.5, (far ? 220 : 130) * k / (60 + d)), o2, { lp: far ? Math.max(400, 4000 * 600 / (600 + d)) : lp, verb: far ? 0.2 : 0.35 * big, echo: far ? 0.3 : Math.min(1.4, big * 0.8), room: 0.6 });
+        play(tt, rb, Math.min(1.6, (far ? 220 : 140) * k / (50 + d)), o2, { rate: far ? 1 : size * (0.98 + Math.random() * 0.04), lp: far ? Math.max(400, 4000 * 600 / (600 + d)) : lp, verb: far ? 0.2 : 0.25 * big, echo: far ? 0.3 : Math.min(1.2, big * 0.6), room: 0.6 });
         break;
       }
       play(tt, smp || boomBuffer(vari() % 2), v, o2, { rate: 1 / Math.pow(big, 0.25), lp, verb: 0.8 * big, echo: Math.min(1.6, big), room: 0.6 });
@@ -351,7 +351,7 @@ export function sfx(name, opt = {}) {
     case 'switch': noise(t, 0.03, 3500, 6, 0.25, 'bandpass', out); break;
     case 'ding': { const vol = Math.min(0.6, 30 / Math.max(30, opt.dist || 30) + 0.08); tone(t, 0.6, 2150, 2080, vol, 'triangle', out); tone(t, 0.45, 3420, 3380, vol * 0.5, 'sine', out); tone(t, 0.25, 5100, 5000, vol * 0.25, 'sine', out); break; }
     case 'impact': {
-      const d = opt.dist || 12, vol = Math.min(1.3, 3.2 / (d + 1.5)), m = opt.mat;
+      const d = opt.dist || 12, vol = Math.min(1.6, 4 / (d + 1)), m = opt.mat;
       const hard = m === 'rock' || m === 'concrete' || m === 'gravel', soft = !hard && m !== 'steel' && m !== 'water';
       const rec = soft ? pick('impact_dirt') : hard ? pick('impact_hard') : null;
       if (rec) play(t, rec, vol, out, { rate: (m === 'wood' || m === 'hay' ? 0.85 : 1) * (0.92 + Math.random() * 0.16), lp: Math.max(1500, 14000 * 20 / (20 + d)), echo: 0.05 });
@@ -360,7 +360,7 @@ export function sfx(name, opt = {}) {
       if (m === 'water') noise(t, 0.25, 900, 0.8, vol * 0.8, 'bandpass', out, 0.01, 400);
       break;
     }
-    case 'flesh': { const rec = pick('impact_flesh'); const d = opt.dist || 5, vol = Math.min(1.3, 4 / (d + 2)); if (rec) play(t, rec, vol, out, { rate: 0.9 + Math.random() * 0.2, lp: Math.max(1500, 12000 * 15 / (15 + d)) }); else noise(t, 0.07, 500, 1, vol * 0.5, 'lowpass', out); break; }
+    case 'flesh': { const rec = pick('impact_flesh'); const d = opt.dist || 5, vol = Math.min(1.6, 5 / (d + 1.5)); if (rec) play(t, rec, vol, out, { rate: 0.9 + Math.random() * 0.2, lp: Math.max(1500, 12000 * 15 / (15 + d)) }); else noise(t, 0.07, 500, 1, vol * 0.5, 'lowpass', out); break; }
     case 'step': {
       const s = opt.surface, l = opt.loud ?? 0.6;
       if (s === 'water') { noise(t, 0.22, 900, 0.8, 0.22 * l, 'bandpass', out); noise(t + 0.05, 0.15, 2400, 1, 0.1 * l, 'bandpass', out); }

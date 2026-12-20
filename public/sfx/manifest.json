@@ -1,36 +1,36 @@
 {
  "w_m4": [
-  "sfx/shot_556_4.mp3"
+  "sfx/w_m4.mp3"
  ],
  "w_m249": [
-  "sfx/shot_556_1.mp3"
+  "sfx/w_m249.mp3"
  ],
  "w_ak": [
-  "sfx/shot_545_1.mp3"
+  "sfx/w_ak.mp3"
  ],
  "w_scar": [
-  "sfx/shot_762_5.mp3"
+  "sfx/w_scar.mp3"
  ],
  "w_m240": [
-  "sfx/shot_762_1.mp3"
+  "sfx/w_m240.mp3"
  ],
  "w_m110": [
-  "sfx/shot_080977.mp3"
+  "sfx/w_m110.mp3"
  ],
  "w_ax": [
-  "sfx/shot_338_1.mp3"
+  "sfx/w_ax.mp3"
  ],
  "w_m82": [
-  "sfx/shot_50_1.mp3"
+  "sfx/w_m82.mp3"
  ],
  "w_p90": [
-  "sfx/shot_556_3.mp3"
+  "sfx/w_p90.mp3"
  ],
  "w_hand": [
-  "sfx/shot_9mm_2.mp3"
+  "sfx/w_hand.mp3"
  ],
  "w_pistol": [
-  "sfx/shot_9mm_1.mp3"
+  "sfx/w_pistol.mp3"
  ],
  "crack": [
   "sfx/crack_1.mp3",
@@ -42,15 +42,15 @@
   "sfx/whiz_1.mp3"
  ],
  "impact_flesh": [
-  "sfx/impact_flesh_1.mp3",
-  "sfx/impact_flesh_2.mp3",
-  "sfx/impact_flesh_3.mp3",
-  "sfx/impact_flesh_4.mp3",
-  "sfx/impact_flesh_5.mp3",
-  "sfx/impact_flesh_6.mp3"
+  "sfx/flesh_1.mp3",
+  "sfx/flesh_2.mp3",
+  "sfx/flesh_3.mp3",
+  "sfx/flesh_4.mp3"
  ],
  "impact_dirt": [
-  "sfx/impact_dirt_1.mp3"
+  "sfx/dirt_1.mp3",
+  "sfx/dirt_2.mp3",
+  "sfx/dirt_3.mp3"
  ],
  "impact_hard": [
   "sfx/impact_hard_1.mp3",
@@ -65,18 +65,6 @@
  "charge": [
   "sfx/charge_1.mp3"
  ],
- "boom_frag": [
-  "sfx/boom_frag.mp3"
- ],
- "boom_gl": [
-  "sfx/boom_gl.mp3"
- ],
- "boom_rocket": [
-  "sfx/boom_rocket.mp3"
- ],
- "boom_vehicle": [
-  "sfx/boom_vehicle.mp3"
- ],
  "boom_far": [
   "sfx/boom_far.mp3"
  ],
@@ -85,5 +73,8 @@
  ],
  "ambience": [
   "sfx/ambience_battle.mp3"
+ ],
+ "boom_real": [
+  "sfx/boom_real.mp3"
  ]
 }
