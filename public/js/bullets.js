@@ -42,14 +42,16 @@ function actorHit(b, ax, ay, az, bx, by, bz) {
     let t = ((cx - ax) * dx + (cy - ay) * dy + (cz - az) * dz) / L2; t = Math.max(0, Math.min(1, t));
     const qx = ax + dx * t - cx, qy = ay + dy * t - cy, qz = az + dz * t - cz, d2 = qx * qx + qy * qy + qz * qz;
     const friendly = b.shooter && b.shooter.team === a.team;
-    // you hear a round go past out to about 12 m: louder and sharper the closer it is (friendly ones too)
-    if (a.isPlayer && d2 < 144 && !b.heard) {
-      const v = Math.hypot(b.vx, b.vy, b.vz), q = b.w.cal;
-      if (v > 340 || d2 < 64) {
-        b.heard = true;
-        // the closest the round came to your head, for direction
-        const ey = p.y + (p.eye || 1.6), ht = Math.max(0, Math.min(1, ((cx - ax) * dx + (ey - ay) * dy + (cz - az) * dz) / L2));
-        sfx('crack', { miss: Math.max(0.15, Math.sqrt(d2) - 0.25), sub: v < 340, heavy: Math.min(1, Math.max(0, (q.dmg - 30) / 180)), at: { x: ax + dx * ht, y: ay + dy * ht, z: az + dz * ht }, near: true });
+    // you hear a round go past (friendly ones too) at the moment it passes your head, as loud and sharp as it was close
+    if (a.isPlayer && !b.heard) {
+      const ey = p.y + (p.eye || 1.6), hu = ((cx - ax) * dx + (ey - ay) * dy + (cz - az) * dz) / L2;
+      if (hu >= 0 && hu <= 1) {
+        const hx = ax + dx * hu - cx, hy = ay + dy * hu - ey, hz = az + dz * hu - cz, m2 = hx * hx + hy * hy + hz * hz;
+        const v = Math.hypot(b.vx, b.vy, b.vz), q = b.w.cal;
+        if (m2 < 144 && (v > 340 || m2 < 64)) {
+          b.heard = true;
+          sfx('crack', { miss: Math.max(0.15, Math.sqrt(m2)), sub: v < 340, heavy: Math.min(1, Math.max(0, (q.dmg - 30) / 180)), at: { x: ax + dx * hu, y: ay + dy * hu, z: az + dz * hu }, near: true });
+        }
       }
     }
     if (d2 > 9) continue;
