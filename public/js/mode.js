@@ -4,7 +4,7 @@ import { spawnVehicle, clearVehicles, vehicleSpot } from './vehicles.js';
 import { Brain, aiCfg, clearIntel, intel, aiClock } from './ai.js';
 import { bhooks } from './bullets.js';
 import { thooks, nades } from './throwables.js';
-import { SPAWN, TDM, FRONT } from './layout.js';
+import { SPAWN, TDM, FRONT, pickArena } from './layout.js';
 import { isFree } from './collide.js';
 import { heightAt, WATER, PLAYX, PLAYZ } from './terrain.js';
 import { NAMES, RANKS, TEAMS } from './data.js';
@@ -89,6 +89,9 @@ function teamVehicles(spots, face) {
 // ---------------- TDM
 export function startTDM(opts = {}) {
   resetWorld();
+  // a different part of the map each match (never the same one twice in a row)
+  const n = TDM.arenas.length; let ai = opts.arena ?? Math.floor(Math.random() * n); if (n > 1 && ai === GAME.arena && opts.arena === undefined) ai = (ai + 1 + Math.floor(Math.random() * (n - 1))) % n;
+  GAME.arena = pickArena(ai);
   GAME.mode = 'tdm'; GAME.score = { A: 0, B: 0 }; GAME.time = opts.time || 600; GAME.limit = opts.limit || 40; GAME.teamSize = opts.teamSize || 8;
   aiCfg.zone = TDM.zone; aiCfg.goals = TDM.goals;
   buildFine((TDM.zone.x0 + TDM.zone.x1) / 2, (TDM.zone.z0 + TDM.zone.z1) / 2);
@@ -281,6 +284,7 @@ export function startNetClient(info) {
   GAME.mode = info.mode; GAME.state = info.state; GAME.score = { A: 0, B: 0 }; GAME.limit = info.limit || 40; GAME.time = info.time || 600; GAME.teamSize = info.teamSize || 8;
   GAME.winner = null; GAME.deathInfo = null; GAME.respawnT = 0;
   player.team = info.team; player.kills = player.deaths = player.score = 0;
+  if (info.mode === 'tdm' && info.arena !== undefined) GAME.arena = pickArena(info.arena);
   if (info.mode === 'front') {
     GAME.front = { attTeam: info.att, defTeam: info.att === 'A' ? 'B' : 'A', active: 0, rallies: [], leader: null, votes: new Map(), rallyCd: 0, t0: 0,
       points: FRONT.points.map(q => ({ ...q, held: 0, status: 'idle', att: 0, def: 0 })) };

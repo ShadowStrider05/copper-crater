@@ -86,7 +86,7 @@ function addRemote(rec) {
   a.lives = GAME.mode === 'front' ? (Number.isFinite(swap.lives) ? swap.lives : team === GAME.front.attTeam ? ATT_LIVES : DEF_LIVES) : Infinity;
   removeActor(swap);
   const F = GAME.front;
-  send(rec, { t: 'welcome', id: a.id, map: MAPID, mode: GAME.mode, state: GAME.state, team, att: F?.attTeam, limit: GAME.limit, time: GAME.time, teamSize: GAME.teamSize, roster: roster() });
+  send(rec, { t: 'welcome', id: a.id, map: MAPID, mode: GAME.mode, state: GAME.state, team, att: F?.attTeam, arena: GAME.arena, limit: GAME.limit, time: GAME.time, teamSize: GAME.teamSize, roster: roster() });
   if (GAME.mode === 'tdm' && GAME.state === 'play') spawnRemote(a);
   return true;
 }
@@ -150,6 +150,7 @@ function hostMsg(rec, m) {
       if (m.a === 'in') { const v = vehicleById(m.id), i = m.s | 0; if (v && v.alive && i >= 0 && i < 4 && !v.seats[i] && Math.hypot(v.x - a.p.x, v.z - a.p.z) < 6) enterSeat(a, v, i); }
       else if (m.a === 'out') leaveSeat(a);
       else if (m.a === 'seat') { const i = m.s | 0; if (i >= 0 && i < 4) switchSeat(a, i); }
+      else if (m.a === 'refill') { const v = vehicleById(m.id); if (v && v.alive && v.team === a.team && Math.hypot(v.x - a.p.x, v.z - a.p.z) < 5 && !(a.refillT > clockNow() - 15)) { a.refillT = clockNow(); for (const [k, n] of Object.entries({ frag: 2, smoke: 1, bandage: 3, medkit: 1, plate: 2 })) a.eq[k] = Math.max(a.eq[k] || 0, n); a.ammo?.forEach((q, i) => { q.reserve = a.weps[i].reserve; }); } }
       return;
     }
     case 'vs': { // the rider's computer says where the vehicle is (driver) or where the gun points (gunner)
@@ -439,4 +440,5 @@ export function netTick(dt) {
   else if (NET.role === 'client' && NET.peer) clientTick(dt);
 }
 export const isClient = () => NET.role === 'client';
+const clockNow = () => performance.now() / 1000;
 export const isOnline = () => !!NET.role;

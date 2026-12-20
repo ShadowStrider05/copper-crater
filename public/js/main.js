@@ -11,11 +11,12 @@ import { updateBullets, bhooks } from './bullets.js';
 import { updateNades } from './throwables.js';
 import { updateFx, fxHooks } from './fx.js';
 import { segment } from './collide.js';
-import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSeat, switchSeat, aimGun, fireGun, SEATS, VSTAT } from './vehicles.js';
+import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSeat, switchSeat, aimGun, fireGun, SEATS, VSTAT, localOf } from './vehicles.js';
+import { toggleMap, updateMap } from './bigmap.js';
 import { tickAI, indexFoliage, aiCfg } from './ai.js';
 import { GAME, initModes, startRange, startTDM, startFront, castVote, placeRally, spawnOptions, teamLives, attackers, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
 import { buildNav } from './nav.js';
-import { initAudio, sfx, setVolume, setListener, startAmbience } from './audio.js';
+import { initAudio, sfx, setVolume, setListener, startAmbience, setMicStyle } from './audio.js';
 import { NET, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh } from './netgame.js';
 import { onlineAvailable, listMatches, PROTO } from './net.js';
 
@@ -117,7 +118,7 @@ const ACTIONS = [
   ['reload', 'Reload', ['KeyR']], ['mode', 'Fire mode', ['KeyB']], ['zeroUp', 'Zero up', ['BracketRight', 'PageUp']], ['zeroDown', 'Zero down', ['BracketLeft', 'PageDown']],
   ['slot1', 'Primary · spawn point 1', ['Digit1']], ['slot2', 'Secondary · spawn point 2', ['Digit2']], ['slot3', 'Sidearm', ['Digit3']],
   ['frag', 'Frag grenade', ['KeyG']], ['smoke', 'Smoke grenade', ['KeyH']], ['bandage', 'Bandage', ['KeyX']], ['medkit', 'Medkit', ['KeyV']], ['plate', 'Armor plate', ['Digit4']],
-  ['use', 'Revive · refill ammo · give up when downed', ['KeyF']], ['rally', 'Place a spawn point (squad leader)', ['KeyT']], ['board', 'Scoreboard', ['Tab']],
+  ['use', 'Revive · refill ammo · get in a vehicle · give up when downed', ['KeyF']], ['rally', 'Place a spawn point (squad leader)', ['KeyT']], ['board', 'Scoreboard', ['Tab']], ['map', 'Map', ['KeyM']],
 ];
 const KB = {};
 function resetKB() { for (const [id, , d] of ACTIONS) KB[id] = [...d]; }
@@ -177,7 +178,7 @@ $('goTdm').onclick = () => {
   startTDM({ skill: +$('diff').value, limit: +$('limit').value, teamSize: +$('tsize').value });
   netAfterStart();
   for (const a of actors) if (a !== ME) animate(a, 0.016, 0);
-  equip(ME); hudMode(); resume(); msg(`Team Deathmatch · first to ${GAME.limit}`, 3);
+  equip(ME); hudMode(); resume(); msg(`Team Deathmatch · ${TDM.name || MAP.name} · first to ${GAME.limit}`, 3);
 };
 $('again').onclick = () => { if (isClient()) { msg('Waiting for the host to start the next match', 3); return; } (GAME.mode === 'front' ? $('goFront') : $('goTdm')).onclick(); };
 $('goFront').onclick = () => {
@@ -207,6 +208,7 @@ const bind = (id, key, fmt, after) => {
 };
 bind('sens', 'sens', v => (+v).toFixed(1)); bind('asens', 'asens', v => (+v).toFixed(1));
 bind('res', 'res', v => Math.round(v * 100), () => applyGfx());
+$('micSel').value = S.mic ? '1' : '0'; setMicStyle(!!S.mic); $('micSel').onchange = () => { S.mic = +$('micSel').value; saveS(); setMicStyle(!!S.mic); };
 $('perfSel').value = String(S.perf); $('perfSel').onchange = () => { S.perf = +$('perfSel').value; saveS(); applyGfx(); };
 bind('fov', 'fov', v => v); bind('vol', 'vol', v => Math.round(v * 100), () => setVolume(S.vol));
 $('gfx').value = S.gfx; $('gfx').onchange = () => { S.gfx = $('gfx').value; saveS(); applyGfx(); };
@@ -508,13 +510,28 @@ function followCam(dt) {
   aiCfg.listener = { x: camera.position.x, z: camera.position.z, yaw: P.yaw };
   setListener(camera.position.x, camera.position.y, camera.position.z, P.yaw, dt);
 }
+// the ammo cans at the back of your side's 4x4
+let refillT = -99;
+function vehicleRear() {
+  const v = nearestVehicle(ME, 2.2); if (!v || v.team !== ME.team) return null;
+  const l = localOf(v, P.x, P.z); return l.z > 1.6 && Math.abs(l.x) < 1.4 ? v : null;
+}
+function refillAtVehicle(v) {
+  if (time - refillT < 15) { msg(`Ammo cans are being restocked · ${Math.ceil(15 - (time - refillT))} s`, 1.2); return; }
+  refillT = time;
+  ME.ammo.forEach((m, i) => { m.reserve = ME.weps[i].reserve; });
+  for (const [k, n] of Object.entries({ frag: 2, smoke: 1, bandage: 3, medkit: 1, plate: 2 })) ME.eq[k] = Math.max(ME.eq[k] || 0, n);
+  if (isClient()) netVeh({ a: 'refill', id: v.id });
+  sfx('ammo'); msg('Ammo and gear refilled from the 4x4', 1.4);
+}
 function vehicleHud() {
   const s = ME.veh, el = $('vhud');
   if (!s || !ME.alive) {
     camInit = false;
     if (el.style.display !== 'none') el.style.display = 'none';
     // prompt when standing next to one
-    if (ME.alive && ME.downed <= 0 && !reviveTarget()) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); $('hint').style.display = 'block'; setT('hint', i < 0 ? `${VSTAT.name} · no free seats` : `Press ${kn('use')} to get in ${VSTAT.name} (${SEATS[i].name.toLowerCase()})`); } }
+    if (ME.alive && ME.downed <= 0 && !reviveTarget() && vehicleRear()) { $('hint').style.display = 'block'; setT('hint', `Press ${kn('use')} to refill ammo and gear from the 4x4`); }
+    else if (ME.alive && ME.downed <= 0 && !reviveTarget()) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); $('hint').style.display = 'block'; setT('hint', i < 0 ? `${VSTAT.name} · no free seats` : `Press ${kn('use')} to get in ${VSTAT.name} (${SEATS[i].name.toLowerCase()})`); } }
     return;
   }
   const v = s.v;
@@ -560,6 +577,7 @@ function frame(now) {
     if (VM.ads > 0.5) inp.sprint = false;
     inp.holdingBreath = VM.holding;
     if (!ME.alive) {
+      if (KP('map')) toggleMap();
       if (GAME.respawnT <= 0) {
         if (GAME.mode === 'front') { const k = KP('slot2') ? 1 : (KP('slot1') || KP('jump')) ? 0 : -1; if (k >= 0 && respawnPlayer(Math.min(k, spawnOptions(ME).length - 1))) equip(ME); }
         else if (KP('jump') || GAME.respawnT < -10) { respawnPlayer(); equip(ME); }
@@ -572,7 +590,10 @@ function frame(now) {
       else { if (ME.reviving) ME.reviving.reviveT = 0; ME.reviving = null; }
       if (KP('rally') && GAME.mode === 'front') { const r = placeRally(ME); if (r) msg(r, 1.6); }
       // get in a vehicle with F (reviving a teammate comes first)
-      if (!ME.veh && ME.downed <= 0 && !rt && KP('use')) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); if (i < 0) msg('No free seats', 1); else if (isClient()) netVeh({ a: 'in', id: nv.id, s: i }); else if (enterSeat(ME, nv, i)) msg(`${VSTAT.name} · ${SEATS[i].name}`, 1.4); vehPressT = time; } }
+      if (KP('map')) toggleMap();
+      const atBack = !ME.veh && ME.downed <= 0 && !rt ? vehicleRear() : null;
+      if (atBack && KP('use')) refillAtVehicle(atBack);
+      else if (!ME.veh && ME.downed <= 0 && !rt && KP('use')) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); if (i < 0) msg('No free seats', 1); else if (isClient()) netVeh({ a: 'in', id: nv.id, s: i }); else if (enterSeat(ME, nv, i)) msg(`${VSTAT.name} · ${SEATS[i].name}`, 1.4); vehPressT = time; } }
       const ev = ME.veh ? (vehicleControls(dt), []) : updatePlayer(P, inp, dt);
       for (const e of ev) {
         if (e.type === 'step') sfx('step', e);
@@ -592,9 +613,9 @@ function frame(now) {
     if (!isClient()) { for (const a of actors) updateVitals(a, dt); tickAI(dt); updateMode(dt); }
     netTick(dt);
     updateVehicles(dt, vctl);
-    updateHud(dt); vehicleHud();
+    updateHud(dt); vehicleHud(); updateMap(dt, ME, GAME);
     pressed.clear(); firePressed = false; wheel = 0;
-  } else { placeCamera(dt); netTick(dt); updateVehicles(dt, vctl); if (GAME.state === 'end') updateHud(dt); }
+  } else { placeCamera(dt); netTick(dt); updateVehicles(dt, vctl); updateMap(dt, ME, GAME); if (GAME.state === 'end') updateHud(dt); }
   updateFx(dt);
   // distant battle sounds during matches, not on the range
   { const want = (GAME.mode === 'tdm' || GAME.mode === 'front') && GAME.state !== 'end' && started; if (want !== ambOn) { ambOn = want; startAmbience(want); } }

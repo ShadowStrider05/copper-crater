@@ -8,8 +8,9 @@
 import { heightAt } from './terrain.js';
 import { segment } from './collide.js';
 
+let natural = null, mic = null, roomTone = null, roomOutG = null;
 let ctx = null, master = null, noiseBuf = null, verbOut = null, verbIn = null, roomIn = null, echoIn = null, crackBuf = null;
-export const audio = { volume: 0.8 };
+export const audio = { volume: 0.8, mic: false };
 const samples = {}, rendered = new Map();
 const taps = [];
 let indoor = 0, envT = 0;
@@ -123,7 +124,17 @@ export function initAudio() {
   if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
   try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch { return; }
   const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -4; comp.knee.value = 8; comp.ratio.value = 3; comp.attack.value = 0.002; comp.release.value = 0.25;
-  master = ctx.createGain(); master.gain.value = audio.volume; master.connect(comp); comp.connect(ctx.destination);
+  master = ctx.createGain(); master.gain.value = audio.volume;
+  // two ways out: natural ears, or a small body-camera mic (thin low end, harsh presence, clips on loud shots)
+  natural = ctx.createGain(); mic = ctx.createGain(); mic.gain.value = 0;
+  const mhp = ctx.createBiquadFilter(); mhp.type = 'highpass'; mhp.frequency.value = 160;
+  const mpk = ctx.createBiquadFilter(); mpk.type = 'peaking'; mpk.frequency.value = 3200; mpk.Q.value = 0.9; mpk.gain.value = 6;
+  const mlp = ctx.createBiquadFilter(); mlp.type = 'lowpass'; mlp.frequency.value = 9500;
+  const clip = ctx.createWaveShaper(); const cv = new Float32Array(1024); for (let i = 0; i < 1024; i++) { const x = i / 511.5 - 1; cv[i] = Math.tanh(x * 3.2) / Math.tanh(3.2); } clip.curve = cv; clip.oversample = '2x';
+  const pre = ctx.createGain(); pre.gain.value = 1.6;
+  master.connect(natural); natural.connect(comp);
+  master.connect(pre); pre.connect(mhp); mhp.connect(mpk); mpk.connect(clip); clip.connect(mlp); mlp.connect(mic); mic.connect(comp);
+  comp.connect(ctx.destination); setMicStyle(audio.mic);
   noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
   const nd = noiseBuf.getChannelData(0); for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
   crackBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.004), ctx.sampleRate);
@@ -135,7 +146,8 @@ export function initAudio() {
   verbIn = ctx.createGain(); verbIn.connect(verb);
   // indoor room: short and bright
   const room = ctx.createConvolver(); room.buffer = makeIR(0.7, 7, 0.9, [[0.004, 0.6], [0.009, 0.45], [0.014, 0.35], [0.021, 0.25]]);
-  const roomOut = ctx.createGain(); roomOut.gain.value = 1.1; room.connect(roomOut); roomOut.connect(master);
+  const roomOut = ctx.createGain(); roomOut.gain.value = 1.1; roomTone = ctx.createBiquadFilter(); roomTone.type = 'lowpass'; roomTone.frequency.value = 8000;
+  room.connect(roomTone); roomTone.connect(roomOut); roomOut.connect(master); roomOutG = roomOut;
   roomIn = ctx.createGain(); roomIn.gain.value = 0; roomIn.connect(room);
   // echoes off the terrain and buildings around the listener (updated as you move)
   echoIn = ctx.createGain();
@@ -175,6 +187,9 @@ export function setListener(x, y, z, yaw, dt) {
   let walls = 0;
   for (let k = 0; k < 4; k++) { const a = k * Math.PI / 2; if (segment(x, y, z, x + Math.cos(a) * 8, y, z + Math.sin(a) * 8)) walls++; }
   indoor = roof && roof.obj && walls >= 2 ? 1 : roof && roof.obj ? 0.5 : 0;
+  // concrete and brick ring hard and bright; timber rooms are softer and duller
+  const hardRoom = roof?.obj && ['concrete', 'rock', 'steel', 'sand'].includes(roof.mat);
+  if (roomTone) { roomTone.frequency.setTargetAtTime(hardRoom ? 9000 : 3200, ctx.currentTime, 0.3); roomOutG.gain.setTargetAtTime(hardRoom ? 1.35 : 0.75, ctx.currentTime, 0.3); }
   const t = ctx.currentTime;
   roomIn.gain.setTargetAtTime(indoor * 0.9, t, 0.2);
   verbIn.gain.setTargetAtTime(1 - indoor * 0.7, t, 0.2);
@@ -232,13 +247,41 @@ function localDir(at) {
 }
 // a positioned voice: head-related filtering so you hear left/right, front/back and up/down,
 // and a little extra muffling for sounds behind you, the way the outer ear shades them
+// what's between a sound and you: a wall or a hill takes the sharpness out and leaves it deep and muffled.
+// Concrete and rock block most of it; wood, fences and hay much less; a ridge in between muffles a distant shot.
+const occCache = new Map(); let occT = 0;
+function occlusion(at) {
+  const now = ctx.currentTime;
+  if (now - occT > 0.5) { occCache.clear(); occT = now; }
+  const key = `${Math.round(at.x / 2)},${Math.round(at.z / 2)},${Math.round(LIS.x)},${Math.round(LIS.z)}`;
+  let r = occCache.get(key);
+  if (r === undefined) {
+    const sy = (at.y ?? LIS.y) + 0.4, d = Math.hypot(at.x - LIS.x, at.z - LIS.z);
+    r = null;
+    if (d > 1.5 && d < 900) {
+      const h = segment(at.x, sy, at.z, LIS.x, LIS.y, LIS.z);
+      if (h && Math.hypot(h.x - LIS.x, h.z - LIS.z) > 0.3) {
+        const m = h.obj ? h.mat : 'ground';
+        r = ['concrete', 'rock', 'steel', 'sand'].includes(m) ? { f: 520, g: 0.32 } : m === 'ground' ? { f: 750, g: 0.45 } : { f: 1700, g: 0.65 };
+      }
+    }
+    occCache.set(key, r);
+  }
+  return r;
+}
 function bus(opt) {
   const g = ctx.createGain(); g.gain.value = opt.vol ?? 1;
   let dir = null;
+  const oc = opt.occ && opt.at ? occlusion(opt.at) : null;
+  if (oc) { g.gain.value *= oc.g; const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = oc.f; f.Q.value = 0.5; g.connect(f); const g2 = ctx.createGain(); f.connect(g2); return route(g2, opt, g); }
+  return route(g, opt, g);
+}
+function route(n0, opt, head) {
+  let dir = null;
   if (opt.at) dir = localDir(opt.at);
   else if (opt.pan !== undefined) { const p = Math.max(-1, Math.min(1, opt.pan)); dir = { x: p, y: 0, z: -Math.sqrt(Math.max(0, 1 - p * p)), fwd: 1 }; }
-  if (!dir) { g.connect(master); return g; }
-  let n = g;
+  if (!dir) { n0.connect(master); return head; }
+  let n = n0;
   if (dir.fwd < -0.2) { const f = ctx.createBiquadFilter(); f.type = 'highshelf'; f.frequency.value = 3500; f.gain.value = 9 * dir.fwd; n.connect(f); n = f; }
   if (ctx.createPanner && !opt.cheap) {
     const p = ctx.createPanner(); p.panningModel = 'HRTF'; p.distanceModel = 'linear'; p.rolloffFactor = 0; p.refDistance = 1; p.maxDistance = 1e6;
@@ -246,7 +289,7 @@ function bus(opt) {
     n.connect(p); p.connect(master);
   } else if (ctx.createStereoPanner) { const pn = ctx.createStereoPanner(); pn.pan.value = dir.x; n.connect(pn); pn.connect(master); }
   else n.connect(master);
-  return g;
+  return head;
 }
 const pick = k => { const a = samples[k]; return a && a.length ? a[(Math.random() * a.length) | 0] : null; };
 const vari = () => (Math.random() * 3) | 0;
@@ -257,6 +300,7 @@ export function sfx(name, opt = {}) {
   const t = ctx.currentTime + (opt.delay || 0);
   // a world position gives distance and direction for free
   if (opt.at && opt.dist === undefined && !opt.near) opt.dist = Math.hypot(opt.at.x - LIS.x, opt.at.z - LIS.z);
+  if (opt.at && OCC.has(name)) opt.occ = true;
   const out = (opt.vol !== undefined || opt.pan !== undefined || opt.at) ? bus(opt) : master;
   switch (name) {
     case 'shot': {
@@ -322,7 +366,7 @@ export function sfx(name, opt = {}) {
       const smp = pick('boom');
       let d = opt.dist ?? 20, tt = t, o2 = out;
       const big = opt.big || 1;
-      if (opt.x !== undefined) { const at = { x: opt.x, y: opt.y, z: opt.z }; d = Math.hypot(opt.x - LIS.x, opt.z - LIS.z); tt = t + d / 343; o2 = bus({ at }); }
+      if (opt.x !== undefined) { const at = { x: opt.x, y: opt.y, z: opt.z }; d = Math.hypot(opt.x - LIS.x, opt.z - LIS.z); tt = t + d / 343; o2 = bus({ at, occ: true }); }
       const v = Math.min(1.2 + (big - 1) * 0.3, 120 * Math.sqrt(big) / (60 + d));
       const lp = Math.max(500, 14000 * 80 / (80 + d));
       const size = { frag: 1.12, gl: 1.22, rocket: 0.95, vehicle: 0.84 }[opt.kind];
@@ -457,3 +501,7 @@ const WSND = {
   p9: ['w_pistol', 1, 0.9], r357: ['w_pistol', 0.82], s12: ['w_m110', 0.72, 1.1], s20: ['w_m110', 0.8, 1.05],
 };
 const one = k => samples[k]?.[0] || null;
+
+const OCC = new Set(['shot', 'boom', 'rocket', 'gl', 'impact', 'flesh', 'step']);
+// 'mic' = sound as a body camera hears it; 'ears' = natural
+export function setMicStyle(on) { audio.mic = !!on; if (!ctx || !mic) return; const t = ctx.currentTime; mic.gain.setTargetAtTime(on ? 0.75 : 0, t, 0.05); natural.gain.setTargetAtTime(on ? 0 : 1, t, 0.05); }

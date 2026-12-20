@@ -482,3 +482,5 @@ let perceiveBudget = 0, pathBudget = 0;
 export function tickAI(dt) { clock += dt; perceiveBudget = 4; pathBudget = 1; for (const a of actors) if (a.ai && a.alive) a.ai.update(dt); } // at most 4 soldiers look around per frame
 export function clearIntel() { intel.A.clear(); intel.B.clear(); clock = 0; }
 export function aiClock() { return clock; }
+// enemies your side has actually seen in the last few seconds (for the map)
+export function seenEnemies(team, maxAge = 4) { const out = []; for (const [, o] of intel[team]) if (o.exact && clock - o.t < maxAge && o.e.alive) out.push(o); return out; }

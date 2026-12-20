@@ -3,7 +3,7 @@
 // Nothing here runs a match: see netgame.js for that.
 
 const ICE = [{ urls: 'stun:stun.cloudflare.com:3478' }, { urls: 'stun:stun.l.google.com:19302' }];
-export const PROTO = 2; // bump when host and joiner must run the same build
+export const PROTO = 3; // bump when host and joiner must run the same build
 
 // the match list lives on its own small Cloudflare service; the page tells us where (same site when it doesn't)
 const API = (globalThis.CC_LOBBY || globalThis.location?.origin || '').replace(/\/$/, '');

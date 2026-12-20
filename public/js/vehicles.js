@@ -330,13 +330,13 @@ function rayVehicle(ax, ay, az, bx, by, bz) {
 }
 VEH.ray = rayVehicle;
 VEH.hit = (v, cal, owner) => { if (v.alive) hurtVehicle(v, (cal.dmg * cal.pen) * 0.25, owner); };
-VEH.blast = (x, y, z, R, D, owner, kind, direct) => {
+VEH.blast = (x, y, z, R, D, owner, kind, direct, wh) => {
   for (const v of vehicles) {
     if (!v.alive) continue;
     const d = Math.max(0, Math.hypot(v.x - x, v.y + 0.9 - y, v.z - z) - 1.6);
-    const scale = kind === 'rocket' ? 1.5 : kind === 'gl' ? 0.9 : 0.35;
-    let dmg = d < R ? D * scale * Math.pow(1 - d / R, 1.2) : 0;
-    if (direct === v) dmg += kind === 'rocket' ? 520 : kind === 'gl' ? 140 : 0;
+    const scale = wh ? wh.vehMul * 1.5 : kind === 'rocket' ? 1.5 : kind === 'gl' ? 0.9 : 0.35, RR = wh ? Math.min(R, wh.lethal * 2 + 4) : R;
+    let dmg = d < RR ? D * scale * Math.pow(1 - d / RR, 1.2) : 0;
+    if (direct === v) dmg += wh ? wh.veh : kind === 'rocket' ? 520 : kind === 'gl' ? 140 : 0;
     hurtVehicle(v, dmg, owner);
   }
 };
@@ -440,4 +440,5 @@ export const packVehicle = v => [v.id, v.team, r2(v.x), r2(v.y), r2(v.z), r3(v.y
 const r2 = x => Math.round(x * 100) / 100, r3 = x => Math.round(x * 1000) / 1000;
 export function vehicleById(id) { return vehicles.find(v => v.id === id); }
 export function forceId(v, id) { v.id = id; nextVid = Math.max(nextVid, id + 1); }
+export const localOf = (v, x, z) => toLocal(v, x, z);
 export function removeVehicle(v) { for (let i = 0; i < 4; i++) if (v.seats[i]) leaveSeat(v.seats[i], true); scene.remove(v.root); v.sound?.stop(); if (v.fire) v.fire.life = 0; const i = vehicles.indexOf(v); if (i >= 0) vehicles.splice(i, 1); }

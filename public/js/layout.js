@@ -8,7 +8,7 @@ export const FRONT = {
   zone: { x0: -PLAYX, x1: PLAYX, z0: -PLAYZ, z1: PLAYZ },
   start: SITES.start, points: SITES.points, dspawn: SITES.dspawn,
 };
-export const TDM = { zone: SITES.tdm.zone, spawn: { A: SITES.tdm.A, B: SITES.tdm.B }, goals: [] };
+export const TDM = { zone: SITES.tdm.zone, spawn: { A: SITES.tdm.A, B: SITES.tdm.B }, goals: [], arenas: [], name: '' };
 // places kept free of trees and rocks, kept in a coarse grid so lookups stay fast
 const CG = 40, cgrid = new Map(), ck = (i, j) => i * 100000 + j;
 function addClear(...cs) {
@@ -58,6 +58,24 @@ export function buildLayout(progress) {
   scatterRocks(r);
   progress?.(0.85);
   TDM.goals.push(...SITES.points[2].goals || [], ...siteGoals(SITES.points[2], 200));
+  buildArenas();
+}
+// Team Deathmatch moves around the map: the original area, plus one around each settlement.
+// Frontline always uses the whole map.
+function buildArenas() {
+  const dry = (x, z) => heightAt(x, z) > WATER + 0.5;
+  const edgeSpawn = (x, z0) => { for (const dz of [0, 30, -30, 60, -60, 90, -90, 120, -120]) if (dry(x, z0 + dz)) return { x, z: z0 + dz }; return { x, z: z0 }; };
+  TDM.arenas.push({ name: 'Original area', zone: { ...TDM.zone }, spawn: { A: { ...TDM.spawn.A }, B: { ...TDM.spawn.B } }, goals: [...TDM.goals] });
+  for (const s of SITES.points) {
+    const zone = { x0: Math.max(-PLAYX + 30, s.x - 270), x1: Math.min(PLAYX - 30, s.x + 270), z0: Math.max(-PLAYZ + 30, s.z - 230), z1: Math.min(PLAYZ - 30, s.z + 230) };
+    TDM.arenas.push({ name: s.n || 'Settlement', zone, spawn: { A: edgeSpawn(zone.x0 + 30, s.z), B: edgeSpawn(zone.x1 - 30, s.z) }, goals: [...(s.goals || []), ...siteGoals(s, 200)] });
+  }
+}
+// switch Team Deathmatch to arena i (the AI and the zone limits read TDM directly)
+export function pickArena(i) {
+  const a = TDM.arenas[((i % TDM.arenas.length) + TDM.arenas.length) % TDM.arenas.length];
+  TDM.zone = a.zone; TDM.spawn = a.spawn; TDM.goals = a.goals; TDM.name = a.name;
+  return TDM.arenas.indexOf(a);
 }
 const goalsOf = new Map();
 function siteGoals(s, rad) { return [{ x: s.x, z: s.z }, { x: s.x + rad * 0.5, z: s.z }, { x: s.x - rad * 0.5, z: s.z + 40 }, { x: s.x, z: s.z - rad * 0.5 }]; }

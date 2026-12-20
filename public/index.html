@@ -5,6 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Copper Crater</title>
 <meta name="claude:search" content="Copper Crater is a grounded, stylized first-person tactical shooter by WildHavenGames Studio, playable in the browser. Push through six capture points in Frontline, fight 8 against 8 Team Deathmatch with AI soldiers who hunt, take cover and revive each other, or practise on a firing range out to 800 metres. Over a dozen weapons including rocket and grenade launchers, three-weapon loadouts with attachments, grenades, armor plates, bleeding with blood trails, and real bullet drop and penetration across a 6 km valley with villages, forests and a copper mine.">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/tab-32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="icons/tab-16.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="icons/icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
@@ -96,6 +100,10 @@ button.ghost{background:transparent;border:1px solid #6b6450}
 #card{position:absolute;right:16px;bottom:120px;background:var(--panel);border-radius:8px;padding:8px 12px;font-size:15px;min-width:190px;display:none}
 #card b{color:var(--cu2);font-size:19px}
 #msg{position:absolute;left:50%;top:26%;transform:translateX(-50%);font-size:24px;font-weight:600;text-align:center;text-shadow:0 2px 4px #000;opacity:0;transition:opacity .4s}
+#bigmap{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;background:rgba(10,9,7,.72);z-index:30;pointer-events:none}
+#bigmap canvas{width:min(94vw,1400px);height:auto;image-rendering:auto;border:2px solid #4a4334;border-radius:6px;box-shadow:0 8px 40px #000}
+#bigmap .bmTitle{font:700 22px 'Barlow Condensed',sans-serif;letter-spacing:1px;margin-bottom:8px;color:var(--ink)}#bigmap .bmTitle span{opacity:.6;font-weight:500;font-size:16px}
+#bigmap .bmKey{margin-top:8px;font:500 15px Barlow,sans-serif;display:flex;gap:14px;align-items:center;color:var(--ink)}#bigmap .bmKey i{display:inline-block;width:10px;height:10px;border-radius:50%;border:1px solid #111;margin-right:5px;vertical-align:middle}#bigmap .bmKey i.sq{border-radius:1px;background:var(--a)}
 #vhud{position:absolute;left:50%;bottom:168px;transform:translateX(-50%);font:600 17px 'Barlow Condensed',sans-serif;letter-spacing:.5px;background:var(--panel);padding:4px 14px;border-radius:6px;display:none;white-space:nowrap}
 #hint{position:absolute;left:50%;bottom:128px;transform:translateX(-50%);font-size:18px;background:var(--panel);padding:4px 12px;border-radius:6px;display:none}
 #act{position:absolute;left:50%;bottom:160px;transform:translateX(-50%);width:220px;text-align:center;display:none;font-size:17px;text-shadow:0 1px 2px #000}
@@ -224,6 +232,7 @@ button.ghost{background:transparent;border:1px solid #6b6450}
       <label>Aim speed<input type="range" id="asens" min="0.3" max="1.5" step="0.05" value="1"><span id="asensV">1.0</span></label>
       <label>Field of view<input type="range" id="fov" min="60" max="90" step="1" value="72"><span id="fovV">72</span></label>
       <label>Volume<input type="range" id="vol" min="0" max="1" step="0.05" value="0.8"><span id="volV">80</span></label>
+      <label>Sound style<select id="micSel"><option value="0">Natural (your ears)</option><option value="1">Body camera mic (harsh, clipped)</option></select><span></span></label>
       <label>Graphics<select id="gfx"><option value="low">Low</option><option value="med">Medium</option><option value="high">High</option></select><span></span></label>
       <label>Resolution<input type="range" id="res" min="0.5" max="1" step="0.05" value="1"><span id="resV">100</span></label>
       <label>Performance<select id="perfSel"><option value="1">Show</option><option value="0">Hide</option></select><span></span></label>

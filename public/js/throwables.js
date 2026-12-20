@@ -1,7 +1,7 @@
 // Frag and smoke grenades: arcs, bounces, fuse, blast damage behind cover.
 import * as THREE from 'three';
 import { scene } from './world.js';
-import { heightAt, normalAt } from './terrain.js';
+import { heightAt, normalAt, surfaceAt } from './terrain.js';
 import { segment } from './collide.js';
 import { actors, damage, chestPos } from './actors.js';
 import { explosionFx, smokeCloud, puff } from './fx.js';
@@ -36,18 +36,35 @@ export function throwPower(from, to) {
 }
 
 const _c = new THREE.Vector3();
+// is this spot inside a building? (a roof overhead and walls on at least two sides)
+function indoors(x, y, z) {
+  const roof = segment(x, y + 0.3, z, x, y + 8, z); if (!roof || !roof.obj) return null;
+  let w = 0; for (let k = 0; k < 4; k++) { const a = k * Math.PI / 2; if (segment(x, y + 1, z, x + Math.cos(a) * 9, y + 1, z + Math.sin(a) * 9)) w++; }
+  return w >= 2 ? roof.obj : null;
+}
 function blast(n) {
-  const x = n.x, y = n.y, z = n.z, R = n.r || 10, D = n.dmg || 175;
-  const big = n.kind === 'rocket' ? 2.4 : n.kind === 'gl' ? 1.25 : 1;
-  explosionFx(x, y, z, big); sfx('boom', { x, y, z, big, kind: n.kind || 'frag' });
-  VEH.blast?.(x, y, z, R, D, n.owner, n.kind || 'frag', n.hitVeh || null);
+  const x = n.x, y = n.y, z = n.z, W = n.wh;
+  // the warhead decides the danger zones: deadly inside `lethal`, wounding out to R
+  let R = W ? W.r : n.r || 10, L = W ? W.lethal : 0; const D = W ? W.dmg : n.dmg || 175, kind = W ? W.kind : n.kind || 'frag';
+  // what it hit: soft ground soaks up blast and fragments; concrete, rock and steel throw spall further
+  const soft = n.hitMat && ['grass', 'dirt', 'sand', 'water', 'ground', 'hay'].includes(n.hitMat), hard = n.hitMat && ['concrete', 'rock', 'steel', 'vehicle'].includes(n.hitMat);
+  if (soft) { R *= 0.75; L *= 0.8; } else if (hard) { R *= 1.25; }
+  // a thermobaric round in a room fills the whole room
+  const room = kind === 'tbx' ? indoors(x, y, z) : null;
+  const big = W ? W.big : n.kind === 'rocket' ? 2.4 : n.kind === 'gl' ? 1.25 : 1;
+  explosionFx(x, y, z, big); sfx('boom', { x, y, z, big, kind: kind === 'tbx' ? 'vehicle' : n.kind || 'frag' });
+  if (kind === 'tbx') { for (let k = 0; k < 3; k++) explosionFx(x + (Math.random() - .5) * 6, y + 1 + Math.random() * 2, z + (Math.random() - .5) * 6, 1.6); }
+  VEH.blast?.(x, y, z, R, D, n.owner, n.kind || 'frag', n.hitVeh || null, W);
   for (const a of actors) {
     if (!a.alive) continue;
     const c = chestPos(a, _c), d = c.distanceTo(new THREE.Vector3(x, y, z));
-    if (d < 22) a.supp = Math.min(1, a.supp + (1 - d / 22) * 0.9);
-    if (d > R) continue;
-    const blocked = !!segment(x, y + 0.3, z, c.x, c.y, c.z);
-    let dmg = D * Math.pow(Math.max(0, 1 - d / R), 1.5) * (blocked ? 0.2 : 1);
+    if (d < R + 12) a.supp = Math.min(1, a.supp + (1 - d / (R + 12)) * 0.9);
+    const sameRoom = room && d < 16 && indoors(a.p.x, a.p.y, a.p.z) === room;
+    if (d > R && !sameRoom) continue;
+    const blocked = !sameRoom && !!segment(x, y + 0.3, z, c.x, c.y, c.z);
+    // fragments are stopped by cover almost completely; a pressure wave wraps round it a little
+    const cover = blocked ? (kind === 'frag' ? 0.12 : kind === 'tbx' ? 0.35 : 0.2) : 1;
+    let dmg = sameRoom ? D : W ? (d <= L ? D : D * 0.45 * Math.pow(Math.max(0, 1 - (d - L) / (R - L)), 1.3)) * cover : D * Math.pow(Math.max(0, 1 - d / R), 1.5) * cover;
     if (n.owner && n.owner.team === a.team && a !== n.owner) dmg = 0; // no friendly fire in TDM
     if (dmg < 2) continue;
     const dl = Math.max(0.1, d);
@@ -65,7 +82,7 @@ export function fireRocket(owner, o, dir, w) {
   const rk = w.cal.rocket, m = new THREE.Mesh(rk ? rocketGeo : glGeo, rk ? rocketMat : fragMat);
   if (rk) { const f = new THREE.Mesh(new THREE.SphereGeometry(0.07, 6, 4), flameMat); f.position.z = 0.3; m.add(f); }
   m.position.copy(o); scene.add(m);
-  nades.push({ owner, kind: rk ? 'rocket' : 'gl', m, x: o.x, y: o.y, z: o.z, vx: dir.x * w.v0, vy: dir.y * w.v0, vz: dir.z * w.v0, t: 0, r: w.blast.r, dmg: w.blast.dmg, wname: w.name, ox: o.x, oz: o.z });
+  nades.push({ owner, kind: rk ? 'rocket' : 'gl', m, x: o.x, y: o.y, z: o.z, vx: dir.x * w.v0, vy: dir.y * w.v0, vz: dir.z * w.v0, t: 0, r: w.blast.r, dmg: w.blast.dmg, wh: w.blast.kind ? w.blast : null, wname: w.name, ox: o.x, oz: o.z });
   if (rk) for (let k = 0; k < 6; k++) puff(o.x - dir.x * (1 + k * 0.6), o.y - dir.y, o.z - dir.z * (1 + k * 0.6), 0xd8d4cc, 0.8 + k * 0.2, 1.6, -dir.x * 4, 0.4, -dir.z * 4, false, 2);
 }
 function flyProjectile(n, dt) {
@@ -84,13 +101,20 @@ function flyProjectile(n, dt) {
       for (const q of hitSpheres(a, sph)) if (Math.hypot(q[0] - n.x, q[1] - n.y, q[2] - n.z) < q[3] + 0.15) { hit = { x: n.x, y: n.y, z: n.z, obj: a }; break; }
       if (hit && hit.obj === a) break;
     }
+    if (hit) n.hitMat = hit.obj ? (hit.obj.p ? 'flesh' : hit.mat) : surfaceAt(n.x, n.z);
     // vehicles: a direct hit does far more than the blast alone
     const vh = VEH.ray?.(ax, ay, az, n.x, n.y, n.z);
-    if (vh && (!hit || Math.hypot(vh.x - ax, vh.y - ay, vh.z - az) < Math.hypot(hit.x - ax, hit.y - ay, hit.z - az))) { hit = { x: vh.x, y: vh.y, z: vh.z }; n.hitVeh = vh.v; }
+    if (vh && (!hit || Math.hypot(vh.x - ax, vh.y - ay, vh.z - az) < Math.hypot(hit.x - ax, hit.y - ay, hit.z - az))) { hit = { x: vh.x, y: vh.y, z: vh.z }; n.hitVeh = vh.v; n.hitMat = 'vehicle'; }
     if (hit || n.t > 8) {
-      const armed = Math.hypot(n.x - n.ox, n.z - n.oz) > (n.kind === 'gl' ? 12 : 4);
+      // the fuse only arms after some flight (RPG ~10 m, 40 mm ~12 m); a dud still hits hard
+      const armed = Math.hypot(n.x - n.ox, n.z - n.oz) > (n.wh?.arm || (n.kind === 'gl' ? 12 : 10));
       if (hit) { n.x = hit.x - n.vx * 0.002; n.y = hit.y - n.vy * 0.002; n.z = hit.z - n.vz * 0.002; }
-      if (armed) blast(n); else near('clink', n.x, n.y, n.z, 25);
+      if (armed) blast(n);
+      else {
+        near('clink', n.x, n.y, n.z, 25);
+        if (hit?.obj?.p) damage(hit.obj, { zone: 'chest', dmg: n.kind === 'rocket' ? 170 : 60, attacker: n.owner, weapon: n.wname, dist: 5, dir: { x: n.vx / 100, y: 0, z: n.vz / 100 }, x: n.x, y: n.y, z: n.z });
+        if (n.hitVeh) VEH.hit?.(n.hitVeh, { dmg: 240, pen: 1 }, n.owner);
+      }
       return true;
     }
   }

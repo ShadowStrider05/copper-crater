@@ -79,8 +79,19 @@ export const WEAPONS = {
     slots: { optic: ['iron', 'holo', 'x3'], muzzle: ['flash', 'comp', 'none'], under: ['bipod', 'none'], mag: ['std'] },
     def: { optic: 'iron', muzzle: 'flash', under: 'bipod', mag: 'std' },
     model: { recv: 0.42, barrel: 0.42, guard: 0.2, stock: 'fixed', magType: 'drum', col: 'olive', guardType: 'quad', carry: true } },
-  rk7: { name: 'RPG-7', cls: 'Launcher', cal: 'rocket', rpm: 20, modes: ['single'], mag: 1, reserve: 2, launcher: true,
+  rk7: { name: 'RPG-7 · PG-7V HEAT', cls: 'Launcher', note: 'Anti-armour. Kills a 4x4 in one hit; small blast to the sides (deadly within ~4 m, hurts to ~12 m)',
+    warhead: { kind: 'heat', lethal: 4, r: 12, dmg: 260, veh: 980, vehMul: 0.8, big: 1.6, arm: 10 }, cal: 'rocket', rpm: 20, modes: ['single'], mag: 1, reserve: 2, launcher: true,
     reload: 3.6, reloadEmpty: 3.6, kick: 0.03, kickX: 0.004, hip: 0.03, moa: 6, ads: 0.4, weight: 1.6, falloff: [1, 2, 1],
+    slots: { optic: ['iron', 'x3'], muzzle: ['none'], under: ['none'], mag: ['std'] }, def: { optic: 'iron', muzzle: 'none', under: 'none', mag: 'std' },
+    model: { launcher: 'rocket', col: 'olive' } },
+  rk7f: { name: 'RPG-7 · OG-7V Frag', cls: 'Launcher', cal: 'rocket', rpm: 20, modes: ['single'], mag: 1, reserve: 2, launcher: true, note: 'Anti-personnel. Shatters into fragments: deadly within ~10 m, wounds out to ~30 m. Weak against vehicles',
+    warhead: { kind: 'frag', lethal: 10, r: 30, dmg: 260, veh: 220, vehMul: 0.45, big: 2, arm: 10 },
+    reload: 3.6, reloadEmpty: 3.6, kick: 0.03, kickX: 0.004, hip: 0.03, moa: 6, ads: 0.4, weight: 1.5, falloff: [1, 2, 1],
+    slots: { optic: ['iron', 'x3'], muzzle: ['none'], under: ['none'], mag: ['std'] }, def: { optic: 'iron', muzzle: 'none', under: 'none', mag: 'std' },
+    model: { launcher: 'rocket', col: 'olive' } },
+  rk7t: { name: 'RPG-7 · TBG-7V Thermobaric', cls: 'Launcher', cal: 'rocket', rpm: 20, modes: ['single'], mag: 1, reserve: 2, launcher: true, note: 'Bunker buster. A huge fireball: deadly within ~10 m in the open, everyone in the room indoors',
+    warhead: { kind: 'tbx', lethal: 10, r: 20, dmg: 300, veh: 500, vehMul: 1.1, big: 2.8, arm: 10 },
+    reload: 3.8, reloadEmpty: 3.8, kick: 0.035, kickX: 0.004, hip: 0.035, moa: 6, ads: 0.42, weight: 1.9, falloff: [1, 2, 1],
     slots: { optic: ['iron', 'x3'], muzzle: ['none'], under: ['none'], mag: ['std'] }, def: { optic: 'iron', muzzle: 'none', under: 'none', mag: 'std' },
     model: { launcher: 'rocket', col: 'olive' } },
   gl40: { name: 'M320 Grenade Launcher', cls: 'Launcher', cal: '40mm', rpm: 40, modes: ['single'], mag: 1, reserve: 8, launcher: true,
@@ -102,7 +113,7 @@ export const WEAPONS = {
     model: { pistol: true, col: 'black' } },
 };
 export const PRIMARIES = ['k7', 'kr74', 'br', 'dmr', 'v45', 'pdw', 'r338', 'r50', 's12', 's20', 'l249', 'l240'];
-export const LAUNCHERS = ['rk7', 'gl40'];
+export const LAUNCHERS = ['rk7', 'rk7f', 'rk7t', 'gl40'];
 export const SECONDARIES = ['none', ...LAUNCHERS, ...PRIMARIES];
 export const PISTOLS = ['p9', 'r357', 'mp18'];
 // heavier kit slows you down a little
@@ -152,7 +163,7 @@ export function build(id, att = {}) {
     kick: w.kick * (mz.kick || 1), kickX: w.kickX * (mz.kick || 1) * (un.kickX || 1),
     hip: w.hip, moa: w.moa, ads: w.ads + (mz.ads || 0) + (un.ads || 0) + (mg.ads || 0) + (op.ads || 0),
     loud: c.loud * (mz.loud || 1), flash: (mz.flash ?? 1), rest: !!un.rest,
-    optic: a.optic, weight: w.weight, falloff: w.falloff, launcher: !!w.launcher, blast: c.blast,
+    optic: a.optic, weight: w.weight, falloff: w.falloff, launcher: !!w.launcher, blast: w.warhead ? { ...c.blast, ...w.warhead } : c.blast,
   };
 }
 
