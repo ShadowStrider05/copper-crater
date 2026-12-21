@@ -90,7 +90,19 @@ button.ghost{background:transparent;border:1px solid #6b6450}
 #me .st{font-size:18px;font-weight:600}
 .meter{height:6px;background:rgba(255,255,255,.15);border-radius:3px;margin-top:5px;overflow:hidden}.meter i{display:block;height:100%;width:100%}
 #hpb{background:#e8dccb}#arb{background:#8fb4cf}#stam{background:rgba(239,232,216,.6)}#breath{background:#9fd0e6}
-#wounds{font-size:14px;color:#ff8a70;min-height:18px}
+#wounds{font-size:12.5px;color:#ff8a70;min-height:16px;line-height:1.3;margin-top:4px}
+#me{min-width:300px}.vit{display:flex;gap:10px;align-items:flex-start}#bodyFig{width:78px;height:146px;flex:none}
+.vcol{flex:1;min-width:0}.lab{display:flex;justify-content:space-between;font-size:11.5px;opacity:.85;margin-top:5px;letter-spacing:.3px}.lab b{font-weight:600}
+.meter.big{height:9px}.meter.thin{height:3px;margin-top:4px}
+#bodyFig .bp{fill:#7fae6a;stroke:rgba(0,0,0,.45);stroke-width:1;transition:fill .25s}
+#bodyFig .bp.hit{stroke:#fff;stroke-width:2.2}
+#bodyFig .pl{fill:rgba(157,184,204,.55);stroke:#9db8cc;stroke-width:1}
+#bodyFig .pl.worn{fill:rgba(201,162,90,.5);stroke:#c9a25a}#bodyFig .pl.gone{fill:none;stroke:#b8322a;stroke-dasharray:2 2}
+#bodyFig #bpBack .pl{fill:none;stroke-width:1.2;opacity:.9}
+#bodyFig .hm{fill:none;stroke:#9db8cc;stroke-width:3;stroke-linecap:round}#bodyFig .hmf,#bodyFig .hmb{fill:#9db8cc;stroke:none}
+#bodyFig .hm.worn{stroke:#c9a25a}#bodyFig .hmf.worn,#bodyFig .hmb.worn{fill:#c9a25a}
+#bodyFig .hm.gone{stroke:#b8322a;stroke-dasharray:2 2;stroke-width:2}#bodyFig .hmf.gone,#bodyFig .hmb.gone{fill:#b8322a;opacity:.6}
+#bodyFig .drop{fill:#c4241c}
 #equip{position:absolute;left:16px;bottom:150px;display:flex;gap:6px;flex-wrap:wrap;max-width:260px}
 #equip span{background:var(--panel);border-radius:5px;padding:3px 7px;font-size:14px;color:var(--ink)}#equip b{color:var(--cu2);margin-right:4px}
 #equip span.z{opacity:.4}
@@ -153,10 +165,34 @@ button.ghost{background:transparent;border:1px solid #6b6450}
   <div id="oob">Return to the combat area<br><span id="oobT" style="font-size:20px;font-weight:500"></span></div>
   <div id="equip"></div>
   <div class="box" id="me">
-    <div class="row"><span class="st" id="stance">Standing</span><span id="hpN">100</span></div>
-    <div class="meter"><i id="hpb"></i></div><div class="meter"><i id="arb"></i></div>
-    <div id="wounds"></div>
-    <div class="meter"><i id="stam"></i></div><div class="meter"><i id="breath"></i></div>
+    <div class="vit">
+    <svg id="bodyFig" viewBox="0 0 92 172" aria-label="Body status">
+      <g id="bpBack"><rect class="pl" data-pl="back" x="30" y="34" width="32" height="34" rx="3" transform="translate(4,-3)"/></g>
+      <circle class="bp" data-p="head" cx="46" cy="17" r="11"/>
+      <rect class="bp" data-p="chest" x="30" y="32" width="32" height="30" rx="4"/>
+      <rect class="bp" data-p="belly" x="31" y="63" width="30" height="22" rx="4"/>
+      <rect class="bp" data-p="armL" x="15" y="33" width="12" height="54" rx="5"/>
+      <rect class="bp" data-p="armR" x="65" y="33" width="12" height="54" rx="5"/>
+      <rect class="bp" data-p="legL" x="31" y="88" width="13" height="72" rx="5"/>
+      <rect class="bp" data-p="legR" x="48" y="88" width="13" height="72" rx="5"/>
+      <rect class="pl" data-pl="front" x="35" y="36" width="22" height="22" rx="2"/>
+      <rect class="pl" data-pl="left" x="27" y="37" width="3" height="22" rx="1"/>
+      <rect class="pl" data-pl="right" x="62" y="37" width="3" height="22" rx="1"/>
+      <path class="hm" data-hm="top" d="M37.5 7.5 A13 13 0 0 1 54.5 7.5"/>
+      <path class="hm" data-hm="left" d="M35.5 9.5 A13 13 0 0 0 33.2 20"/>
+      <path class="hm" data-hm="right" d="M56.5 9.5 A13 13 0 0 1 58.8 20"/>
+      <rect class="hm hmf" data-hm="front" x="39" y="10" width="14" height="3" rx="1.5"/>
+      <circle class="hm hmb" data-hm="back" cx="61" cy="6" r="3"/>
+      <g id="bleedMarks"></g>
+    </svg>
+    <div class="vcol">
+      <div class="row"><span class="st" id="stance">Standing</span></div>
+      <div class="lab"><span>Health</span><b id="hpN">100%</b></div><div class="meter big"><i id="hpb"></i></div>
+      <div class="lab"><span>Plates</span><b id="arN">100%</b></div><div class="meter"><i id="arb"></i></div>
+      <div class="lab"><span>Stamina</span><b id="stN">100%</b></div><div class="meter"><i id="stam"></i></div>
+      <div class="meter thin"><i id="breath"></i></div>
+      <div id="wounds"></div>
+    </div></div>
   </div>
   <div class="box" id="ammo"><div class="n" id="ammoN">30 <small>/ 180</small></div><div class="m" id="ammoM"></div><div class="m" id="ammoO"></div></div>
   <div id="bloodScr"></div><div id="eyeL"></div><div id="eyeR"></div><div id="daze"></div><div id="blackout"></div>

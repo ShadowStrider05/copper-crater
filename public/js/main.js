@@ -93,8 +93,14 @@ cv.addEventListener('mousedown', e => {
 });
 addEventListener('mouseup', e => { if (e.button === 0) mouseL = false; if (e.button === 2) mouseR = false; });
 addEventListener('wheel', e => { if (playing) wheel += e.deltaY; }, { passive: true });
+// Browsers sometimes report a huge mouse jump while the pointer is locked (and often the jump straight back),
+// which snaps the view. Raw mouse input avoids most of it; anything wildly bigger than recent movement is dropped.
+let mAvg = 8; const spikes = { n: 0 };
 addEventListener('mousemove', e => {
   if (!playing || (!locked && !freeLook) || !ME?.alive) return;
+  const mm = Math.hypot(e.movementX, e.movementY);
+  if (locked && mm > 250 && mm > mAvg * 12) { spikes.n++; return; }
+  mAvg += (Math.min(mm, 400) - mAvg) * 0.1;
   const zoomK = Math.tan(camera.fov * Math.PI / 360) / Math.tan(S.fov * Math.PI / 360);
   const k = 0.0021 * S.sens * zoomK * (VM.ads > 0.5 ? S.asens : 1);
   P.yaw -= e.movementX * k; P.pitch -= e.movementY * k;
@@ -102,7 +108,9 @@ addEventListener('mousemove', e => {
   lookLag(e.movementX, e.movementY);
 });
 function lock() {
-  try { const r = cv.requestPointerLock?.(); if (r && r.catch) r.catch(() => { freeLook = true; }); } catch { freeLook = true; }
+  // raw (unaccelerated) mouse input where the browser has it; fall back to the normal lock
+  const plain = () => { try { const r = cv.requestPointerLock?.(); if (r && r.catch) r.catch(() => { freeLook = true; }); } catch { freeLook = true; } };
+  try { const r = cv.requestPointerLock?.({ unadjustedMovement: true }); if (r && r.catch) r.catch(plain); } catch { plain(); }
 }
 document.addEventListener('pointerlockchange', () => {
   locked = document.pointerLockElement === cv;
@@ -168,7 +176,8 @@ renderBinds();
 const menu = $('menu');
 let started = false;
 function pause() { playing = false; menu.style.display = 'grid'; keys.clear(); mouseL = mouseR = false; $('resume').style.display = started ? '' : 'none'; $('mTitle').textContent = started ? 'Paused' : 'Copper Crater'; showTab('play'); }
-function resume() { menu.style.display = 'none'; playing = true; initAudio(); lock(); last = performance.now(); $('board').style.display = 'none'; }
+let warmed = false;
+function resume() { menu.style.display = 'none'; playing = true; initAudio(); lock(); if (!warmed) { warmed = true; try { renderer.compile(scene, camera); } catch {} } last = performance.now(); $('board').style.display = 'none'; }
 function showTab(t) { document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t)); document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'p-' + t)); if (t === 'loadout') renderLoadout(); if (listening || t === 'settings') { listening = null; renderBinds(); } }
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { sfx('ui'); showTab(b.dataset.t); });
 $('resume').onclick = resume;
@@ -311,9 +320,10 @@ function updateHud(dt) {
   let hd = Math.atan2(-Math.sin(P.yaw), Math.cos(P.yaw)) * 180 / Math.PI; if (hd < 0) hd += 360;
   drawCompass(hd);
   setT('stance', ME.downed > 0 ? 'Downed' : P.vault ? (P.vault.kind === 'vault' ? 'Vaulting' : 'Climbing') : P.slide ? 'Sliding' : P.sprinting ? 'Sprinting' : P.inWater > 0.3 ? 'Wading' : { stand: 'Standing', crouch: 'Crouched', prone: 'Prone' }[P.stance] + (VM.rested ? ' · rested' : ''));
-  setT('hpN', Math.max(0, Math.ceil(ME.hp)));
-  $('hpb').style.width = Math.max(0, ME.hp) + '%'; $('hpb').style.background = ME.hp < 35 ? '#e0603a' : '#e8dccb';
-  $('arb').style.width = ME.armor + '%';
+  setT('hpN', Math.max(0, Math.ceil(ME.hp)) + '%');
+  $('hpb').style.width = Math.max(0, ME.hp) + '%'; $('hpb').style.background = ME.hp < 35 ? '#e0603a' : ME.hp < 65 ? '#e0b85a' : '#9cc47e';
+  $('arb').style.width = ME.armor + '%'; setT('arN', Math.round(ME.armor) + '%'); setT('stN', Math.round(P.stamina) + '%');
+  bodyFig(dt);
   const wd = [];
   if (ME.bleed > 0.05) wd.push(ME.bleed > 1 ? 'Bleeding heavily' : 'Bleeding');
   if (ME.legHurt) wd.push('Leg wound'); if (ME.armHurt) wd.push('Arm wound'); { const gone = HELM_AREAS.filter(k => ME.helm && ME.helm[k] <= 0); if (gone.length === 5) wd.push('Helmet wrecked'); else if (gone.length) wd.push('Helmet broken: ' + gone.join(', ')); const pg = PLATE_AREAS.filter(k => ME.plates && ME.plates[k] <= 0); if (pg.length) wd.push('Plate broken: ' + pg.join(', ')); }
@@ -473,6 +483,29 @@ function bloodScreen(k) {
     box.appendChild(d); while (box.children.length > 10) box.firstChild.remove();
   }
 }
+// the body diagram: each part coloured by how hurt it is, plates and helmet by what's left of them, a drop where it's bleeding
+const partEls = [...document.querySelectorAll('#bodyFig [data-p]')], plEls = [...document.querySelectorAll('#bodyFig [data-pl]')], hmEls = [...document.querySelectorAll('#bodyFig [data-hm]')];
+const hurtCol = k => k < 0.02 ? '#7fae6a' : k < 0.35 ? '#b9b85a' : k < 0.65 ? '#d9903a' : k < 0.95 ? '#c8452e' : '#6e1712';
+const bodyCache = new Map();
+const setCls = (el, c) => { if (bodyCache.get(el) !== c) { bodyCache.set(el, c); el.setAttribute('class', c); } };
+const DROP = { head: [46, 30], chest: [46, 48], belly: [46, 74], armL: [21, 62], armR: [71, 62], legL: [37, 120], legR: [55, 120] };
+let lastDrops = '';
+function bodyFig(dt) {
+  const parts = ME.parts || {}, hit = ME.partHit || {};
+  for (const el of partEls) {
+    const k = el.dataset.p, v = ME.alive ? parts[k] || 0 : 1;
+    const col = hurtCol(v); if (bodyCache.get(el.dataset.p) !== col) { bodyCache.set(el.dataset.p, col); el.style.fill = col; }
+    if (hit[k] > 0) hit[k] = Math.max(0, hit[k] - dt * 1.6);
+    setCls(el, hit[k] > 0.05 ? 'bp hit' : 'bp');
+  }
+  const state = v => v <= 0 ? ' gone' : v < 0.999 ? ' worn' : '';
+  for (const el of plEls) setCls(el, 'pl' + state(ME.plates?.[el.dataset.pl] ?? 1));
+  for (const el of hmEls) setCls(el, 'hm' + (el.dataset.hm === 'front' ? ' hmf' : el.dataset.hm === 'back' ? ' hmb' : '') + state(ME.helm?.[el.dataset.hm] ?? 1));
+  // bleeding: drops on the parts that were hit hardest
+  const drops = ME.bleed > 0.05 ? Object.keys(DROP).filter(k => (parts[k] || 0) > 0.25).slice(0, 3) : [];
+  const key = drops.join(',') + (ME.bleed > 1 ? '!' : '');
+  if (key !== lastDrops) { lastDrops = key; $('bleedMarks').innerHTML = drops.map(k => { const [x, y] = DROP[k]; return `<path class="drop" d="M${x} ${y - 5} q4 5 0 8 q-4 -3 0 -8z" transform="scale(${ME.bleed > 1 ? 1.3 : 1})" transform-origin="${x} ${y}"/>`; }).join(''); }
+}
 function updateSenses(dt) {
   const dead = !ME.alive;
   SENSE.black = dead ? Math.min(1, SENSE.black + dt * 2.2) : Math.max(0, SENSE.black - dt * 1.6);
@@ -594,19 +627,20 @@ fxHooks.blast = (x, y, z, b) => { const d = Math.hypot(camera.position.x - x, ca
 
 // ---------- loop
 let last = performance.now(), time = 0, fHold = 0, lodT = 0, ambOn = false;
-const perf = { n: 0, acc: 0, logic: 0, draw: 0, t: 0, gpu: '' };
+const perf = { n: 0, acc: 0, logic: 0, draw: 0, t: 0, gpu: '', long: 0, longMax: 0 };
 try { const gl = renderer.getContext(), ext = gl.getExtension('WEBGL_debug_renderer_info'); perf.gpu = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER); } catch {}
 function perfTick(dt, logicMs, drawMs) {
   perf.n++; perf.acc += dt; perf.logic += logicMs; perf.draw += drawMs;
   if (perf.acc < 0.5) return;
   const fps = perf.n / perf.acc, i = renderer.info.render;
   const weak = /intel|uhd|iris|radeon\(tm\) graphics|vega \d graphics|microsoft basic|swiftshader|llvmpipe/i.test(perf.gpu);
-  setH('perf', `${fps.toFixed(0)} fps · game ${(perf.logic / perf.n).toFixed(1)} ms · draw ${(perf.draw / perf.n).toFixed(1)} ms · ${i.calls} draws · ${(i.triangles / 1e6).toFixed(2)}M tris<br>${esc(perf.gpu || 'GPU unknown')}${weak ? '<br><b>This is the built-in graphics chip, not your gaming GPU. See Settings.</b>' : ''}`);
+  setH('perf', `${fps.toFixed(0)} fps · game ${(perf.logic / perf.n).toFixed(1)} ms · draw ${(perf.draw / perf.n).toFixed(1)} ms · ${i.calls} draws · ${(i.triangles / 1e6).toFixed(2)}M tris<br>hitches ${perf.long}${perf.long ? ` (worst ${Math.round(perf.longMax)} ms)` : ''} · mouse jumps dropped ${spikes.n}<br>${esc(perf.gpu || 'GPU unknown')}${weak ? '<br><b>This is the built-in graphics chip, not your gaming GPU. See Settings.</b>' : ''}`);
   perf.n = perf.acc = perf.logic = perf.draw = 0;
 }
 function frame(now) {
   requestAnimationFrame(frame);
   const t0 = performance.now();
+  if (now - last > 60 && last) { perf.long++; perf.longMax = Math.max(perf.longMax, now - last); }
   const dt = Math.min(0.05, (now - last) / 1000); last = now; time += dt;
   wind.value = time;
   // online, the match keeps running while the menu is open: other people are still playing

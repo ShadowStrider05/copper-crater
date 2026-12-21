@@ -146,6 +146,8 @@ function chunks(x, y, z, b) {
   Object.assign(c, { vx: Math.cos(a) * s, vy: 5 + Math.random() * 12, vz: Math.sin(a) * s, sx: rnd(14), sz: rnd(14), t: 0, hot: Math.random() < 0.6 });
 }
 const streaks = [];
+// one tiny chunk kept in the scene from the start, so its material is ready before the first explosion (no hitch)
+{ const c = { m: new THREE.Mesh(chunkGeo, chunkMat) }; c.m.scale.setScalar(0.001); c.m.position.set(0, -500, 0); c.m.visible = true; c.warm = true; scene.add(c.m); }
 // a fire that keeps going on its own (a burning wreck); returns a handle with .stop()
 export function burn(x, y, z, b = 1.5, life = 30) { const f = { x, y, z, t: 0, life, b, acc: 0, steady: true }; fires.push(f); return f; }
 

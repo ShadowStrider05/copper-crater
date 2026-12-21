@@ -69,7 +69,7 @@ function makeBody(team, skin) {
 export function makeActor({ team, name, isPlayer = false, role = 'rifleman', loadout }) {
   const a = {
     id: nextId++, team, name, isPlayer, role, p: makePlayer(0, 0, 0),
-    hp: 100, armor: 100, helmet: 1, helm: { front: 1, left: 1, right: 1, back: 1, top: 1 }, plates: { front: 1, back: 1, left: 1, right: 1 }, bleed: 0, legHurt: 0, armHurt: 0, alive: false, downed: 0, deadT: 0,
+    hp: 100, armor: 100, helmet: 1, helm: { front: 1, left: 1, right: 1, back: 1, top: 1 }, plates: { front: 1, back: 1, left: 1, right: 1 }, parts: { head: 0, chest: 0, belly: 0, armL: 0, armR: 0, legL: 0, legR: 0 }, partHit: {}, bleed: 0, legHurt: 0, armHurt: 0, alive: false, downed: 0, deadT: 0,
     supp: 0, kills: 0, deaths: 0, score: 0, spawnProt: 0, lastAttacker: null, lastHitBy: null, hitDir: null,
     eq: {}, action: null, lives: Infinity, dropT: 0, revivedBy: null, reviveT: 0, fireT: 0, ai: null, flash: 0,
   };
@@ -109,6 +109,15 @@ export const ammo = a => a.ammo[a.cur];
 export const HELM_AREAS = ['front', 'left', 'right', 'back', 'top'];
 export const PLATE_AREAS = ['front', 'back', 'left', 'right'];
 const newPlates = () => ({ front: 1, back: 1, left: 1, right: 1 });
+// how hurt each part of the body is, 0..1, for the body diagram
+export const BODY_PARTS = ['head', 'chest', 'belly', 'armL', 'armR', 'legL', 'legR'];
+const PART_MAX = { head: 35, chest: 85, belly: 70, armL: 60, armR: 60, legL: 65, legR: 65 };
+const newParts = () => Object.fromEntries(BODY_PARTS.map(k => [k, 0]));
+function sideOfHit(a, info) {
+  if (info.x === undefined) return Math.random() < 0.5 ? 'L' : 'R';
+  const rx = Math.cos(a.p.yaw), rz = -Math.sin(a.p.yaw);
+  return (info.x - a.p.x) * rx + (info.z - a.p.z) * rz > 0 ? 'R' : 'L';
+}
 // which plate a round struck, from where it came in relative to which way they face
 function plateArea(a, info) {
   let dx, dz;
@@ -121,7 +130,7 @@ export function spawnActor(a, x, z, yaw) {
   // the last body stays where it fell
   if (!a.isPlayer && a.anim && a.anim.fall > 0 && a.body?.root.parent && a.body.root.visible) leaveBody(a);
   const p = a.p; Object.assign(p, makePlayer(x, z, yaw));
-  Object.assign(a, { hp: 100, armor: 100, helmet: 1, helm: newHelm(), plates: newPlates(), bleed: 0, legHurt: 0, armHurt: 0, alive: true, downed: 0, deadT: 0, supp: 0, action: null, spawnProt: 3, lastAttacker: null, reviveT: 0, revivedBy: null });
+  Object.assign(a, { hp: 100, armor: 100, helmet: 1, helm: newHelm(), plates: newPlates(), parts: newParts(), partHit: {}, bleed: 0, legHurt: 0, armHurt: 0, alive: true, downed: 0, deadT: 0, supp: 0, action: null, spawnProt: 3, lastAttacker: null, reviveT: 0, revivedBy: null });
   a.eq = { frag: 2, smoke: 1, bandage: 3, medkit: a.role === 'medic' ? 2 : 1, plate: 2 };
   a.ammo = a.weps.map(w => ({ mag: w.mag, reserve: w.reserve, chambered: true }));
   a.cur = 0;
@@ -191,6 +200,7 @@ export function damage(a, info) {
     if (a.plates) a.armor = PLATE_AREAS.reduce((s, k) => s + a.plates[k], 0) / 4 * 100;
   } else if (zone === 'leg') { dmg *= 0.75; a.legHurt = 1; }
   a.hp -= dmg;
+  { const pk = zone === 'arm' || zone === 'leg' ? zone + sideOfHit(a, info) : zone; if (a.parts && pk in a.parts) { a.parts[pk] = Math.min(1, a.parts[pk] + dmg / PART_MAX[pk]); a.partHit[pk] = 1; } }
   a.bleed += dmg * 0.014 + (dmg > 32 ? 0.6 : 0);
   a.lastAttacker = info.attacker || a.lastAttacker; a.lastHitBy = info;
   a.supp = Math.min(1, a.supp + 0.5);
@@ -362,7 +372,7 @@ export function startAction(a, kind) {
 function finishAction(a) {
   const k = a.action.kind; a.eq[k]--;
   if (k === 'bandage') { a.bleed = a.bleed < 1.2 ? 0 : a.bleed * 0.3; }
-  if (k === 'medkit') { a.hp = Math.min(100, a.hp + 55); a.bleed = 0; a.legHurt = 0; a.armHurt = 0; }
+  if (k === 'medkit') { if (a.parts) for (const q of BODY_PARTS) a.parts[q] *= 0.35; a.hp = Math.min(100, a.hp + 55); a.bleed = 0; a.legHurt = 0; a.armHurt = 0; }
   // a fresh plate goes where the worst damage is
   if (k === 'plate') { const w = PLATE_AREAS.reduce((m, q) => a.plates[q] < a.plates[m] ? q : m, 'front'); a.plates[w] = 1; a.armor = PLATE_AREAS.reduce((s, q) => s + a.plates[q], 0) / 4 * 100; }
   a.action = null;

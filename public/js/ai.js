@@ -442,7 +442,10 @@ export class Brain {
       if (!tv && this.state !== 'revive') wantYaw = yawTo(wp.x - p.x, wp.z - p.z);
     }
     // check the angles that have been killing us
-    if (!tv && this.state !== 'revive' && !a.action) {
+    // lying down: no crawling about while in a fight, and the body turns to face the way it crawls
+    if (p.stance === 'prone' && moveTo && tv && this.state === 'engage') { moveTo = null; wp = null; }
+    if (p.stance === 'prone' && wp) wantYaw = yawTo(wp.x - p.x, wp.z - p.z);
+    if (!tv && this.state !== 'revive' && !a.action && p.stance !== 'prone') {
       this.watchT -= dt;
       if (this.watchT <= 0) { this.watchT = 2 + Math.random() * 3; this.watch = Math.random() < 0.6 ? threatNear(a.team, p.x, p.z, 160) : null; this.watchUntil = clock + 1.2 + Math.random(); }
       if (this.watch && clock < this.watchUntil) { wantYaw = yawTo(this.watch.x - p.x, this.watch.z - p.z); if (run === 'sprint') run = 'run'; }

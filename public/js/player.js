@@ -125,6 +125,8 @@ export function updatePlayer(p, inp, dt) {
   // ---- wished movement
   let ix = (inp.r ? 1 : 0) - (inp.l ? 1 : 0), iz = (inp.b ? 1 : 0) - (inp.f ? 1 : 0);
   const il = Math.hypot(ix, iz); if (il > 0) { ix /= il; iz /= il; }
+  // lying down you crawl forwards; shuffling sideways or back is much slower
+  if (p.stance === 'prone') { ix *= 0.3; if (iz > 0) iz *= 0.55; }
   const s = Math.sin(p.yaw), c = Math.cos(p.yaw);
   let wx = ix * c + iz * s, wz = -ix * s + iz * c;
 
