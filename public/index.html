@@ -312,6 +312,9 @@ button.ghost{background:transparent;border:1px solid #6b6450}
 </div>
 
 <script>
+if (location.hostname === 'coppercrater.pages.dev' || location.hostname.endsWith('.coppercrater.pages.dev')) {
+  window.CC_LOBBY ||= 'https://coppercrater-lobby.national-justice.workers.dev';
+}
 // Show load errors on the loading screen instead of a blank page
 addEventListener('error', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Something failed to load: ' + (e.message || e.target?.src || 'unknown error') + '. Try reloading the page.'; });
 addEventListener('unhandledrejection', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Error: ' + (e.reason?.message || e.reason); });
