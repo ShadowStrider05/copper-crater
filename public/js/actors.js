@@ -314,7 +314,7 @@ export function updateGibs(dt) {
   for (let i = gibs.length - 1; i >= 0; i--) {
     const g = gibs[i]; g.t += dt;
     // once it has come to rest it joins the bodies on the ground (one mesh), and stays till the match ends
-    if (g.rest) { if (g.t > g.restT + 1) { addRemains(bakeWorldGeo(g.m)); g.m.parent?.remove(g.m); gibs.splice(i, 1); } continue; }
+    if (g.rest) { if (g.t > g.restT + 1) { try { addRemains(bakeWorldGeo(g.m)); } catch (e) { globalThis.__ccReport?.('leaving a limb', e); } g.m.parent?.remove(g.m); gibs.splice(i, 1); } continue; }
     if (g.t > 12) { g.rest = true; g.restT = g.t; continue; }
     g.vy -= 9.8 * dt; const p = g.m.position; p.x += g.vx * dt; p.y += g.vy * dt; p.z += g.vz * dt;
     g.m.rotation.x += g.sx * dt; g.m.rotation.z += g.sz * dt;
@@ -352,7 +352,7 @@ export function blastBodies(x, y, z, R, D, lethal = 3) {
   }
 }
 export function ragdollNet(a) { if (!a.rag && a.body?.root.parent) startRagdoll(a, { dir: { x: Math.sin(a.p.yaw), y: 0, z: Math.cos(a.p.yaw) }, force: 1.2, at: 1 }); }
-function leaveBody(a) { addRemains(bakeWorldGeo(a.body.root, o => o === a.body.gunMount)); }
+function leaveBody(a) { try { addRemains(bakeWorldGeo(a.body.root, o => o === a.body.gunMount)); } catch (e) { globalThis.__ccReport?.('leaving a body', e); } }
 export function clearBodies() {
   for (const r of remains) { scene.remove(r.mesh); r.mesh.geometry.dispose(); } remains.length = 0;
   for (const g of gibs) g.m.parent?.remove(g.m); gibs.length = 0;

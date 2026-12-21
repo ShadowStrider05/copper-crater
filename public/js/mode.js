@@ -1,4 +1,5 @@
 // Game modes: firing range, Team Deathmatch, and Frontline (six capture points, lives, squad-leader spawns).
+import { disposeTree } from './bake.js';
 import { actors, makeActor, spawnActor, hooks, kill, wep, setLoadout, NETF, clearBodies } from './actors.js';
 import { spawnVehicle, clearVehicles, vehicleSpot } from './vehicles.js';
 import { Brain, aiCfg, clearIntel, intel, aiClock, crewVehicles } from './ai.js';
@@ -64,7 +65,7 @@ function zoneCenter() { const z = zoneOf(); return { x: (z.x0 + z.x1) / 2, z: (z
 function resetWorld() {
   clearVehicles(); clearBodies(); clearVnav();
   for (const n of nades.splice(0)) n.m.parent?.remove(n.m);
-  for (const a of actors) if (a !== player) a.body.root.parent?.remove(a.body.root);
+  for (const a of actors) if (a !== player) { a.body.root.parent?.remove(a.body.root); disposeTree(a.body.root); }
   actors.splice(0, actors.length, player);
   if (GAME.front) { for (const r of GAME.front.rallies) removeMesh(r.mesh); }
   GAME.front = null; clearPoints();

@@ -1,6 +1,7 @@
 // Vehicles: the M-series light 4x4 ("Ranger"). Open-top with a roll cage and a roof machine gun.
 // Four seats: driver, gunner (standing at the roof gun), front passenger, rear passenger.
 // Driven in a follow camera. Bullets chip it, rockets wreck it; when it goes it takes everyone aboard with it.
+import { disposeTree } from './bake.js';
 import * as THREE from 'three';
 import { scene } from './world.js';
 import { heightAt, roadDist, PLAYX, PLAYZ, WATER } from './terrain.js';
@@ -28,7 +29,9 @@ export const SEATS = [
   { name: 'Rear passenger', x: 0.42, y: 0.98, z: 0.95 },
 ];
 const COL = { body: 0x55603f, dark: 0x2b2d29, steel: 0x3a3c38, tire: 0x1d1d1b, seat: 0x5a5c45, strap: 0x7a7050, wood: 0x9a7444, can: 0x9a8a62, ammo: 0x4f5a3c, red: 0x8a1a12, lamp: 0xe8e2c8, black: 0x141414 };
-function mat(c, o = {}) { return new THREE.MeshStandardMaterial({ color: c, roughness: 0.8, ...o }); }
+// materials are shared between all vehicles of a colour (a new set per vehicle used to pile up match after match)
+const MATS = new Map();
+function mat(c, o = {}) { const k = c + JSON.stringify(o); let m = MATS.get(k); if (!m) MATS.set(k, m = new THREE.MeshStandardMaterial({ color: c, roughness: 0.8, ...o })); return m; }
 function box(g, w, h, d, x, y, z, c, rx = 0, ry = 0, rz = 0) { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(c)); m.position.set(x, y, z); m.rotation.set(rx, ry, rz); g.add(m); return m; }
 function cyl(g, r, len, x, y, z, c, rx = 0, ry = 0, rz = 0, seg = 10) { const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, seg), mat(c)); m.position.set(x, y, z); m.rotation.set(rx, ry, rz); g.add(m); return m; }
 // a round tube from a to b
@@ -139,7 +142,7 @@ export function spawnVehicle(team, x, z, yaw) {
   return v;
 }
 export function clearVehicles() {
-  for (const v of vehicles.splice(0)) { for (let i = 0; i < 4; i++) if (v.seats[i]) leaveSeat(v.seats[i], true); scene.remove(v.root); v.sound?.stop(); if (v.fire) v.fire.life = 0; }
+  for (const v of vehicles.splice(0)) { for (let i = 0; i < 4; i++) if (v.seats[i]) leaveSeat(v.seats[i], true); scene.remove(v.root); disposeTree(v.root); v.sound?.stop(); if (v.fire) v.fire.life = 0; }
 }
 function place(v) {
   v.root.position.set(v.x, v.y, v.z); v.root.rotation.set(v.pitch, v.yaw, v.roll);
@@ -378,7 +381,7 @@ export function updateVehicles(dt, ctl) {
   for (const v of vehicles) {
     if (!v.alive) {
       v.deadT += dt;
-      if (v.deadT > 70) { scene.remove(v.root); vehicles.splice(vehicles.indexOf(v), 1); }
+      if (v.deadT > 70) { scene.remove(v.root); disposeTree(v.root); vehicles.splice(vehicles.indexOf(v), 1); }
       continue;
     }
     if (ctl.simulates(v)) {

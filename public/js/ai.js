@@ -692,7 +692,7 @@ export function panOf(L, o) { const dx = o.x - L.x, dz = o.z - L.z, d = Math.hyp
 function at(a, delay = 0) { const L = aiCfg.listener; if (!L) return { delay, vol: 0 }; const d = Math.hypot(L.x - a.p.x, L.z - a.p.z); return { delay, vol: Math.max(0, 1 - d / 25), at: { x: a.p.x, y: a.p.y + 0.3, z: a.p.z }, cheap: true }; }
 let perceiveBudget = 0, pathBudget = 0;
 let crewT = 0;
-export function tickAI(dt) { clock += dt; learnTick(dt); if ((crewT -= dt) <= 0) { crewT = 8; crewVehicles(false); } perceiveBudget = 4; pathBudget = 1; for (const a of actors) if (a.ai && a.alive) a.ai.update(dt); } // at most 4 soldiers look around per frame
+export function tickAI(dt) { clock += dt; learnTick(dt); if ((crewT -= dt) <= 0) { crewT = 8; crewVehicles(false); } perceiveBudget = 4; pathBudget = 1; for (const a of actors) if (a.ai && a.alive) { try { a.ai.update(dt); } catch (e) { globalThis.__ccReport?.('soldier AI', e); a.ai.route = null; a.ai.board = null; } } } // at most 4 soldiers look around per frame
 export function clearIntel() { intel.A.clear(); intel.B.clear(); clock = 0; }
 export function aiClock() { return clock; }
 // enemies your side has actually seen in the last few seconds (for the map)

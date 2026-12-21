@@ -85,6 +85,20 @@ addEventListener('keydown', e => {
 addEventListener('keyup', e => keys.delete(e.code));
 addEventListener('blur', () => { keys.clear(); mouseL = mouseR = false; });
 const cv = renderer.domElement;
+// if something goes wrong, say so on screen (so it can be reported) instead of freezing silently
+const errBox = document.createElement('div');
+Object.assign(errBox.style || {}, { position: 'fixed', left: '10px', top: '10px', maxWidth: '520px', padding: '8px 10px', background: 'rgba(90,10,6,.88)', color: '#fff', font: '12px system-ui', borderRadius: '6px', zIndex: 50, display: 'none', whiteSpace: 'pre-wrap', pointerEvents: 'none' });
+document.body.appendChild?.(errBox);
+let errN = 0;
+const reported = new Set();
+function reportOnce(where, e) { const k = where + (e?.message || e); if (reported.has(k)) return; reported.add(k); console.error(where, e); showError(`Error in ${where}: ${e?.message || e}\n${String(e?.stack || '').split('\n').slice(1, 3).join('\n')}`); }
+globalThis.__ccReport = reportOnce;
+export function showError(t) { errN++; if (errN > 5 && !/graphics/.test(t)) return; errBox.textContent = t + '\n(take a screenshot of this for Claude)'; errBox.style.display = 'block'; clearTimeout(errBox._t); errBox._t = setTimeout(() => { errBox.style.display = 'none'; }, 15000); }
+addEventListener('error', e => showError(`Error: ${e.message} · ${String(e.filename || '').split('/').pop()}:${e.lineno}`));
+addEventListener('unhandledrejection', e => showError(`Error: ${e.reason?.message || e.reason}`));
+// the graphics driver can drop the 3D view (out of memory, a driver hiccup); ask for it back instead of dying
+cv.addEventListener?.('webglcontextlost', e => { e.preventDefault(); showError('The graphics driver reset the 3D view (out of graphics memory or a driver hiccup). Restoring it…'); });
+cv.addEventListener?.('webglcontextrestored', () => { errBox.style.display = 'none'; });
 cv.addEventListener('contextmenu', e => e.preventDefault());
 cv.addEventListener('mousedown', e => {
   if (!playing) return;
@@ -639,6 +653,9 @@ function perfTick(dt, logicMs, drawMs) {
 }
 function frame(now) {
   requestAnimationFrame(frame);
+  try { frameBody(now); } catch (e) { reportOnce('game loop', e); last = now; }
+}
+function frameBody(now) {
   const t0 = performance.now();
   if (now - last > 60 && last) { perf.long++; perf.longMax = Math.max(perf.longMax, now - last); }
   const dt = Math.min(0.05, (now - last) / 1000); last = now; time += dt;
@@ -704,7 +721,7 @@ function frame(now) {
   updateFx(dt); updateGibs(dt); updateSenses(dt);
   // distant battle sounds during matches, not on the range
   { const want = (GAME.mode === 'tdm' || GAME.mode === 'front') && GAME.state !== 'end' && started; if (want !== ambOn) { ambOn = want; startAmbience(want); } }
-  for (const a of actors) if (a !== ME) animate(a, dt, a.ai ? a.ai.aimPitch : (a.netPitch || 0));
+  for (const a of actors) if (a !== ME) { try { animate(a, dt, a.ai ? a.ai.aimPitch : (a.netPitch || 0)); } catch (e) { reportOnce('animate', e); } }
   const t1 = performance.now();
   updateTargets(dt);
   updateGrass(P.x, P.z);

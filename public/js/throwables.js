@@ -111,13 +111,14 @@ function fragGrenade(n, x, y, z, room) {
 }
 
 // rockets and 40 mm grenades: fly until they hit something, then explode
+const flameGeo = new THREE.SphereGeometry(0.07, 6, 4);
 const rocketGeo = new THREE.CylinderGeometry(0.04, 0.04, 0.5, 8).rotateX(Math.PI / 2), glGeo = new THREE.SphereGeometry(0.03, 8, 6);
 const rocketMat = new THREE.MeshStandardMaterial({ color: 0x4d5236, roughness: 0.6 }), flameMat = new THREE.MeshBasicMaterial({ color: 0xffc060 });
 const sph = [];
 export function fireRocket(owner, o, dir, w) {
   thooks.onThrow?.(owner, { k: 'rk', o, dir, slot: owner ? owner.weps.indexOf(w) : -1 });
   const rk = w.cal.rocket, m = new THREE.Mesh(rk ? rocketGeo : glGeo, rk ? rocketMat : fragMat);
-  if (rk) { const f = new THREE.Mesh(new THREE.SphereGeometry(0.07, 6, 4), flameMat); f.position.z = 0.3; m.add(f); }
+  if (rk) { const f = new THREE.Mesh(flameGeo, flameMat); f.position.z = 0.3; m.add(f); }
   m.position.copy(o); scene.add(m);
   nades.push({ owner, kind: rk ? 'rocket' : 'gl', m, x: o.x, y: o.y, z: o.z, vx: dir.x * w.v0, vy: dir.y * w.v0, vz: dir.z * w.v0, t: 0, r: w.blast.r, dmg: w.blast.dmg, wh: w.blast.kind ? w.blast : null, wname: w.name, ox: o.x, oz: o.z });
   if (rk) for (let k = 0; k < 6; k++) puff(o.x - dir.x * (1 + k * 0.6), o.y - dir.y, o.z - dir.z * (1 + k * 0.6), 0xd8d4cc, 0.8 + k * 0.2, 1.6, -dir.x * 4, 0.4, -dir.z * 4, false, 2);

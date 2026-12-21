@@ -61,3 +61,6 @@ export function bakeWorldGeo(root, skip = () => false) {
   return geos.length ? mergeGeometries(geos) : null;
 }
 export { mergeGeometries };
+
+// free the graphics memory of a model that's leaving the world for good (geometry only: materials are shared)
+export function disposeTree(root) { root?.traverse?.(o => { if (o.geometry && !o.geometry.userData?.keep) o.geometry.dispose(); }); }
