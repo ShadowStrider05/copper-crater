@@ -85,7 +85,8 @@ button.ghost{background:transparent;border:1px solid #6b6450}
 #ammo{right:16px;text-align:right;min-width:190px}
 #ammo .n{font-size:40px;font-weight:700;line-height:1}#ammo .n small{font-size:20px;color:var(--dim);font-weight:500}
 #ammo .m{font-size:14px;color:var(--dim)}
-#me{left:16px;width:250px}
+#vitalsHud{position:absolute;left:16px;bottom:16px;display:grid;gap:8px;justify-items:start}
+#me{position:static;width:250px}
 #me .row{display:flex;justify-content:space-between;align-items:baseline;font-size:15px}
 #me .st{font-size:18px;font-weight:600}
 .meter{height:6px;background:rgba(255,255,255,.15);border-radius:3px;margin-top:5px;overflow:hidden}.meter i{display:block;height:100%;width:100%}
@@ -103,7 +104,8 @@ button.ghost{background:transparent;border:1px solid #6b6450}
 #bodyFig .hm.worn{stroke:#c9a25a}#bodyFig .hmf.worn,#bodyFig .hmb.worn{fill:#c9a25a}
 #bodyFig .hm.gone{stroke:#b8322a;stroke-dasharray:2 2;stroke-width:2}#bodyFig .hmf.gone,#bodyFig .hmb.gone{fill:#b8322a;opacity:.6}
 #bodyFig .drop{fill:#c4241c}
-#equip{position:absolute;left:16px;bottom:150px;display:flex;gap:6px;flex-wrap:wrap;max-width:260px}
+#equip{display:flex;gap:6px;flex-wrap:wrap;max-width:260px}
+#equip:empty{display:none}
 #equip span{background:var(--panel);border-radius:5px;padding:3px 7px;font-size:14px;color:var(--ink)}#equip b{color:var(--cu2);margin-right:4px}
 #equip span.z{opacity:.4}
 #feed{position:absolute;right:16px;top:14px;display:grid;gap:4px;justify-items:end;font-size:16px}
@@ -163,7 +165,8 @@ button.ghost{background:transparent;border:1px solid #6b6450}
   <div id="msg"></div><div id="hint"></div><div id="vhud"></div>
   <div id="act"><div id="actT"></div><div class="meter"><i id="actB"></i></div></div>
   <div id="oob">Return to the combat area<br><span id="oobT" style="font-size:20px;font-weight:500"></span></div>
-  <div id="equip"></div>
+  <div id="vitalsHud">
+    <div id="equip"></div>
   <div class="box" id="me">
     <div class="vit">
     <svg id="bodyFig" viewBox="0 0 92 172" aria-label="Body status">
@@ -193,6 +196,7 @@ button.ghost{background:transparent;border:1px solid #6b6450}
       <div class="meter thin"><i id="breath"></i></div>
       <div id="wounds"></div>
     </div></div>
+  </div>
   </div>
   <div class="box" id="ammo"><div class="n" id="ammoN">30 <small>/ 180</small></div><div class="m" id="ammoM"></div><div class="m" id="ammoO"></div></div>
   <div id="bloodScr"></div><div id="eyeL"></div><div id="eyeR"></div><div id="daze"></div><div id="blackout"></div>
