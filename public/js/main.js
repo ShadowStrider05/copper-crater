@@ -19,6 +19,7 @@ import { buildNav } from './nav.js';
 import { initAudio, sfx, setVolume, setListener, startAmbience, setMicStyle, setEars } from './audio.js';
 import { NET, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh } from './netgame.js';
 import { onlineAvailable, listMatches, PROTO } from './net.js';
+import { loadBrain, learnInfo } from './learn.js';
 
 const $ = id => document.getElementById(id);
 const tick = () => new Promise(r => setTimeout(r, 0));
@@ -414,6 +415,7 @@ function drawBoard() {
     $('b' + t).innerHTML = `<table><tr><th style="color:${TEAMS[t].css}">${esc(TEAMS[t].name)} · ${GAME.mode === 'front' ? (t === GAME.front.attTeam ? 'attack' : 'defend') + ' · ' + teamLives(t) + ' lives' : GAME.score[t]}</th><th>K</th><th>D</th><th>Score</th></tr>${rows.map(a => `<tr class="${a === ME ? 'me' : ''}"><td>${esc(a.name)}${a.leader ? ' ★' : ''}${a.alive ? (a.downed > 0 ? ' · down' : '') : ' · dead'}</td><td>${a.kills}</td><td>${a.deaths}</td><td>${a.score}</td></tr>`).join('')}</table>`;
   }
   $('bBtns').style.display = GAME.state === 'end' ? 'flex' : 'none';
+  if (GAME.state === 'end' && GAME.taught && !$('bH').textContent.includes('·')) $('bH').textContent += ' · the bots learned from this match';
   if (GAME.state === 'end' && playing) { playing = false; document.exitPointerLock?.(); }
 }
 function reviveTarget() {
@@ -732,6 +734,8 @@ addEventListener('beforeunload', () => netOff());
 
 // ---------- map choice: the page reloads with the map in its address and builds that world
 $('mapSub').textContent = `Phase 2 build · ${MAP.name}`;
+const brainLine = () => { const t = learnInfo(); $('mapSub').textContent = `Phase 2 build · ${MAP.name}${t ? ' · ' + t : ''}`; };
+loadBrain().then(brainLine);
 $('mapSel').innerHTML = Object.entries(MAPS).map(([k, m]) => `<option value="${k}" ${k === MAPID ? 'selected' : ''}>${esc(m.name)}</option>`).join('');
 $('mapBlurb').textContent = MAP.blurb;
 $('mapSel').onchange = () => { const k = $('mapSel').value; if (k === MAPID) return; $('mapBlurb').textContent = `Loading ${MAPS[k].name}…`; location.hash = k; location.reload(); };

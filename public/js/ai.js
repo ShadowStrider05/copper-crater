@@ -12,6 +12,7 @@ import { inSmoke, puff } from './fx.js';
 import { throwNade, throwPower, fireRocket } from './throwables.js';
 import { findPath, vaultAt, inFine } from './nav.js';
 import { sfx } from './audio.js';
+import { chooseTactic, tacticResult, watched, threatNear, danger, hotSpot, learnTick } from './learn.js';
 
 export const intel = { A: new Map(), B: new Map() };
 export const aiCfg = { skill: 1, listener: null, zone: null, goals: [], goalFor: null, onLeader: null };
@@ -85,6 +86,7 @@ export class Brain {
     this.peek = 0; this.peekT = 0; this.burst = 0; this.burstGap = 0; this.err = { x: 0, y: 0 }; this.nadeT = 8 + Math.random() * 10;
     this.stuck = { t: 0, x: this.a.p.x, z: this.a.p.z }; this.avoidT = 0; this.avoidSide = 0; this.lean = 0; this.far = false;
     this.route = null; this.stanceCd = 0; this.lastSeen = -99; this.rallyT = 0;
+    this.tac = null; this.counter = null; this.watch = null; this.watchT = Math.random() * 3; this.watchUntil = 0; this.dg = 0;
   }
   hurt(info) {
     this.alert = 1;
@@ -133,7 +135,7 @@ export class Brain {
         const gc = e.p.stance === 'stand' ? 0 : grassCover(e.p.x, e.p.z) * Math.min(1, Math.max(0, (d - 6) / 30));
         const grass = e.p.stance === 'prone' || e.downed > 0 ? 1 - 0.85 * gc : e.p.h < 1.5 ? 1 - 0.4 * gc : 1;
         const periph = ang < 0.35 ? 1 : ang < 0.8 ? 0.4 : 0.12;
-        const rate = expo * st * mv * fire * bush * grass * periph * (1 + this.alert * 0.5) * 40 / (20 + d) * aiCfg.skill;
+        const rate = expo * st * mv * fire * bush * grass * periph * (1 + this.alert * 0.5) * 40 / (20 + d) * aiCfg.skill * (1 + 0.9 * watched(a.team, e.p.x, e.p.z));
         s = Math.min(1.5, s + rate * dt * 0.9);
         this.vis.set(e.id, vis);
         if (s >= 1 && e.downed <= 0) { report(a.team, e, e.p.x, e.p.z, true); const sc = 1 / (d + 5) * (e === this.target ? 1.6 : 1); if (sc > bestScore) { bestScore = sc; best = e; } }
@@ -165,20 +167,55 @@ export class Brain {
     }
     if (this.reviveTarget) { if (this.reviveTarget.revivedBy === a) this.reviveTarget.revivedBy = null; this.reviveTarget = null; }
     this.obj = aiCfg.goalFor ? aiCfg.goalFor(a, this) : null;
-    if (this.tVis) { this.state = 'engage'; this.pickCover(); return; }
+    if (this.tVis) {
+      const t = this.target, d = Math.hypot(t.p.x - p.x, t.p.z - p.z);
+      // switching between enemies in the same firefight keeps the plan
+      if (this.tac && this.tac.target !== t && clock - this.tac.t0 < 10) this.tac.target = t;
+      if (!this.tac || this.tac.target !== t || clock - this.tac.t0 > 25) {
+        // a new fight: choose how to take it, from what has been working. A long fight that came to nothing counts as a draw.
+        if (this.tac && clock - this.tac.t0 > 20) tacticResult(a, this.tac, 0);
+        const canNade = a.eq.frag > 0 && this.nadeT <= 0 && d > 12 && d < 38;
+        const c = chooseTactic(a, d, canNade);
+        this.tac = { ...c, target: t, t0: clock, fp: null, done: false };
+        if (c.t === 'nade') this.throwFrag(t.p, d);
+        if (c.t === 'flank') {
+          const ux = (p.x - t.p.x) / (d || 1), uz = (p.z - t.p.z) / (d || 1), sd = Math.random() < 0.5 ? -1 : 1, off = Math.max(15, Math.min(45, d * 0.5));
+          this.tac.fp = { x: t.p.x + ux * d * 0.6 - uz * sd * off, z: t.p.z + uz * d * 0.6 + ux * sd * off };
+        }
+      }
+      this.state = 'engage';
+      if (this.tac.t !== 'push' && !(this.tac.t === 'flank' && !this.tac.done)) this.pickCover();
+      return;
+    }
     const huntR = !this.obj ? 1e9 : this.obj.push ? 30 : 25;
     if (known && Math.hypot(known.x - p.x, known.z - p.z) < huntR && (!this.obj || this.obj.push || Math.hypot(known.x - this.obj.x, known.z - this.obj.z) < 30)) {
       this.state = 'hunt'; this.goal = { x: known.x, z: known.z };
       const d = Math.hypot(known.x - p.x, known.z - p.z);
-      if (a.eq.frag > 0 && this.nadeT <= 0 && d > 12 && d < 38 && clock - known.t < 6) {
-        this.nadeT = 14 + Math.random() * 12; a.eq.frag--;
-        const eye = eyePos(a, _e), hx = (known.x - p.x) / d, hz = (known.z - p.z) / d;
-        this.aimYaw = yawTo(hx, hz);
-        throwNade(a, 'frag', eye.clone().add(_v.set(hx * 0.4, 0, hz * 0.4)), new THREE.Vector3(hx * 0.82, 0.57, hz * 0.82), throwPower(p, known) * 1.05);
-      }
+      if (a.eq.frag > 0 && this.nadeT <= 0 && d > 12 && d < 38 && clock - known.t < 6) this.throwFrag(known, d);
       return;
     }
     this.state = 'advance';
+    this.dg = danger(a.team, p.x, p.z);
+    // someone keeps killing us from one spot: go round the side and take it
+    if (!this.obj && !a.leader && a.role !== 'medic') {
+      if (this.counter && (clock > this.counter.until || this.counter.phase > 1)) this.counter = null;
+      if (!this.counter) { const h = hotSpot(a.team); if (h) { const d = Math.hypot(h.x - p.x, h.z - p.z); if (d > 25 && d < 260) {
+        const ux = (p.x - h.x) / d, uz = (p.z - h.z) / d, sd = Math.random() < 0.5 ? -1 : 1, r = Math.min(40, d * 0.6);
+        this.counter = { x: h.x, z: h.z, wx: h.x + ux * r * 0.5 - uz * sd * r, wz: h.z + uz * r * 0.5 + ux * sd * r, phase: 0, until: clock + 70, smoke: false };
+        this.goal = null;
+      } } }
+      const c = this.counter;
+      if (c) {
+        const gx = c.phase ? c.x : c.wx, gz = c.phase ? c.z : c.wz, d = Math.hypot(gx - p.x, gz - p.z), ds = Math.hypot(c.x - p.x, c.z - p.z);
+        if (d < 6) c.phase++;
+        if (!c.smoke && a.eq.smoke > 0 && ds > 30 && ds < 75) {
+          c.smoke = true; a.eq.smoke--;
+          const hx = (c.x - p.x) / ds, hz = (c.z - p.z) / ds, eye = eyePos(a, _e);
+          throwNade(a, 'smoke', eye.clone().add(_v.set(hx * 0.4, 0, hz * 0.4)), new THREE.Vector3(hx * 0.8, 0.6, hz * 0.8), throwPower(p, { x: c.x - hx * 8, z: c.z - hz * 8 }));
+        }
+        this.goal = { x: gx, z: gz, key: 'counter' }; return;
+      }
+    }
     const g = this.obj;
     if (g) { if (!this.goal || this.goal.key !== g.key || Math.hypot(this.goal.x - p.x, this.goal.z - p.z) < 3) this.goal = g; }
     else if (!this.goal || Math.hypot(this.goal.x - p.x, this.goal.z - p.z) < 6) this.goal = this.pickGoal();
@@ -193,10 +230,23 @@ export class Brain {
     return best;
   }
   pickGoal() {
+    // a few options; places where the team keeps dying are avoided
+    let best = null, bs = 1e9;
+    for (let i = 0; i < 3; i++) { const q = this.goalOption(), s = danger(this.a.team, q.x, q.z) + Math.random() * 0.35; if (s < bs) { bs = s; best = q; } }
+    return best;
+  }
+  goalOption() {
     const g = aiCfg.goals, z = aiCfg.zone;
     if (g.length && Math.random() < 0.75) { const q = g[(Math.random() * g.length) | 0]; return { x: q.x + (Math.random() - .5) * 20, z: q.z + (Math.random() - .5) * 20 }; }
     if (z) return { x: z.x0 + Math.random() * (z.x1 - z.x0), z: z.z0 + Math.random() * (z.z1 - z.z0) };
     return { x: (Math.random() - .5) * 400, z: (Math.random() - .5) * 400 };
+  }
+  throwFrag(at, d) {
+    const a = this.a, p = a.p; if (a.eq.frag <= 0) return;
+    this.nadeT = 14 + Math.random() * 12; a.eq.frag--;
+    const eye = eyePos(a, _e), hx = (at.x - p.x) / d, hz = (at.z - p.z) / d;
+    this.aimYaw = yawTo(hx, hz);
+    throwNade(a, 'frag', eye.clone().add(_v.set(hx * 0.4, 0, hz * 0.4)), new THREE.Vector3(hx * 0.82, 0.57, hz * 0.82), throwPower(p, at) * 1.05);
   }
 
   pickCover() {
@@ -225,7 +275,7 @@ export class Brain {
       const g = heightAt(cov.x, cov.z);
       if (!isFree(cov.x, cov.z, 0.3, g + 0.5, g + 1.2) || !this.coverOk(cov)) continue;
       const toT = Math.hypot(te.x - cov.x, te.z - cov.z);
-      const s = d + Math.max(0, myD - toT) * 0.8 + (toT < 10 ? 20 : 0);
+      const s = d + Math.max(0, myD - toT) * 0.8 + (toT < 10 ? 20 : 0) + danger(a.team, cov.x, cov.z) * 12;
       if (s < bs) { bs = s; best = cov; }
     }
     this.cover = best; this.coverT = clock; this.peek = 0; this.peekT = 0;
@@ -314,7 +364,13 @@ export class Brain {
         if (od > 9 && (this.pushing || this.far)) { pushing = true; this.cover = null; moveTo = ob; run = 'run'; stance = 'stand'; this.far = d > engageRange(a) * 1.3; }
       }
       const holding = this.obj && !this.obj.push;
+      const tac = this.tac && this.tac.target === t ? this.tac : null, tt = tac?.t;
+      var flanking = false;
+      if (tt === 'flank' && !tac.done && tac.fp) { const fd = Math.hypot(tac.fp.x - p.x, tac.fp.z - p.z); if (fd < 4 || clock - tac.t0 > 14) { tac.done = true; this.cover = null; } else flanking = true; }
       if (pushing) { /* moving up */ }
+      else if (tt === 'push' && d > 9 && !holding) { this.cover = null; moveTo = t.p; run = 'run'; stance = 'stand'; this.far = d > engageRange(a) * 1.3; }
+      else if (flanking) { this.cover = null; moveTo = tac.fp; run = tv ? 'run' : 'sprint'; stance = 'stand'; this.far = d > engageRange(a) * 1.3; }
+      else if (tt === 'hold' && !this.far) { this.cover = null; stance = d > 40 && !shotgun ? 'prone' : 'crouch'; }
       else if (this.far && holding) { stance = d > 90 ? 'prone' : 'crouch'; this.far = d > engageRange(a) * 1.6; }
       else if (this.far) { this.cover = null; run = 'run'; moveTo = { x: p.x + (t.p.x - p.x) / d * 25, z: p.z + (t.p.z - p.z) / d * 25 }; }
       else if (this.cover) {
@@ -338,7 +394,7 @@ export class Brain {
           const yy = this.aimYaw + this.strafeDir * Math.PI / 2; moveTo = { x: p.x - Math.sin(yy) * 3, z: p.z - Math.cos(yy) * 3 };
         }
       }
-      if (!tv) {
+      if (!tv && !flanking) {
         const k = intel[a.team].get(t.id);
         if (k && clock - k.t > 2.5) moveTo = this.obj && !this.obj.push ? (Math.hypot(k.x - this.obj.x, k.z - this.obj.z) < 30 ? k : this.obj) : k;
         if (this.cover && clock - this.lastSeen > 3) this.cover = null;
@@ -352,7 +408,7 @@ export class Brain {
       if (d < 4) { this.goal = null; intel[a.team].forEach((o, k) => { if (Math.hypot(o.x - p.x, o.z - p.z) < 10) intel[a.team].delete(k); }); }
     } else if (this.goal) {
       const d = Math.hypot(this.goal.x - p.x, this.goal.z - p.z);
-      if (d > 2) { moveTo = this.goal; run = d > 150 && this.alert < 0.3 && p.stamina > 40 ? 'sprint' : 'run'; }
+      if (d > 2) { moveTo = this.goal; run = d > 150 && this.alert < 0.3 && p.stamina > 40 && this.dg < 0.5 ? 'sprint' : 'run'; if (this.dg > 0.55 || this.counter?.phase) stance = 'crouch'; }
       else if (this.goal.hold) { stance = this.goal.hold; wantYaw = this.goal.face ?? wantYaw; }
     }
     // a moving soldier never stays prone
@@ -362,6 +418,12 @@ export class Brain {
     if (moveTo) {
       wp = this.steer(moveTo, dt);
       if (!tv && this.state !== 'revive') wantYaw = yawTo(wp.x - p.x, wp.z - p.z);
+    }
+    // check the angles that have been killing us
+    if (!tv && this.state !== 'revive' && !a.action) {
+      this.watchT -= dt;
+      if (this.watchT <= 0) { this.watchT = 2 + Math.random() * 3; this.watch = Math.random() < 0.6 ? threatNear(a.team, p.x, p.z, 160) : null; this.watchUntil = clock + 1.2 + Math.random(); }
+      if (this.watch && clock < this.watchUntil) { wantYaw = yawTo(this.watch.x - p.x, this.watch.z - p.z); if (run === 'sprint') run = 'run'; }
     }
     const turn = (tv ? 5 : 3.5) * dt;
     this.aimYaw += Math.max(-turn, Math.min(turn, angDiff(wantYaw, this.aimYaw)));
@@ -479,7 +541,7 @@ function engageRange(a) {
 export function panOf(L, o) { const dx = o.x - L.x, dz = o.z - L.z, d = Math.hypot(dx, dz) || 1; return Math.max(-1, Math.min(1, (dx * Math.cos(L.yaw) - dz * Math.sin(L.yaw)) / d)); }
 function at(a, delay = 0) { const L = aiCfg.listener; if (!L) return { delay, vol: 0 }; const d = Math.hypot(L.x - a.p.x, L.z - a.p.z); return { delay, vol: Math.max(0, 1 - d / 25), at: { x: a.p.x, y: a.p.y + 0.3, z: a.p.z }, cheap: true }; }
 let perceiveBudget = 0, pathBudget = 0;
-export function tickAI(dt) { clock += dt; perceiveBudget = 4; pathBudget = 1; for (const a of actors) if (a.ai && a.alive) a.ai.update(dt); } // at most 4 soldiers look around per frame
+export function tickAI(dt) { clock += dt; learnTick(dt); perceiveBudget = 4; pathBudget = 1; for (const a of actors) if (a.ai && a.alive) a.ai.update(dt); } // at most 4 soldiers look around per frame
 export function clearIntel() { intel.A.clear(); intel.B.clear(); clock = 0; }
 export function aiClock() { return clock; }
 // enemies your side has actually seen in the last few seconds (for the map)

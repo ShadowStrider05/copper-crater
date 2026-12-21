@@ -11,6 +11,7 @@ import { NAMES, RANKS, TEAMS } from './data.js';
 import { buildPoints, clearPoints, setPointState, makeRallyMesh, removeMesh } from './objviz.js';
 import { sfx } from './audio.js';
 import { buildFine } from './nav.js';
+import { learnStart, learnKill, learnEnd, tacticResult, roleMix } from './learn.js';
 
 export const GAME = { mode: 'range', state: 'play', score: { A: 0, B: 0 }, limit: 40, time: 600, feed: [], deathInfo: null, respawnT: 0, msg: null, teamSize: 8, front: null, clock: 0 };
 let player = null;
@@ -24,6 +25,12 @@ export function initModes(pl) {
   hooks.onKill = (v, k, info, head) => {
     const w = info?.weapon || (k ? wep(k).name : 'unknown');
     feed({ k: k ? k.name : null, kt: k?.team, v: v.name, vt: v.team, w, head });
+    // the bots learn from every death: which tactic won or lost, and where it happened
+    if (GAME.state === 'play' && !NETF.client) {
+      learnKill(v, k);
+      if (k?.ai?.tac && k !== v && k.team !== v.team) { tacticResult(k, k.ai.tac, 1); k.ai.tac = null; }
+      if (v.ai?.tac) { tacticResult(v, v.ai.tac, -1); v.ai.tac = null; }
+    }
     if (k && k !== v && k.team !== v.team) { k.kills++; k.score += head ? 120 : 100; if (GAME.mode === 'tdm' && GAME.state === 'play') GAME.score[k.team]++; }
     if (v === player) {
       const d = k ? Math.hypot(k.p.x - v.p.x, k.p.z - v.p.z) : 0;
@@ -66,11 +73,13 @@ function resetWorld() {
 const ROLES = ['rifleman', 'medic', 'gunner', 'marksman', 'at', 'rifleman', 'smg', 'breacher', 'rifleman', 'medic'];
 function roster(teamSize, skill) {
   aiCfg.skill = skill || 1;
+  learnStart(aiCfg.skill, GAME.mode);
+  const roles = { A: roleMix(ROLES), B: roleMix(ROLES) };
   const names = [...NAMES].sort(() => Math.random() - 0.5); let ni = 0;
   for (const team of ['A', 'B']) {
     const n = team === 'A' ? teamSize - 1 : teamSize;
     for (let i = 0; i < n; i++) {
-      const a = makeActor({ team, role: ROLES[i % ROLES.length], name: `${RANKS[(ni * 3) % RANKS.length]} ${names[ni % names.length]}` }); ni++;
+      const a = makeActor({ team, role: roles[team][i % ROLES.length], name: `${RANKS[(ni * 3) % RANKS.length]} ${names[ni % names.length]}` }); ni++;
       new Brain(a);
     }
   }
@@ -292,7 +301,7 @@ export function startNetClient(info) {
   }
 }
 export { feed as pushFeed };
-function end(winner) { GAME.state = 'end'; GAME.winner = winner; sfx(winner === player.team ? 'win' : winner ? 'lose' : 'ui'); }
+function end(winner) { if (!NETF.client) GAME.taught = learnEnd(); GAME.state = 'end'; GAME.winner = winner; sfx(winner === player.team ? 'win' : winner ? 'lose' : 'ui'); }
 export function teamLives(t) { let n = 0; for (const a of actors) if (a.team === t) n += Math.max(0, a.lives); return n; }
 export function outOfZone(a) { const z = zoneOf(), m = 12; return a.p.x < z.x0 - m || a.p.x > z.x1 + m || a.p.z < z.z0 - m || a.p.z > z.z1 + m; }
 export { intel, kill, setLoadout, aiClock, TEAMS };
