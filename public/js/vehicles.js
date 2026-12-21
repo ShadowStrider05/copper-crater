@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { scene } from './world.js';
 import { heightAt, roadDist, PLAYX, PLAYZ, WATER } from './terrain.js';
 import { isFree, groundAt, segment } from './collide.js';
-import { actors, damage, NETF } from './actors.js';
+import { actors, damage, NETF, setLoadout } from './actors.js';
 import { makeGun } from './gunmodel.js';
 import { build, TEAMS } from './data.js';
 import { bakeTree } from './bake.js';
@@ -14,6 +14,7 @@ import { VEH } from './hitreg.js';
 import { explosionFx, burn, puff } from './fx.js';
 import { fireBullet } from './bullets.js';
 import { sfx, engineVoice, listenerPos } from './audio.js';
+import { newCargo, planCargo } from './supplies.js';
 
 export const vehicles = [];
 let nextVid = 1;
@@ -137,7 +138,7 @@ export function spawnVehicle(team, x, z, yaw) {
   scene.add(root);
   const g = heightAt(x, z);
   const v = { id: nextVid++, team, root, body, glass, wheels, mgYaw, mgPitch, muzzleZ: gm.muzzleZ - 0.1, x, y: g, z, yaw, pitch: 0, roll: 0, vy: 0, speed: 0, steer: 0, rpm: 0, load: 0,
-    hp: VSTAT.hp, alive: true, seats: [null, null, null, null], mg: { w, yaw: 0, pitch: 0, cool: 0, ammo: 200, reload: 0, n: 0 }, last: null, deadT: 0, fire: null, sound: null, net: null, spin: 0 };
+    hp: VSTAT.hp, alive: true, cargo: NETF.client ? null : newCargo(), seats: [null, null, null, null], mg: { w, yaw: 0, pitch: 0, cool: 0, ammo: 200, reload: 0, n: 0 }, last: null, deadT: 0, fire: null, sound: null, net: null, spin: 0 };
   vehicles.push(v); place(v);
   return v;
 }
@@ -153,6 +154,25 @@ function place(v) {
 function toWorld(v, lx, ly, lz, out = {}) { const c = Math.cos(v.yaw), s = Math.sin(v.yaw); out.x = v.x + lx * c + lz * s; out.z = v.z - lx * s + lz * c; out.y = v.y + ly - lz * Math.sin(v.pitch) + lx * Math.sin(v.roll); return out; }
 function toLocal(v, x, z) { const dx = x - v.x, dz = z - v.z, c = Math.cos(v.yaw), s = Math.sin(v.yaw); return { x: dx * c - dz * s, z: dx * s + dz * c }; }
 export const seatWorld = (v, i) => { const s = SEATS[i]; return toWorld(v, s.x, s.y, s.z); };
+
+export function atVehicleCargo(a, v) {
+  if (!v?.alive || !a.alive || a.downed > 0 || a.veh || v.team !== a.team || Math.abs(a.p.y - v.y) >= 2.5) return false;
+  const l = toLocal(v, a.p.x, a.p.z);
+  return l.z > 1.6 && l.z < 4.6 && Math.abs(l.x) < 1.4;
+}
+export function useCargo(a, v, lo, reportedAmmo) {
+  if (!atVehicleCargo(a, v) || !v.cargo) return { error: 'Stand behind a friendly 4x4 to use its supplies' };
+  if (lo === undefined) return { cargo: v.cargo };
+  const result = planCargo(v.cargo, a, lo, reportedAmmo);
+  if (result.error) return { error: result.error, cargo: v.cargo };
+  const cur = a.cur, id = a.weps[cur].id;
+  setLoadout(a, result.loadout);
+  if (a.weps[cur]?.id === id) a.cur = cur;
+  a.ammo = result.ammo;
+  a.eq = result.eq;
+  v.cargo = result.cargo;
+  return { ...result, cur: a.cur };
+}
 
 // ------------------------------------------------------------------ seats
 export function nearestVehicle(a, range = 2.8) {

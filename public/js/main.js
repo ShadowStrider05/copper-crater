@@ -4,20 +4,21 @@ import { generate, heightAt, MAP, MAPS, MAPID } from './terrain.js';
 import { buildLayout, props, TDM } from './layout.js';
 import { scene, sky, followSun, buildTerrain, buildVegetation, buildProps, updateGrass, resetGrass, updateTargets, updateLOD, wind, gfx, sun } from './world.js';
 import { updatePlayer } from './player.js';
-import { WEAPONS, PRIMARIES, SECONDARIES, PISTOLS, OPTICS, ATTACH, TEAMS, build, loadWeight, weightMul } from './data.js';
+import { WEAPONS, OPTICS, ATTACH, TEAMS, build, loadWeight, weightMul } from './data.js';
+import { KIT_SLOTS, stockedAttachment, supplyCaliber } from './supplies.js';
 import { actors, makeActor, updateVitals, animate, wep, ammo, speedMul, kill, revive, setLoadout, hooks, updateGibs , HELM_AREAS, PLATE_AREAS } from './actors.js';
 import { VM, gunScene, gunCam, equip, updateViewmodel, lookLag, landImpulse, zeroDist, fireMode, zoomOf, scoped, vmCamera } from './viewmodel.js';
 import { updateBullets, bhooks } from './bullets.js';
 import { updateNades, thooks } from './throwables.js';
 import { updateFx, fxHooks } from './fx.js';
 import { segment } from './collide.js';
-import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSeat, switchSeat, aimGun, fireGun, SEATS, VSTAT, localOf } from './vehicles.js';
+import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSeat, switchSeat, aimGun, fireGun, SEATS, VSTAT, atVehicleCargo, useCargo } from './vehicles.js';
 import { toggleMap, updateMap } from './bigmap.js';
 import { tickAI, indexFoliage, aiCfg } from './ai.js';
-import { GAME, initModes, startRange, startTDM, startFront, castVote, placeRally, spawnOptions, teamLives, attackers, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
+import { GAME, initModes, startRange, startTDM, startFront, castVote, placeRally, spawnOptions, teamLives, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
 import { buildNav } from './nav.js';
 import { initAudio, sfx, setVolume, setListener, startAmbience, setMicStyle, setEars } from './audio.js';
-import { NET, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh } from './netgame.js';
+import { NET, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh, netVote } from './netgame.js';
 import { onlineAvailable, listMatches, PROTO } from './net.js';
 import { loadBrain, learnInfo } from './learn.js';
 
@@ -141,7 +142,7 @@ const ACTIONS = [
   ['reload', 'Reload', ['KeyR']], ['mode', 'Fire mode', ['KeyB']], ['zeroUp', 'Zero up', ['BracketRight', 'PageUp']], ['zeroDown', 'Zero down', ['BracketLeft', 'PageDown']],
   ['slot1', 'Primary · spawn point 1', ['Digit1']], ['slot2', 'Secondary · spawn point 2', ['Digit2']], ['slot3', 'Sidearm', ['Digit3']],
   ['frag', 'Frag grenade', ['KeyG']], ['smoke', 'Smoke grenade', ['KeyH']], ['bandage', 'Bandage', ['KeyX']], ['medkit', 'Medkit', ['KeyV']], ['plate', 'Armor plate', ['Digit4']],
-  ['use', 'Revive · refill ammo · get in a vehicle · give up when downed', ['KeyF']], ['rally', 'Place a spawn point (squad leader)', ['KeyT']], ['board', 'Scoreboard', ['Tab']], ['map', 'Map', ['KeyM']],
+  ['use', 'Revive · use supplies · get in a vehicle · give up when downed', ['KeyF']], ['rally', 'Place a spawn point (squad leader)', ['KeyT']], ['board', 'Scoreboard', ['Tab']], ['map', 'Map', ['KeyM']],
 ];
 const KB = {};
 function resetKB() { for (const [id, , d] of ACTIONS) KB[id] = [...d]; }
@@ -175,7 +176,7 @@ function renderBinds(note = '') {
 function renderControls() {
   const r = (k, d) => `<tr><td>${esc(k)}</td><td>${esc(d)}</td></tr>`;
   const a = r(['fwd', 'left', 'back', 'right'].map(kn).join(' '), 'Move') + r(knAll('sprint'), actLabel('sprint')) + r(knAll('crouch'), actLabel('crouch')) + r(knAll('prone'), 'Prone')
-    + r(knAll('jump'), actLabel('jump')) + r(`${kn('leanL')} / ${kn('leanR')}`, 'Lean left / right') + r(knAll('walk'), 'Walk slowly') + r(knAll('use'), 'Revive a teammate · refill ammo · give up when downed');
+    + r(knAll('jump'), actLabel('jump')) + r(`${kn('leanL')} / ${kn('leanR')}`, 'Lean left / right') + r(knAll('walk'), 'Revive a teammate · use supplies · give up when downed');
   const b = r('Left / right click', 'Fire / aim down sights · click again to work a bolt') + r(knAll('reload'), 'Reload')
     + r(`${kn('slot1')} / ${kn('slot2')} / ${kn('slot3')} or wheel`, 'Primary / secondary / sidearm') + r('Wheel while scoped', 'Scope zoom')
     + r(knAll('mode'), 'Fire mode') + r(`${kn('zeroDown')} and ${kn('zeroUp')}`, 'Zero down / up') + r(`${kn('frag')} / ${kn('smoke')}`, 'Frag / smoke grenade')
@@ -189,9 +190,10 @@ renderBinds();
 // ---------- menus
 const menu = $('menu');
 let started = false;
-function pause() { playing = false; menu.style.display = 'grid'; keys.clear(); mouseL = mouseR = false; $('resume').style.display = started ? '' : 'none'; $('mTitle').textContent = started ? 'Paused' : 'Copper Crater'; showTab('play'); }
+let cargoMenu = null, cargoSeq = 0;
+function pause() { cargoMenu = null; playing = false; menu.style.display = 'grid'; keys.clear(); pressed.clear(); firePressed = mouseL = mouseR = false; $('resume').style.display = started ? '' : 'none'; $('mTitle').textContent = started ? 'Paused' : 'Copper Crater'; showTab('play'); }
 let warmed = false;
-function resume() { menu.style.display = 'none'; playing = true; initAudio(); lock(); if (!warmed) { warmed = true; try { renderer.compile(scene, camera); } catch {} } last = performance.now(); $('board').style.display = 'none'; }
+function resume() { cargoMenu = null; menu.style.display = 'none'; playing = true; initAudio(); lock(); if (!warmed) { warmed = true; try { renderer.compile(scene, camera); } catch {} } last = performance.now(); $('board').style.display = 'none'; }
 function showTab(t) { document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t)); document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'p-' + t)); if (t === 'loadout') renderLoadout(); if (listening || t === 'settings') { listening = null; renderBinds(); } }
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { sfx('ui'); showTab(b.dataset.t); });
 $('resume').onclick = resume;
@@ -208,22 +210,27 @@ $('again').onclick = () => { if (isClient()) { msg('Waiting for the host to star
 $('goFront').onclick = () => {
   if (isClient()) leave();
   applyLoadout(); started = true;
-  const att = startFront({ side: $('fside').value, skill: +$('fdiff').value, teamSize: +$('fsize').value });
+  startFront({ side: $('fside').value, skill: +$('fdiff').value, teamSize: +$('fsize').value });
   netAfterStart();
-  hudMode(); showTab('play');
-  $('modeCards').style.display = 'none'; $('vote').style.display = ''; $('resume').style.display = 'none';
-  $('board').style.display = 'none';
-  if (att === ME.team) {
-    $('voteList').innerHTML = attackers().map(a => `<button data-v="${a.id}">${esc(a.name)}<span>${esc(a.role)}</span></button>`).join('');
-    $('voteList').querySelectorAll('button').forEach(b => b.onclick = () => finishVote(+b.dataset.v));
-  } else { $('voteList').innerHTML = '<p class="note">You are defending. The attackers are voting for their squad leader.</p>'; setTimeout(() => finishVote(null), 1400); }
-};
-function finishVote(id) {
-  const L = castVote(id);
-  $('vote').style.display = 'none'; $('modeCards').style.display = '';
+  hudMode();
   for (const a of actors) if (a !== ME) animate(a, 0.016, 0);
   equip(ME); resume();
-  msg(L === ME ? `You are squad leader · press ${kn('rally')} to place a spawn point` : `${L.name} is squad leader`, 4);
+  if (ME.leader) msg(`You are squad leader · press ${kn('rally')} to place a spawn point`, 4);
+};
+let ballotKey = '', ballotStatus = '';
+function renderVote(ballot) {
+  const key = ballot ? ballot.c.map(([id]) => id).join(',') : '';
+  const status = ballot ? JSON.stringify(ballot) : '';
+  if (status === ballotStatus) return;
+  if (key && key !== ballotKey) msg('Squad leader vote open · Esc to vote', 6);
+  ballotKey = key; ballotStatus = status;
+  $('vote').style.display = ballot ? 'grid' : 'none';
+  $('voteList').innerHTML = ballot?.voted ? '<p class="note">Vote recorded.</p>'
+    : ballot ? ballot.c.map(([id, name]) => `<button data-v="${id}">${esc(name)}</button>`).join('') : '';
+  $('voteList').querySelectorAll('button').forEach(b => b.onclick = () => {
+    if (isClient()) netVote(+b.dataset.v);
+    else { const error = castVote(ME, +b.dataset.v); if (error) msg(error); }
+  });
 }
 $('toMenu').onclick = () => { netOff(); $('board').style.display = 'none'; started = false; startRange(); hudMode(); pause(); };
 const bind = (id, key, fmt, after) => {
@@ -239,26 +246,43 @@ $('gfx').value = S.gfx; $('gfx').onchange = () => { S.gfx = $('gfx').value; save
 
 function applyLoadout() { setLoadout(ME, { ...LO }); if (GAME.mode === 'range' && ME.alive) { ME.ammo = ME.weps.map(w => ({ mag: w.mag, reserve: w.reserve })); } equip(ME); }
 let loSlot = 'primary';
+const lists = Object.fromEntries(KIT_SLOTS.map(([slot, , ids]) => [slot, ids]));
+const attKey = Object.fromEntries(KIT_SLOTS.map(([slot, att]) => [slot, att]));
+function updateKit(kit, key, value) {
+  if (cargoMenu?.pending) { renderLoadout(); return; }
+  kit[key] = value;
+  if (!cargoMenu) { saveLO(); if (GAME.mode === 'range') applyLoadout(); }
+  renderLoadout();
+}
 function renderLoadout() {
-  const lists = { primary: PRIMARIES, secondary: SECONDARIES, sidearm: PISTOLS };
-  const attKey = { primary: 'att', secondary: 'secAtt', sidearm: 'satt' };
+  const kit = cargoMenu?.draft || LO, stock = cargoMenu?.stock;
+  $('cargoTools').style.display = cargoMenu ? 'grid' : 'none';
+  $('loadoutNote').style.display = cargoMenu ? 'none' : '';
+  $('cargoApply').disabled = !!cargoMenu && (cargoMenu.pending || !stock);
   const tabs = `<div style="display:flex;gap:6px;margin-bottom:8px">${['primary', 'secondary', 'sidearm'].map(k => `<button data-slot="${k}" style="${loSlot === k ? '' : 'background:#2a271f'}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div>`;
-  $('guns').innerHTML = tabs + lists[loSlot].map(id => id === 'none' ? `<button data-g="none" class="${(LO.secondary || 'none') === 'none' ? 'on' : ''}">Nothing<span>travel light</span></button>`
-    : `<button data-g="${id}" class="${LO[loSlot] === id ? 'on' : ''}">${esc(WEAPONS[id].name)}<span>${esc(WEAPONS[id].cls)} · ${esc(WEAPONS[id].cal)}</span></button>`).join('');
+  $('guns').innerHTML = tabs + lists[loSlot].map(id => id === 'none' ? `<button data-g="none" class="${(kit.secondary || 'none') === 'none' ? 'on' : ''}">Nothing<span>travel light</span></button>`
+    : `<button data-g="${id}" class="${kit[loSlot] === id ? 'on' : ''}">${esc(WEAPONS[id].name)}<span>${esc(WEAPONS[id].cls)} · ${esc(WEAPONS[id].cal)}${stock ? ` · ${stock.guns[id]} in 4x4` : ''}</span></button>`).join('');
   $('guns').querySelectorAll('button[data-slot]').forEach(b => b.onclick = () => { loSlot = b.dataset.slot; renderLoadout(); sfx('ui'); });
-  $('guns').querySelectorAll('button[data-g]').forEach(b => b.onclick = () => { LO[loSlot] = b.dataset.g; LO[attKey[loSlot]] = {}; saveLO(); renderLoadout(); sfx('ui'); if (GAME.mode === 'range') applyLoadout(); });
-  const id = LO[loSlot];
-  const wt = loadWeight(LO), mul = weightMul(wt);
-  const kit = `<p class="note">Carrying ${esc(WEAPONS[LO.primary].name)}${LO.secondary && LO.secondary !== 'none' ? ', ' + esc(WEAPONS[LO.secondary].name) : ''} and ${esc(WEAPONS[LO.sidearm || 'p9'].name)} · weight ${wt.toFixed(1)} · move speed ${Math.round(mul * 100)}%${started && GAME.mode !== 'range' ? ' · changes apply when you next respawn' : ''}</p>`;
-  if (!id || id === 'none') { $('atts').innerHTML = kit; $('stats').innerHTML = ''; return; }
-  const w = WEAPONS[id], cur = build(id, LO[attKey[loSlot]] || {});
+  $('guns').querySelectorAll('button[data-g]').forEach(b => b.onclick = () => {
+    if (cargoMenu?.pending || b.dataset.g === kit[loSlot]) return;
+    kit[attKey[loSlot]] = {}; updateKit(kit, loSlot, b.dataset.g); sfx('ui');
+  });
+  const id = kit[loSlot];
+  const wt = loadWeight(kit), mul = weightMul(wt);
+  const summary = `<p class="note">Carrying ${esc(WEAPONS[kit.primary].name)}${kit.secondary && kit.secondary !== 'none' ? ', ' + esc(WEAPONS[kit.secondary].name) : ''} and ${esc(WEAPONS[kit.sidearm || 'p9'].name)} · weight ${wt.toFixed(1)} · move speed ${Math.round(mul * 100)}%${!cargoMenu && started && GAME.mode !== 'range' ? ' · changes apply when you next respawn' : ''}</p>`;
+  if (!id || id === 'none') { $('atts').innerHTML = summary; $('stats').innerHTML = ''; return; }
+  const w = WEAPONS[id], cur = build(id, kit[attKey[loSlot]] || {});
   const names = { optic: 'Optic', muzzle: 'Muzzle', under: 'Underbarrel', mag: 'Magazine' };
-  $('atts').innerHTML = kit + Object.keys(w.slots).filter(k => w.slots[k].length > 1).map(k => `<label>${names[k]}<select data-s="${k}">${w.slots[k].map(v => `<option value="${v}" ${cur.att[k] === v ? 'selected' : ''}>${esc(k === 'optic' ? OPTICS[v].name : ATTACH[k][v].name)}</option>`).join('')}</select><span></span></label>`).join('')
+  $('atts').innerHTML = summary + Object.keys(w.slots).filter(k => w.slots[k].length > 1).map(k => `<label>${names[k]}<select data-s="${k}">${w.slots[k].map(v => {
+    const key = stockedAttachment(id, k, v);
+    return `<option value="${v}" ${cur.att[k] === v ? 'selected' : ''}>${esc(k === 'optic' ? OPTICS[v].name : ATTACH[k][v].name)}${stock && key ? ` (${stock.attachments[key]} in 4x4)` : ''}</option>`;
+  }).join('')}</select><span></span></label>`).join('')
     + `<p class="note">${esc(Object.keys(w.slots).filter(k => k !== 'optic').map(k => ATTACH[k][cur.att[k]]?.note).filter(Boolean).join(' · '))}</p>`;
-  $('atts').querySelectorAll('select').forEach(sel => sel.onchange = () => { LO[attKey[loSlot]] = { ...cur.att, [sel.dataset.s]: sel.value }; saveLO(); renderLoadout(); if (GAME.mode === 'range') applyLoadout(); });
+  $('atts').querySelectorAll('select').forEach(sel => sel.onchange = () => updateKit(kit, attKey[loSlot], { ...cur.att, [sel.dataset.s]: sel.value }));
   const st = w.launcher ? [['Blast', cur.blast.dmg / 350], ['Blast radius', cur.blast.r / 8], ['Handling', 1 - Math.min(1, cur.ads / 0.6)], ['Rounds', Math.min(1, (cur.mag + cur.reserve) / 10)]]
     : [['Damage', cur.dmg / 220], ['Fire rate', Math.min(1, cur.rpm / 1100)], ['Range', cur.falloff[1] / 1400], ['Control', 1 - Math.min(1, cur.kick / 0.08)], ['Handling', 1 - Math.min(1, cur.ads / 0.55)], ['Magazine', Math.min(1, cur.mag / 100)]];
-  $('stats').innerHTML = `<p style="margin:10px 0 4px;font:600 18px 'Barlow Condensed'">${esc(cur.name)} · ${cur.mag} round${cur.mag > 1 ? 's' : ''}${w.launcher ? ` + ${cur.reserve} spare` : ` · ${cur.rpm} rpm · ${Math.round(cur.v0)} m/s`}</p>` + st.map(([n, v]) => `<div>${n}<i style="width:${Math.max(4, Math.round(v * 100))}%"></i></div>`).join('');
+  $('stats').innerHTML = `<p style="margin:10px 0 4px;font:600 18px 'Barlow Condensed'">${esc(cur.name)} · ${cur.mag} round${cur.mag > 1 ? 's' : ''}${w.launcher ? ` + ${cur.reserve} spare` : ` · ${cur.rpm} rpm · ${Math.round(cur.v0)} m/s`}</p>` + st.map(([n, v]) => `<div>${n}<i style="width:${Math.max(4, Math.round(v * 100))}%"></i></div>`).join('')
+    + (stock ? `<p class="note">${stock.ammo[supplyCaliber(cur)]} rounds in this 4x4 for this weapon.</p>` : '');
 }
 
 // ---------- HUD
@@ -381,7 +405,7 @@ function updateHud(dt) {
     setT('overP', d.by ? `${d.w}${d.head ? ' · headshot' : ''} · ${Math.round(d.d)} m` : '');
     if (GAME.mode === 'front') {
       const opts = spawnOptions(ME);
-      setT('overQ', ME.lives <= 0 ? 'No lives left · watch your team' : !opts.length ? 'Waiting for the squad leader to place a spawn point' : GAME.respawnT > 0 ? `Respawn in ${Math.ceil(GAME.respawnT)} s · ${ME.lives} lives left` : opts.map((o, i) => `${kn('slot' + (i + 1))}: ${o.name} (${Math.round(Math.hypot(o.x - GAME.front.points[GAME.front.active].x, o.z - GAME.front.points[GAME.front.active].z))} m from point)`).join(' · ') + ` · ${ME.lives} lives left`);
+      setT('overQ', ME.lives <= 0 ? 'No lives left · watch your team' : GAME.respawnT > 0 ? `Respawn in ${Math.ceil(GAME.respawnT)} s · ${ME.lives} lives left` : opts.map((o, i) => `${kn('slot' + (i + 1))}: ${o.name} (${Math.round(Math.hypot(o.x - GAME.front.points[GAME.front.active].x, o.z - GAME.front.points[GAME.front.active].z))} m from point)`).join(' · ') + ` · ${ME.lives} lives left`);
     } else setT('overQ', GAME.respawnT > 0 ? `Respawn in ${Math.ceil(GAME.respawnT)} s` : `Press ${kn('jump')} to respawn · Esc to change loadout`);
   } else if (ME.downed > 0) {
     over.style.display = 'grid'; setT('overH', 'Downed');
@@ -606,27 +630,58 @@ function followCam(dt) {
   aiCfg.listener = { x: camera.position.x, z: camera.position.z, yaw: P.yaw };
   setListener(camera.position.x, camera.position.y, camera.position.z, P.yaw, dt);
 }
-// the ammo cans at the back of your side's 4x4
+const vehicleRear = () => vehicles.find(v => atVehicleCargo(ME, v));
 let refillT = -99;
-function vehicleRear() {
-  const v = nearestVehicle(ME, 2.2); if (!v || v.team !== ME.team) return null;
-  const l = localOf(v, P.x, P.z); return l.z > 1.6 && Math.abs(l.x) < 1.4 ? v : null;
-}
-function refillAtVehicle(v) {
+function refillAtRangeVehicle() {
   if (time - refillT < 15) { msg(`Ammo cans are being restocked · ${Math.ceil(15 - (time - refillT))} s`, 1.2); return; }
   refillT = time;
   ME.ammo.forEach((m, i) => { m.reserve = ME.weps[i].reserve; });
   for (const [k, n] of Object.entries({ frag: 2, smoke: 1, bandage: 3, medkit: 1, plate: 2 })) ME.eq[k] = Math.max(ME.eq[k] || 0, n);
-  if (isClient()) netVeh({ a: 'refill', id: v.id });
   sfx('ammo'); msg('Ammo and gear refilled from the 4x4', 1.4);
 }
+function cargoReply(result) {
+  if (!cargoMenu || result.req !== cargoMenu.req) return;
+  cargoMenu.pending = false;
+  if (result.cargo) cargoMenu.stock = result.cargo;
+  if (result.loadout) cargoMenu.draft = { ...result.loadout };
+  const gear = cargoMenu.stock?.gear;
+  const stock = gear ? ` · Gear left: ${gear.frag} frags, ${gear.smoke} smoke, ${gear.bandage} bandages, ${gear.medkit} medkits, ${gear.plate} plates` : '';
+  $('cargoStatus').textContent = (result.error || (result.loadout ? 'Loadout applied; available supplies issued' : '4x4 stock')) + stock;
+  renderLoadout();
+}
+function cargoRequest(apply) {
+  const req = ++cargoSeq, v = cargoMenu.v, lo = apply ? cargoMenu.draft : undefined;
+  cargoMenu.req = req; cargoMenu.pending = true;
+  $('cargoStatus').textContent = apply ? 'Checking supplies…' : 'Checking 4x4 stock…';
+  renderLoadout();
+  if (isClient()) {
+    netVeh({ a: apply ? 'supply' : 'cargo', id: v.id, req, ss: NET.ss, ...(apply ? { lo, ammo: ME.ammo } : {}) });
+    setTimeout(() => {
+      if (cargoMenu?.req === req && cargoMenu.pending) cargoReply({ req, error: 'The host did not answer. Check the connection and reopen the 4x4.' });
+    }, 5000);
+  } else {
+    const result = useCargo(ME, v, lo);
+    if (result.loadout) { equip(ME); sfx('ammo'); }
+    cargoReply({ req, ...result });
+  }
+}
+function openCargo(v) {
+  pause();
+  document.exitPointerLock?.();
+  cargoMenu = { v, draft: { ...ME.loadout }, stock: null, pending: false };
+  $('mTitle').textContent = '4x4 supplies';
+  showTab('loadout');
+  cargoRequest(false);
+}
+$('cargoApply').onclick = () => { if (cargoMenu?.stock && !cargoMenu.pending) cargoRequest(true); };
+$('cargoBack').onclick = resume;
 function vehicleHud() {
   const s = ME.veh, el = $('vhud');
   if (!s || !ME.alive) {
     camInit = false;
     if (el.style.display !== 'none') el.style.display = 'none';
     // prompt when standing next to one
-    if (ME.alive && ME.downed <= 0 && !reviveTarget() && vehicleRear()) { $('hint').style.display = 'block'; setT('hint', `Press ${kn('use')} to refill ammo and gear from the 4x4`); }
+    if (ME.alive && ME.downed <= 0 && !reviveTarget() && vehicleRear()) { $('hint').style.display = 'block'; setT('hint', `Press ${kn('use')} to ${GAME.mode === 'range' ? 'refill ammo and gear' : 'open loadouts and supplies'} at the 4x4`); }
     else if (ME.alive && ME.downed <= 0 && !reviveTarget()) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); $('hint').style.display = 'block'; setT('hint', i < 0 ? `${VSTAT.name} · no free seats` : `Press ${kn('use')} to get in ${VSTAT.name} (${SEATS[i].name.toLowerCase()})`); } }
     return;
   }
@@ -679,7 +734,10 @@ function frameBody(now) {
     if (!ME.alive) {
       if (KP('map')) toggleMap();
       if (GAME.respawnT <= 0) {
-        if (GAME.mode === 'front') { const k = KP('slot2') ? 1 : (KP('slot1') || KP('jump')) ? 0 : -1; if (k >= 0 && respawnPlayer(Math.min(k, spawnOptions(ME).length - 1))) equip(ME); }
+        if (GAME.mode === 'front') {
+          const k = KP('slot3') ? 2 : KP('slot2') ? 1 : (KP('slot1') || KP('jump')) ? 0 : -1;
+          if (k >= 0 && k < spawnOptions(ME).length && respawnPlayer(k)) equip(ME);
+        }
         else if (KP('jump') || GAME.respawnT < -10) { respawnPlayer(); equip(ME); }
       }
     } else {
@@ -692,7 +750,7 @@ function frameBody(now) {
       // get in a vehicle with F (reviving a teammate comes first)
       if (KP('map')) toggleMap();
       const atBack = !ME.veh && ME.downed <= 0 && !rt ? vehicleRear() : null;
-      if (atBack && KP('use')) refillAtVehicle(atBack);
+      if (atBack && KP('use')) { if (GAME.mode === 'range') refillAtRangeVehicle(); else { openCargo(atBack); return; } }
       else if (!ME.veh && ME.downed <= 0 && !rt && KP('use')) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); if (i < 0) msg('No free seats', 1); else if (isClient()) netVeh({ a: 'in', id: nv.id, s: i }); else if (enterSeat(ME, nv, i)) msg(`${VSTAT.name} · ${SEATS[i].name}`, 1.4); vehPressT = time; } }
       const ev = ME.veh ? (vehicleControls(dt), []) : updatePlayer(P, inp, dt);
       for (const e of ev) {
@@ -718,6 +776,10 @@ function frameBody(now) {
     updateHud(dt); vehicleHud(); updateMap(dt, ME, GAME);
     pressed.clear(); firePressed = false; wheel = 0;
   } else { placeCamera(dt); netTick(dt); updateVehicles(dt, vctl); updateMap(dt, ME, GAME); if (GAME.state === 'end') updateHud(dt); }
+  if (!isClient()) {
+    const E = GAME.state === 'play' && GAME.front?.election;
+    renderVote(E?.candidates.includes(ME) ? { c: E.candidates.map(p => [p.id, p.name]), voted: E.votes.has(ME) } : null);
+  }
   updateFx(dt); updateGibs(dt); updateSenses(dt);
   // distant battle sounds during matches, not on the range
   { const want = (GAME.mode === 'tdm' || GAME.mode === 'front') && GAME.state !== 'end' && started; if (want !== ambOn) { ambOn = want; startAmbience(want); } }
@@ -740,6 +802,10 @@ const netUI = {
   msg: (t, secs) => msg(t, secs),
   joined: m => { started = true; hudMode(); $('board').style.display = 'none'; resume(); msg(`Joined ${m.mode === 'tdm' ? 'Team Deathmatch' : 'Frontline'} · ${TEAMS[m.team].name}`, 3); },
   spawned: () => equip(ME, 0),
+  vote: renderVote,
+  cargo: cargoReply,
+  rearmed: () => { equip(ME); sfx('ammo'); },
+  loadout: () => LO,
   entered: (v, i) => msg(`${VSTAT.name} · ${SEATS[i].name}`, 1.4),
   exited: () => equip(ME, ME.cur || 0),
   left: why => { started = false; hudMode(); pause(); netUI.status(why); msg(why, 4); refreshList(); },

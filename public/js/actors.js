@@ -7,7 +7,7 @@ import { makeGun } from './gunmodel.js';
 import { bloodDrop, bloodHit, bloodPool, clearGore, puff } from './fx.js';
 import { heightAt } from './terrain.js';
 import { startRagdoll, push as ragPush, stepRagdoll, PART, ragPelvis } from './ragdoll.js';
-import { bakeChildren, bakeTree, bakeWorldGeo, mergeGeometries, bodyMat } from './bake.js';
+import { bakeChildren, bakeTree, bakeWorldGeo, mergeGeometries, bodyMat, disposeTree } from './bake.js';
 
 export const actors = [];
 export const hooks = { onKill: null, onDown: null, onHurtPlayer: null, onHurtRemote: null, onRevive: null, onNetRevive: null, onNetGiveUp: null, onGore: null };
@@ -98,7 +98,10 @@ export function setLoadout(a, lo) {
   a.wmul = weightMul(loadWeight(lo));
   a.ammo = a.weps.map(w => ({ mag: w.mag, reserve: w.reserve, chambered: true }));
   a.cur = 0;
-  if (a.body.gun) a.body.gunMount.remove(a.body.gun.root);
+  if (a.body.gun) {
+    a.body.gunMount.remove(a.body.gun.root);
+    disposeTree(a.body.gun.root);
+  }
   const g = makeGun(a.weps[0], a.weps[0].att, true);
   a.body.gun = { ...g, root: bakeTree(g.root) };
   a.body.gunMount.add(a.body.gun.root);

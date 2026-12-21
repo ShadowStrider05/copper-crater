@@ -66,7 +66,12 @@ export function updateMap(dt, me, game) {
       g.strokeStyle = '#111'; g.lineWidth = 1.5; g.stroke();
       g.fillStyle = '#111'; g.font = 'bold 10px Barlow, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('ABCDEF'[i] || i + 1, a, c + 0.5);
     });
-    if (team === F.attTeam) for (const r of F.rallies) { const [a, c] = toC(r.x, r.z); g.fillStyle = col; g.fillRect(a - 4, c - 4, 8, 8); g.strokeStyle = '#111'; g.strokeRect(a - 4, c - 4, 8, 8); }
+    if (team === F.attTeam) {
+      const [x, y] = toC(FRONT.start.x, FRONT.start.z);
+      g.fillStyle = col; g.fillRect(x - 10, y - 7, 20, 14); g.strokeStyle = '#111'; g.strokeRect(x - 10, y - 7, 20, 14);
+      g.fillStyle = '#111'; g.fillText('HQ', x, y);
+      for (const r of F.rallies) { const [a, c] = toC(r.x, r.z); g.fillStyle = col; g.fillRect(a - 4, c - 4, 8, 8); g.strokeStyle = '#111'; g.strokeRect(a - 4, c - 4, 8, 8); }
+    }
   }
   // your side's vehicles
   for (const v of vehicles) if (v.alive && v.team === team) {
