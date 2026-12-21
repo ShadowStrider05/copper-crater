@@ -183,7 +183,7 @@ export class Brain {
       if (this.tac && this.tac.target !== t && clock - this.tac.t0 < 10) this.tac.target = t;
       if (!this.tac || this.tac.target !== t || clock - this.tac.t0 > 25) {
         // a new fight: choose how to take it, from what has been working. A long fight that came to nothing counts as a draw.
-        if (this.tac && clock - this.tac.t0 > 20) tacticResult(a, this.tac, 0);
+        if (this.tac && this.tac.t !== 'fallback' && clock - this.tac.t0 > 20) tacticResult(a, this.tac, 0.25); // came out of it alive
         const canNade = a.eq.frag > 0 && this.nadeT <= 0 && d > 12 && d < 38;
         // work as a team: if someone is already moving on this enemy, pin them down; if two are already firing, go round
         let moving = 0, fixing = 0;
@@ -192,7 +192,14 @@ export class Brain {
           const ft = f.ai.tac.t; if (ft === 'flank' || ft === 'push') moving++; else if (ft === 'cover' || ft === 'hold') fixing++;
         }
         const key = wclass(a) + band(d);
-        const c = moving && Math.random() < 0.75 ? { key, t: key.startsWith('dmr') || key.startsWith('mg') ? 'hold' : 'cover' }
+        // outnumbered, or badly hurt: don't go forward
+        let foes = 0, friends = 1;
+        for (const [, o] of intel[a.team]) if (o.exact && clock - o.t < 5 && Math.hypot(o.x - p.x, o.z - p.z) < 90) foes++;
+        for (const f of actors) if (f !== a && f.alive && f.team === a.team && f.downed <= 0 && Math.hypot(f.p.x - p.x, f.p.z - p.z) < 35) friends++;
+        const careful = foes >= friends + 2 || a.hp < 55;
+        const c = a.hp < 35 && d > 12 ? { key, t: 'fallback' }
+          : careful ? { key, t: key.startsWith('dmr') || d > 90 ? 'hold' : 'cover' }
+          : moving && Math.random() < 0.75 ? { key, t: key.startsWith('dmr') || key.startsWith('mg') ? 'hold' : 'cover' }
           : fixing >= 2 && !moving && Math.random() < 0.7 ? { key, t: key.startsWith('sg') || key.startsWith('smg') ? 'push' : 'flank' }
           : chooseTactic(a, d, canNade);
         this.tac = { ...c, target: t, t0: clock, fp: null, done: false };
@@ -203,7 +210,8 @@ export class Brain {
         }
       }
       this.state = 'engage';
-      if (this.tac.t !== 'push' && !(this.tac.t === 'flank' && !this.tac.done)) this.pickCover();
+      if (this.tac.t === 'fallback' && (clock - this.tac.t0 > 7)) this.tac.t = 'cover';
+      if (this.tac.t !== 'push' && this.tac.t !== 'fallback' && !(this.tac.t === 'flank' && !this.tac.done)) this.pickCover();
       return;
     }
     const huntR = !this.obj ? 1e9 : this.obj.push ? 30 : 25;
@@ -294,7 +302,7 @@ export class Brain {
       const g = heightAt(cov.x, cov.z);
       if (!isFree(cov.x, cov.z, 0.3, g + 0.5, g + 1.2) || !this.coverOk(cov)) continue;
       const toT = Math.hypot(te.x - cov.x, te.z - cov.z);
-      const s = d + Math.max(0, myD - toT) * 0.8 + (toT < 10 ? 20 : 0) + danger(a.team, cov.x, cov.z) * 12;
+      const s = d + Math.max(0, myD - toT) * 0.8 + (toT < 10 ? 20 : 0) + danger(a.team, cov.x, cov.z) * 20;
       if (s < bs) { bs = s; best = cov; }
     }
     this.cover = best; this.coverT = clock; this.peek = 0; this.peekT = 0;
@@ -308,7 +316,24 @@ export class Brain {
 
   // ---- routes: A* on the nav grid for anything further than a few metres
   steer(target, dt) {
-    const p = this.a.p, d = Math.hypot(target.x - p.x, target.z - p.z);
+    const p = this.a.p;
+    // on a long move, sometimes go round by another way: left, right or straight, whichever has been least deadly,
+    // with some randomness so they keep finding new routes
+    if (this.via && (this.via.tx !== target.x || this.via.tz !== target.z || Math.hypot(this.via.x - p.x, this.via.z - p.z) < 8 || clock > this.via.until)) this.via = null;
+    const D = Math.hypot(target.x - p.x, target.z - p.z);
+    if (!this.via && D > 60 && clock > (this.viaT || 0) && (this.state === 'advance' || this.state === 'hunt')) {
+      this.viaT = clock + 12;
+      const ux = (target.x - p.x) / D, uz = (target.z - p.z) / D, team = this.a.team;
+      let best = null, bs = routeDanger(team, p.x, p.z, target.x, target.z) + Math.random() * 0.35;
+      for (const side of [-1, 1]) {
+        const off = Math.min(70, D * (0.2 + Math.random() * 0.25)), vx = p.x + ux * D * 0.5 - uz * side * off, vz = p.z + uz * D * 0.5 + ux * side * off;
+        const s = (routeDanger(team, p.x, p.z, vx, vz) + routeDanger(team, vx, vz, target.x, target.z)) / 2 + Math.random() * 0.35 + 0.05;
+        if (s < bs) { bs = s; best = { x: vx, z: vz, tx: target.x, tz: target.z, until: clock + 60 }; }
+      }
+      this.via = best;
+    }
+    if (this.via) target = this.via;
+    const d = Math.hypot(target.x - p.x, target.z - p.z);
     if (d < 7) { this.route = null; return { x: target.x, z: target.z, v: false }; }
     const r = this.route;
     const wantFine = r && !r.fine && !r.triedFine && inFine(p.x, p.z) && inFine(target.x, target.z);
@@ -388,6 +413,12 @@ export class Brain {
       var flanking = false;
       if (tt === 'flank' && !tac.done && tac.fp) { const fd = Math.hypot(tac.fp.x - p.x, tac.fp.z - p.z); if (fd < 4 || clock - tac.t0 > 14) { tac.done = true; this.cover = null; } else flanking = true; }
       if (pushing) { /* moving up */ }
+      else if (tt === 'fallback') {
+        // badly hurt: get away from them, out of their sight, then patch up
+        this.cover = null; const ax = (p.x - t.p.x) / d, az = (p.z - t.p.z) / d;
+        moveTo = tac.away ||= { x: p.x + ax * 22 - az * (Math.random() - .5) * 16, z: p.z + az * 22 + ax * (Math.random() - .5) * 16 };
+        run = 'run'; stance = 'crouch'; this.far = true;
+      }
       else if (tt === 'push' && d > 9 && !holding) { this.cover = null; moveTo = t.p; run = 'run'; stance = 'stand'; this.far = d > engageRange(a) * 1.3; }
       else if (flanking) { this.cover = null; moveTo = tac.fp; run = tv ? 'run' : 'sprint'; stance = 'stand'; this.far = d > engageRange(a) * 1.3; }
       else if (tt === 'hold' && !this.far) { this.cover = null; stance = d > 40 && !shotgun ? 'prone' : 'crouch'; }
@@ -680,6 +711,8 @@ function crewPass(initial, passengers) {
     }
   }
 }
+// how deadly a stretch of ground has been for this team, sampled along the way
+function routeDanger(team, ax, az, bx, bz) { let s = 0; for (let k = 1; k <= 5; k++) { const t = k / 6; s += danger(team, ax + (bx - ax) * t, az + (bz - az) * t); } return s / 5; }
 function engageRange(a) {
   const w = wep(a);
   if (w.cal.pellets) return 40;

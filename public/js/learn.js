@@ -89,7 +89,7 @@ export function chooseTactic(a, d, canNade) {
 function add(obj, key, t, out) { const k = obj[key] || (obj[key] = {}); const e = k[t] || (k[t] = [0, 0]); e[0] += out; e[1] += 1; }
 // a fight ended: +1 won it, -1 lost it, 0 nothing came of it
 export function tacticResult(a, tac, out) {
-  if (!M || !tac || !LEARN.on) return;
+  if (!M || !tac || !LEARN.on || tac.t === 'fallback') return;
   add(M.tac[a.team], tac.key, tac.t, out);
   add(M.rep, tac.key, tac.t, out);
 }
