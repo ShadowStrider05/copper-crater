@@ -127,8 +127,9 @@ export function initAudio() {
   master = ctx.createGain(); master.gain.value = audio.volume;
   // two ways out: natural ears, or a small body-camera mic (thin low end, harsh presence, clips on loud shots)
   natural = ctx.createGain(); mic = ctx.createGain(); mic.gain.value = 0;
-  const mhp = ctx.createBiquadFilter(); mhp.type = 'highpass'; mhp.frequency.value = 160;
-  const mpk = ctx.createBiquadFilter(); mpk.type = 'peaking'; mpk.frequency.value = 3200; mpk.Q.value = 0.9; mpk.gain.value = 6;
+  const mhp = ctx.createBiquadFilter(); mhp.type = 'highpass'; mhp.frequency.value = 55; // low enough to keep the weight of shots and blasts
+  const mpk = ctx.createBiquadFilter(); mpk.type = 'peaking'; mpk.frequency.value = 3200; mpk.Q.value = 0.9; mpk.gain.value = 4;
+  const mlo = ctx.createBiquadFilter(); mlo.type = 'lowshelf'; mlo.frequency.value = 130; mlo.gain.value = 5;
   const mlp = ctx.createBiquadFilter(); mlp.type = 'lowpass'; mlp.frequency.value = 9500;
   const clip = ctx.createWaveShaper(); const cv = new Float32Array(1024); for (let i = 0; i < 1024; i++) { const x = i / 511.5 - 1; cv[i] = Math.tanh(x * 3.2) / Math.tanh(3.2); } clip.curve = cv; clip.oversample = '2x';
   const pre = ctx.createGain(); pre.gain.value = 1.6;
@@ -136,13 +137,13 @@ export function initAudio() {
   earsLP = ctx.createBiquadFilter(); earsLP.type = 'lowpass'; earsLP.frequency.value = 20000; earsLP.Q.value = 0.4;
   earsG = ctx.createGain();
   // overall tone: a touch less top, a bit more bottom
-  const eqLo = ctx.createBiquadFilter(); eqLo.type = 'lowshelf'; eqLo.frequency.value = 120; eqLo.gain.value = 3.5;
+  const eqLo = ctx.createBiquadFilter(); eqLo.type = 'lowshelf'; eqLo.frequency.value = 130; eqLo.gain.value = 6;
   const eqHi = ctx.createBiquadFilter(); eqHi.type = 'highshelf'; eqHi.frequency.value = 5500; eqHi.gain.value = -3;
   master.connect(eqLo); eqLo.connect(eqHi); eqHi.connect(earsLP); earsLP.connect(earsG);
   ringO = ctx.createOscillator(); ringO.frequency.value = 4700; ringG = ctx.createGain(); ringG.gain.value = 0;
   const ringO2 = ctx.createOscillator(); ringO2.frequency.value = 4718; ringO.connect(ringG); ringO2.connect(ringG); ringG.connect(comp); ringO.start(); ringO2.start();
   earsG.connect(natural); natural.connect(comp);
-  earsG.connect(pre); pre.connect(mhp); mhp.connect(mpk); mpk.connect(clip); clip.connect(mlp); mlp.connect(mic); mic.connect(comp);
+  earsG.connect(pre); pre.connect(mhp); mhp.connect(mlo); mlo.connect(mpk); mpk.connect(clip); clip.connect(mlp); mlp.connect(mic); mic.connect(comp);
   comp.connect(ctx.destination); setMicStyle(audio.mic);
   noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
   const nd = noiseBuf.getChannelData(0); for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
@@ -151,7 +152,7 @@ export function initAudio() {
   for (let i = 0; i < cd.length; i++) cd[i] = i < nN ? 1 - 2 * i / nN : Math.exp(-(i - nN) / 20) * -0.2;
   // outdoor tail: long, dark, rolling
   const verb = ctx.createConvolver(); verb.buffer = outdoorIR();
-  verbOut = ctx.createGain(); verbOut.gain.value = 0.8; verb.connect(verbOut); verbOut.connect(master);
+  verbOut = ctx.createGain(); verbOut.gain.value = 0.6; verb.connect(verbOut); verbOut.connect(master);
   verbIn = ctx.createGain(); verbIn.connect(verb);
   // indoor room: short and bright
   const room = ctx.createConvolver(); room.buffer = makeIR(0.7, 7, 0.9, [[0.004, 0.6], [0.009, 0.45], [0.014, 0.35], [0.021, 0.25]]);
@@ -188,6 +189,10 @@ export function setVolume(v) { audio.volume = v; if (master) master.gain.value =
 
 // ---------------- the space around the listener: indoors? where are the hills and walls?
 const LIS = { x: 0, y: 0, z: 0, yaw: 0 };
+let refl = 0.5;
+// how quickly a gunshot's own echo dies away here (0 = let it ring out in full)
+const tailFade = (d = 0) => refl > 0.72 ? 0 : 0.1 + refl * 1.1 + Math.min(0.4, d / 900);
+export const reflectivity = () => refl;
 export function setListener(x, y, z, yaw, dt) {
   LIS.x = x; LIS.y = y; LIS.z = z; LIS.yaw = yaw;
   if (!ctx || (envT -= dt) > 0) return;
@@ -214,11 +219,15 @@ export function setListener(x, y, z, yaw, dt) {
     }
   }
   hits.sort((u, v) => u.r - v.r);
+  // how much there is around you to throw sound back: open fields let a shot die away fast, a valley or a street of
+  // buildings keeps it rolling
+  let rf = 0; for (const h of hits) rf += h.hard * 70 / (70 + h.r);
+  refl = Math.max(0.05, Math.min(1, rf / 4)) * (indoor >= 1 ? 0.3 : 1);
   taps.forEach((tp, i) => {
     const h = hits[i];
     if (!h || indoor >= 1) { tp.g.gain.setTargetAtTime(0, t, 0.3); return; }
     tp.d.delayTime.setTargetAtTime(Math.min(3.8, 2 * h.r / 343), t, 0.3);
-    tp.g.gain.setTargetAtTime((0.32 * 60 / (60 + h.r)) * (0.4 + 0.6 * h.hard), t, 0.3);
+    tp.g.gain.setTargetAtTime((0.26 * 60 / (60 + h.r)) * (0.4 + 0.6 * h.hard), t, 0.3);
     tp.f.frequency.setTargetAtTime(600 + 2400 * 50 / (50 + h.r), t, 0.3);
     if (tp.p) tp.p.pan.setTargetAtTime(Math.max(-1, Math.min(1, Math.cos(h.a) * Math.cos(yaw) - Math.sin(h.a) * Math.sin(yaw))), t, 0.3);
   });
@@ -238,11 +247,13 @@ function tone(t, dur, f0, f1, gain, type = 'sine', dest = master) {
   const g = ctx.createGain(); env(g, t, 0.002, gain, dur); o.connect(g); g.connect(dest); o.start(t); o.stop(t + dur + 0.05);
 }
 // play a buffer: direct, plus sends into the tail, the room and the echoes
-function play(t, b, gain, dest, { rate = 1, lp = 0, verb = 0, echo = 0, room = 0 } = {}) {
+function play(t, b, gain, dest, { rate = 1, lp = 0, verb = 0, echo = 0, room = 0, fade = 0 } = {}) {
   const s = ctx.createBufferSource(); s.buffer = b; s.playbackRate.value = rate;
   let n = s;
   if (lp) { const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = lp; f.Q.value = 0.6; n.connect(f); n = f; }
   const g = ctx.createGain(); g.gain.value = gain; n.connect(g); g.connect(dest);
+  // a recording's own tail cut short where there's nothing to echo off
+  if (fade) { g.gain.setValueAtTime(gain, t + 0.16); g.gain.setTargetAtTime(0.0001, t + 0.16, fade); }
   const sendTo = (node, lvl) => { if (lvl > 0.001) { const sg = ctx.createGain(); sg.gain.value = lvl; n.connect(sg); sg.connect(node); } };
   sendTo(verbIn, verb); sendTo(echoIn, echo); sendTo(roomIn, room);
   s.start(t);
@@ -319,7 +330,7 @@ export function sfx(name, opt = {}) {
       const rate = (ws ? ws[1] : 1) * (0.99 + Math.random() * 0.02);
       if (d < 1) {
         const g = Math.min(1.3, 0.55 + L * 0.45);
-        if (rec) play(t, rec, g * (ws[2] || 1), out, { rate, verb: 0.02 * L, echo: 0.12, room: 0.45 });
+        if (rec) play(t, rec, g * (ws[2] || 1), out, { rate, verb: 0.02 * L * refl, echo: 0.12 * refl, room: 0.45, fade: tailFade() });
         else play(t, shotBuffer(cal, supp, false, vari()), g, out, { rate: 0.97 + Math.random() * 0.06, verb: (supp ? 0.03 : 0.08) * L, echo: supp ? 0.1 : 0.25, room: 0.45 });
       } else {
         const v = Math.min(1, Math.pow(10 / (d + 4), 0.9)) * L * (opt.pistol ? 0.7 : 1) * 1.4;
@@ -327,7 +338,7 @@ export function sfx(name, opt = {}) {
         // the same recording, with the air taking the top off and more of the valley's echo the further it is
         const lp = Math.max(300, 18000 * Math.exp(-d / 160));
         const tail = 0.055 * L * Math.min(1, Math.pow(30 / (d + 10), 0.35)), echo = 0.1 * L * Math.min(1, 60 / (d + 20));
-        if (rec) play(t, rec, v * (ws[2] || 1), out, { rate: rate * (1 - Math.min(0.05, d / 8000)), lp, verb: tail * 0.9, echo: echo * 1.1 });
+        if (rec) play(t, rec, v * (ws[2] || 1), out, { rate: rate * (1 - Math.min(0.05, d / 8000)), lp, verb: tail * 0.9 * (0.3 + 0.7 * refl), echo: echo * 1.1 * (0.3 + 0.7 * refl), fade: tailFade(d) });
         else play(t, pick(`far_${cal}`) || shotBuffer(cal, supp, d >= 60, vari()), v, out, { rate: 0.96 + Math.random() * 0.08, lp, verb: tail, echo });
       }
       break;

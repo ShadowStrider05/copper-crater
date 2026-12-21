@@ -5,7 +5,7 @@ import { buildLayout, props, TDM } from './layout.js';
 import { scene, sky, followSun, buildTerrain, buildVegetation, buildProps, updateGrass, resetGrass, updateTargets, updateLOD, wind, gfx, sun } from './world.js';
 import { updatePlayer } from './player.js';
 import { WEAPONS, PRIMARIES, SECONDARIES, PISTOLS, OPTICS, ATTACH, TEAMS, build, loadWeight, weightMul } from './data.js';
-import { actors, makeActor, updateVitals, animate, wep, ammo, speedMul, kill, revive, setLoadout, hooks, updateGibs , HELM_AREAS } from './actors.js';
+import { actors, makeActor, updateVitals, animate, wep, ammo, speedMul, kill, revive, setLoadout, hooks, updateGibs , HELM_AREAS, PLATE_AREAS } from './actors.js';
 import { VM, gunScene, gunCam, equip, updateViewmodel, lookLag, landImpulse, zeroDist, fireMode, zoomOf, scoped, vmCamera } from './viewmodel.js';
 import { updateBullets, bhooks } from './bullets.js';
 import { updateNades, thooks } from './throwables.js';
@@ -313,10 +313,10 @@ function updateHud(dt) {
   setT('stance', ME.downed > 0 ? 'Downed' : P.vault ? (P.vault.kind === 'vault' ? 'Vaulting' : 'Climbing') : P.slide ? 'Sliding' : P.sprinting ? 'Sprinting' : P.inWater > 0.3 ? 'Wading' : { stand: 'Standing', crouch: 'Crouched', prone: 'Prone' }[P.stance] + (VM.rested ? ' · rested' : ''));
   setT('hpN', Math.max(0, Math.ceil(ME.hp)));
   $('hpb').style.width = Math.max(0, ME.hp) + '%'; $('hpb').style.background = ME.hp < 35 ? '#e0603a' : '#e8dccb';
-  $('arb').style.width = ME.armor / 1.5 + '%';
+  $('arb').style.width = ME.armor + '%';
   const wd = [];
   if (ME.bleed > 0.05) wd.push(ME.bleed > 1 ? 'Bleeding heavily' : 'Bleeding');
-  if (ME.legHurt) wd.push('Leg wound'); if (ME.armHurt) wd.push('Arm wound'); { const gone = HELM_AREAS.filter(k => ME.helm && ME.helm[k] <= 0); if (gone.length === 5) wd.push('Helmet wrecked'); else if (gone.length) wd.push('Helmet broken: ' + gone.join(', ')); }
+  if (ME.legHurt) wd.push('Leg wound'); if (ME.armHurt) wd.push('Arm wound'); { const gone = HELM_AREAS.filter(k => ME.helm && ME.helm[k] <= 0); if (gone.length === 5) wd.push('Helmet wrecked'); else if (gone.length) wd.push('Helmet broken: ' + gone.join(', ')); const pg = PLATE_AREAS.filter(k => ME.plates && ME.plates[k] <= 0); if (pg.length) wd.push('Plate broken: ' + pg.join(', ')); }
   setT('wounds', wd.join(' · '));
   $('stam').style.width = P.stamina + '%';
   $('breath').style.width = VM.breath * 100 + '%'; $('breath').style.background = VM.gasp > 0 ? '#e0603a' : '#9fd0e6';
@@ -461,7 +461,8 @@ function concuss(lvl, side) {
   // the world goes dark round the edges and dim, then slowly comes back
   SENSE.daze = Math.max(SENSE.daze, Math.min(1, lvl * 1.15)); SENSE.dazeRate = 0.08 + Math.random() * 0.12;
   shake = Math.min(1.4, shake + lvl * 0.8);
-  if (lvl > 0.38) { const s = side || (Math.random() < 0.5 ? 'L' : 'R'); SENSE['eye' + s] = Math.max(SENSE['eye' + s], Math.min(1, (lvl - 0.2) * 1.9)); SENSE['rate' + s] = Math.random() < 0.5 ? 0.3 + Math.random() * 0.4 : 0.05 + Math.random() * 0.07; }
+  // the eye on the side that took it goes completely black for a moment, then clears slowly
+  if (lvl > 0.3) { const s = side || (Math.random() < 0.5 ? 'L' : 'R'); SENSE['eye' + s] = 1; SENSE['hold' + s] = Math.max(SENSE['hold' + s] || 0, 0.25 + lvl * 0.5); SENSE['rate' + s] = Math.random() < 0.5 ? 0.25 + Math.random() * 0.3 : 0.07 + Math.random() * 0.08; }
 }
 thooks.onConcuss = (lvl, x, z) => concuss(lvl, sideOf(x, z));
 function bloodScreen(k) {
@@ -476,12 +477,12 @@ function updateSenses(dt) {
   const dead = !ME.alive;
   SENSE.black = dead ? Math.min(1, SENSE.black + dt * 2.2) : Math.max(0, SENSE.black - dt * 1.6);
   SENSE.muffle = Math.max(0, SENSE.muffle - dt * SENSE.muffleRate); SENSE.ring = Math.max(0, SENSE.ring - dt * SENSE.ringRate);
-  SENSE.eyeL = Math.max(0, SENSE.eyeL - dt * SENSE.rateL); SENSE.eyeR = Math.max(0, SENSE.eyeR - dt * SENSE.rateR);
+  for (const s of ['L', 'R']) { if ((SENSE['hold' + s] || 0) > 0) SENSE['hold' + s] -= dt; else SENSE['eye' + s] = Math.max(0, SENSE['eye' + s] - dt * SENSE['rate' + s]); }
   SENSE.blur = Math.max(0, SENSE.blur - dt * 0.35); SENSE.daze = Math.max(0, SENSE.daze - dt * SENSE.dazeRate); SENSE.blood = Math.max(0, SENSE.blood - dt * 0.3);
   if (dead) { SENSE.muffle = SENSE.ring = SENSE.eyeL = SENSE.eyeR = SENSE.blur = SENSE.daze = 0; }
   $('daze').style.opacity = Math.min(1, SENSE.daze * 1.2).toFixed(3);
   $('blackout').style.opacity = SENSE.black.toFixed(3);
-  $('eyeL').style.opacity = Math.min(1, SENSE.eyeL * 1.3).toFixed(3); $('eyeR').style.opacity = Math.min(1, SENSE.eyeR * 1.3).toFixed(3);
+  $('eyeL').style.opacity = Math.min(1, SENSE.eyeL ** 0.7).toFixed(3); $('eyeR').style.opacity = Math.min(1, SENSE.eyeR ** 0.7).toFixed(3);
   $('bloodScr').style.opacity = Math.min(0.95, SENSE.blood).toFixed(3);
   const bl = (SENSE.blur > 0.04 ? `blur(${(SENSE.blur * 4.5).toFixed(1)}px) ` : '') + (SENSE.daze > 0.03 ? `brightness(${(1 - SENSE.daze * 0.6).toFixed(2)}) saturate(${(1 - SENSE.daze * 0.5).toFixed(2)})` : '');
   if (cv.style.filter !== bl) cv.style.filter = bl;
@@ -520,7 +521,7 @@ const vctl = {
   get me() { return ME; },
   // who works out where a vehicle goes: its driver's computer (the host's when nobody is driving)
   simulates: v => NET.role === 'client' ? v.seats[0] === ME : !(v.seats[0] && v.seats[0].remote),
-  inputFor: v => v.seats[0] === ME ? VIN : { throttle: 0, steer: 0, brake: !v.seats[0] },
+  inputFor: v => v.seats[0] === ME ? VIN : v.seats[0]?.ai && v.aiInp ? v.aiInp : { throttle: 0, steer: 0, brake: !v.seats[0] },
 };
 const _cd = new THREE.Vector3();
 function vehicleControls(dt) {
@@ -648,6 +649,8 @@ function frame(now) {
         else if (e.type === 'land') { sfx('land', e); landImpulse(e.speed); }
         else if (e.type === 'jump') sfx('jump');
         else if (e.type === 'slide') sfx('slide');
+        else if (e.type === 'dive') sfx('jump');
+        else if (e.type === 'diveland') { sfx('land', { speed: 7 }); sfx('slide'); landImpulse(7); shake = Math.min(1.2, shake + 0.5); }
         else if (e.type === 'vault' || e.type === 'mantle') sfx('vault');
       }
       // zone limits

@@ -1,7 +1,7 @@
 // Game modes: firing range, Team Deathmatch, and Frontline (six capture points, lives, squad-leader spawns).
 import { actors, makeActor, spawnActor, hooks, kill, wep, setLoadout, NETF, clearBodies } from './actors.js';
 import { spawnVehicle, clearVehicles, vehicleSpot } from './vehicles.js';
-import { Brain, aiCfg, clearIntel, intel, aiClock } from './ai.js';
+import { Brain, aiCfg, clearIntel, intel, aiClock, crewVehicles } from './ai.js';
 import { bhooks } from './bullets.js';
 import { thooks, nades } from './throwables.js';
 import { SPAWN, TDM, FRONT, pickArena } from './layout.js';
@@ -11,6 +11,7 @@ import { NAMES, RANKS, TEAMS } from './data.js';
 import { buildPoints, clearPoints, setPointState, makeRallyMesh, removeMesh } from './objviz.js';
 import { sfx } from './audio.js';
 import { buildFine } from './nav.js';
+import { clearVnav } from './vnav.js';
 import { learnStart, learnKill, learnEnd, tacticResult, roleMix } from './learn.js';
 
 export const GAME = { mode: 'range', state: 'play', score: { A: 0, B: 0 }, limit: 40, time: 600, feed: [], deathInfo: null, respawnT: 0, msg: null, teamSize: 8, front: null, clock: 0 };
@@ -61,7 +62,7 @@ const yawTo = (x, z, tx, tz) => Math.atan2(-(tx - x), -(tz - z));
 function zoneCenter() { const z = zoneOf(); return { x: (z.x0 + z.x1) / 2, z: (z.z0 + z.z1) / 2 }; }
 
 function resetWorld() {
-  clearVehicles(); clearBodies();
+  clearVehicles(); clearBodies(); clearVnav();
   for (const n of nades.splice(0)) n.m.parent?.remove(n.m);
   for (const a of actors) if (a !== player) a.body.root.parent?.remove(a.body.root);
   actors.splice(0, actors.length, player);
@@ -90,9 +91,21 @@ function spawnAI(a, x, z, yaw) { if (a.remote) { spawnActor(a, x, z, yaw); retur
 // ---------------- range
 export function startRange() { resetWorld(); GAME.mode = 'range'; player.team = 'A'; respawnAt(SPAWN.x, SPAWN.z, SPAWN.yaw); if (!NETF.client) { const s = vehicleSpot(SPAWN.x + 14, SPAWN.z + 14, 20); spawnVehicle('A', s.x, s.z, SPAWN.yaw); } }
 // one vehicle for each side at the start of every match, near where that side starts
+// four 4x4s for each side at the start of every match
 function teamVehicles(spots, face) {
   if (NETF.client) return;
-  for (const t of ['A', 'B']) { const c = spots[t], s = vehicleSpot(c.x, c.z, 34); spawnVehicle(t, s.x, s.z, yawTo(s.x, s.z, face.x, face.z)); }
+  for (const t of ['A', 'B']) {
+    const c = spots[t], placed = [];
+    for (let k = 0; k < 4; k++) {
+      let s = null;
+      for (let tries = 0; tries < 12 && !s; tries++) {
+        const a = Math.random() * Math.PI * 2, r = 14 + tries * 4, q = vehicleSpot(c.x + Math.cos(a) * r, c.z + Math.sin(a) * r, 26);
+        if (placed.every(o => Math.hypot(o.x - q.x, o.z - q.z) > 8)) s = q;
+      }
+      if (!s) continue;
+      placed.push(s); spawnVehicle(t, s.x, s.z, yawTo(s.x, s.z, face.x, face.z));
+    }
+  }
 }
 
 // ---------------- TDM
@@ -108,6 +121,7 @@ export function startTDM(opts = {}) {
   const c = zoneCenter();
   teamVehicles(TDM.spawn, c);
   for (const a of actors) if (a !== player) { const s = freeSpot(TDM.spawn[a.team]); spawnAI(a, s.x, s.z, yawTo(s.x, s.z, c.x, c.z)); }
+  if (!NETF.client) crewVehicles(true);
   respawnPlayer();
 }
 
@@ -153,6 +167,7 @@ export function castVote(choiceId) {
     if (a === player) respawnAt(s.x, s.z, yawTo(s.x, s.z, tgt.x, tgt.z));
     else spawnAI(a, s.x, s.z, yawTo(s.x, s.z, tgt.x, tgt.z));
   }
+  if (!NETF.client) crewVehicles(true);
   feed({ info: `${leader === player ? 'You are' : leader.name + ' is'} squad leader`, t: 8 });
   return leader;
 }

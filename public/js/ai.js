@@ -5,14 +5,16 @@ import { segment, isFree, near } from './collide.js';
 import { heightAt, grassCover } from './terrain.js';
 import { bushes, trees } from './layout.js';
 import { updatePlayer } from './player.js';
-import { actors, eyePos, wep, ammo, startAction, revive, speedMul, hitSpheres } from './actors.js';
+import { actors, eyePos, wep, ammo, startAction, revive, speedMul, hitSpheres, chestPos } from './actors.js';
 import { fireBullet } from './bullets.js';
 import { zeroFor, OPTICS } from './data.js';
 import { inSmoke, puff } from './fx.js';
-import { throwNade, throwPower, fireRocket } from './throwables.js';
+import { throwNade, throwPower, fireRocket, projAim } from './throwables.js';
+import { vehicles, aimGun, fireGun, muzzleOf, enterSeat, leaveSeat, freeSeat, nearestVehicle, localOf } from './vehicles.js';
 import { findPath, vaultAt, inFine } from './nav.js';
+import { vehiclePath } from './vnav.js';
 import { sfx } from './audio.js';
-import { chooseTactic, tacticResult, watched, threatNear, danger, hotSpot, learnTick } from './learn.js';
+import { chooseTactic, tacticResult, watched, threatNear, danger, hotSpot, learnTick, wclass, band } from './learn.js';
 
 export const intel = { A: new Map(), B: new Map() };
 export const aiCfg = { skill: 1, listener: null, zone: null, goals: [], goalFor: null, onLeader: null };
@@ -160,6 +162,14 @@ export class Brain {
       if (ammo(a).mag < wep(a).mag * 0.4 && ammo(a).reserve > 0 && !this.reload) this.startReload();
     }
     if (a.leader && aiCfg.onLeader) aiCfg.onLeader(a, this);
+    if (this.board) {
+      const b = this.board, v = b.v;
+      if (!v.alive || clock > b.until || this.tVis) this.board = null;
+      else {
+        if (nearestVehicle(a, 3.2) === v) { const i = v.seats[b.seat] ? freeSeat(v) : b.seat; if (i >= 0 && enterSeat(a, v, i)) { this.board = null; this.ridingSince = clock; return; } this.board = null; }
+        else { this.state = 'advance'; this.goal = { x: v.x, z: v.z, key: 'board' }; return; }
+      }
+    }
     if (!this.tVis || a.role === 'medic') {
       let best = null, bd = (a.role === 'medic' ? 70 : 35) * (this.obj && !this.obj.push ? 0.5 : 1);
       for (const f of actors) if (f.team === a.team && f.alive && f.downed > 0 && f !== a && (!f.revivedBy || f.revivedBy === a)) { const d = Math.hypot(f.p.x - p.x, f.p.z - p.z); if (d < bd) { bd = d; best = f; } }
@@ -175,7 +185,16 @@ export class Brain {
         // a new fight: choose how to take it, from what has been working. A long fight that came to nothing counts as a draw.
         if (this.tac && clock - this.tac.t0 > 20) tacticResult(a, this.tac, 0);
         const canNade = a.eq.frag > 0 && this.nadeT <= 0 && d > 12 && d < 38;
-        const c = chooseTactic(a, d, canNade);
+        // work as a team: if someone is already moving on this enemy, pin them down; if two are already firing, go round
+        let moving = 0, fixing = 0;
+        for (const f of actors) {
+          if (f === a || !f.alive || f.team !== a.team || f.ai?.tac?.target !== t || Math.hypot(f.p.x - p.x, f.p.z - p.z) > 70) continue;
+          const ft = f.ai.tac.t; if (ft === 'flank' || ft === 'push') moving++; else if (ft === 'cover' || ft === 'hold') fixing++;
+        }
+        const key = wclass(a) + band(d);
+        const c = moving && Math.random() < 0.75 ? { key, t: key.startsWith('dmr') || key.startsWith('mg') ? 'hold' : 'cover' }
+          : fixing >= 2 && !moving && Math.random() < 0.7 ? { key, t: key.startsWith('sg') || key.startsWith('smg') ? 'push' : 'flank' }
+          : chooseTactic(a, d, canNade);
         this.tac = { ...c, target: t, t0: clock, fp: null, done: false };
         if (c.t === 'nade') this.throwFrag(t.p, d);
         if (c.t === 'flank') {
@@ -317,6 +336,7 @@ export class Brain {
   // ---- every frame
   update(dt) {
     const a = this.a, p = a.p;
+    if (a.veh) return this.ride(dt);
     this.thinkT -= dt; this.decideT -= dt; this.nadeT -= dt; this.alert = Math.max(0, this.alert - dt * 0.03);
     if (a.fireT > 0) a.fireT -= dt;
     if (this.thinkT <= 0 && perceiveBudget > 0) { perceiveBudget--; const dtp = 0.25 - this.thinkT; this.thinkT = 0.25; this.perceive(Math.min(0.5, dtp)); }
@@ -396,6 +416,8 @@ export class Brain {
       }
       if (!tv && !flanking) {
         const k = intel[a.team].get(t.id);
+        // keep their heads down while a teammate moves on them
+        if (k && clock - k.t < 4 && (tt === 'cover' || tt === 'hold') && !this.reload && actors.some(f => f !== a && f.alive && f.team === a.team && f.ai?.tac?.target === t && (f.ai.tac.t === 'flank' || f.ai.tac.t === 'push'))) this.suppress(dt, k);
         if (k && clock - k.t > 2.5) moveTo = this.obj && !this.obj.push ? (Math.hypot(k.x - this.obj.x, k.z - this.obj.z) < 30 ? k : this.obj) : k;
         if (this.cover && clock - this.lastSeen > 3) this.cover = null;
         stance = 'crouch';
@@ -450,9 +472,91 @@ export class Brain {
     this.vaultYaw = undefined;
     const ev = updatePlayer(p, inp, dt);
     for (const e of ev) if (e.type === 'step' && aiCfg.listener) { const L = aiCfg.listener, d = Math.hypot(L.x - p.x, L.z - p.z); if (d < 30) sfx('step', { ...e, loud: e.loud * Math.max(0, 1 - d / 30) * 0.9 }); }
-    if (tv && !this.far && !this.reload && !a.action && !p.sprinting && !p.vault) this.shoot(dt, t);
+    if (tv && !this.far && !this.reload && !a.action && !p.sprinting && !p.vault && !p.stanceBusy) this.shoot(dt, t);
     else this.burst = 0;
     if (ammo(a).mag <= 0 && !this.reload) this.startReload();
+  }
+
+  // suppressing fire at where an enemy was last seen
+  suppress(dt, k) {
+    const a = this.a, w = wep(a), am = ammo(a);
+    this.cool = (this.cool || 0) - dt; if (this.cool > 0 || am.mag <= 0 || w.def.bolt || w.def.pump || w.launcher) return;
+    const eye = eyePos(a, _e), tx = k.x + (Math.random() - .5) * 3, tz = k.z + (Math.random() - .5) * 3, ty = heightAt(tx, tz) + 0.6 + Math.random();
+    const dir = _v.set(tx - eye.x, ty - eye.y, tz - eye.z); const dist = dir.length(); dir.normalize();
+    if (Math.abs(angDiff(yawTo(dir.x, dir.z), this.aimYaw)) > 0.25) return;
+    dir.y += zeroFor(Math.max(25, Math.round(dist / 25) * 25), 0, w.v0, w.drag); dir.normalize();
+    const o = eye.clone().addScaledVector(dir, 0.6);
+    fireBullet(a, o, dir.clone(), w); am.mag--; a.fireT = 0.7;
+    const L = aiCfg.listener; if (L) { const ld = Math.hypot(L.x - o.x, L.z - o.z); sfx('shot', { cal: w.def.cal, wid: w.id, loud: w.loud, dist: Math.max(1, ld), delay: ld / 343, at: o, pistol: !!w.def.pistol }); }
+    this.cool = (this.burstN = ((this.burstN || 0) + 1) % 4) ? 60 / w.rpm * 1.4 : 0.6 + Math.random() * 0.8;
+  }
+
+  // ---- in a vehicle: drive it, man its gun, or ride along
+  ride(dt) {
+    const a = this.a, v = a.veh.v, seat = a.veh.seat;
+    this.thinkT -= dt; this.decideT -= dt; if (a.fireT > 0) a.fireT -= dt;
+    if (this.thinkT <= 0 && perceiveBudget > 0) { perceiveBudget--; this.thinkT = 0.25; this.perceive(0.25); }
+    const t = this.target, tv = this.tVis && t && t.alive;
+    if (seat === 1) {
+      let fire = false;
+      if (tv) {
+        const c = chestPos(t, _t); aimGun(v, c.x, c.y, c.z, dt);
+        if (this.reactT > 0) this.reactT -= dt;
+        const o = muzzleOf(v), dir = _v.set(c.x - o.x, c.y - o.y, c.z - o.z).normalize();
+        const Y = v.yaw + v.mg.yaw, P = v.mg.pitch + v.pitch, g = _t.set(-Math.sin(Y) * Math.cos(P), Math.sin(P), -Math.cos(Y) * Math.cos(P));
+        if (this.reactT <= 0 && g.dot(dir) > 0.992) {
+          this.mgGap = (this.mgGap || 0) - dt;
+          if ((this.mgBurst || 0) > 0) fire = true; else if (this.mgGap <= 0) { this.mgBurst = 0.4 + Math.random() * 0.8; this.mgGap = 0.4 + Math.random() * 0.7; }
+          if (fire) this.mgBurst -= dt;
+        }
+      }
+      if (fireGun(v, a, dt, fire)) {
+        a.fireT = 0.7;
+        const L = aiCfg.listener, o = muzzleOf(v);
+        if (L) { const ld = Math.hypot(L.x - o.x, L.z - o.z); sfx('shot', { cal: '7.62', wid: 'l240', loud: 1.25, dist: Math.max(1, ld), delay: ld / 343, at: { x: o.x, y: o.y, z: o.z } }); }
+      }
+    }
+    if (seat === 0) this.driveVehicle(dt);
+    // told to get out (stopped at the destination, or under fire), or the ride has gone on too long
+    if (this.dismount || (seat !== 1 && clock - (this.ridingSince || clock) > 150)) {
+      this.dismount = false;
+      if (Math.abs(v.speed) < 2.5) { leaveSeat(a); this.route = null; this.goal = null; this.state = 'advance'; this.decideT = 0; v.aiCd = clock + 30; }
+    }
+  }
+  driveVehicle(dt) {
+    const a = this.a, v = a.veh.v, inp = v.aiInp || (v.aiInp = { throttle: 0, steer: 0, brake: false });
+    this.dT = (this.dT || 0) - dt;
+    if (this.dT <= 0) { this.dT = 2; this.dest = vehicleDest(a, this); }
+    const dest = this.dest, t = this.target, tv = this.tVis && t && t.alive;
+    const close = tv && Math.hypot(t.p.x - v.x, t.p.z - v.z) < 50;
+    const park = () => {
+      inp.throttle = 0; inp.steer = 0; inp.brake = true;
+      if (Math.abs(v.speed) < 1.5) for (let i = 0; i < 4; i++) { const o = v.seats[i]; if (o?.ai && i !== 1) o.ai.dismount = true; }
+    };
+    if (!dest || close || v.hp < 300) return park();
+    // wait for the rest of the crew to climb in
+    if (clock - (this.ridingSince || 0) < 25 && actors.some(o => o.alive && o.ai?.board?.v === v)) { inp.throttle = 0; inp.steer = 0; inp.brake = true; return; }
+    if (this.vprog === undefined || clock - this.vprogT > 12) { if (this.vprog !== undefined && Math.hypot(v.x - this.vprogX, v.z - this.vprogZ) < 8) this.vfail = (this.vfail || 0) + 1; this.vprogX = v.x; this.vprogZ = v.z; this.vprogT = clock; this.vprog = 1; }
+    const d = Math.hypot(dest.x - v.x, dest.z - v.z);
+    if (d < dest.stop) return park();
+    // follow a route, looking well ahead
+    const r = this.vroute;
+    if (!r || clock - r.t > 20 || Math.hypot(r.tx - dest.x, r.tz - dest.z) > 25) {
+      if (pathBudget > 0) { pathBudget--; const path = vehiclePath(v.x, v.z, dest.x, dest.z); if (!path) this.vfail = (this.vfail || 0) + 1; this.vroute = { pts: path || [dest], i: 0, t: clock, tx: dest.x, tz: dest.z }; }
+    }
+    const R = this.vroute; let wp = dest;
+    if (R) { while (R.i < R.pts.length - 1 && Math.hypot(R.pts[R.i].x - v.x, R.pts[R.i].z - v.z) < 7) R.i++; wp = R.pts[Math.min(R.i, R.pts.length - 1)]; }
+    const l = localOf(v, wp.x, wp.z), ang = Math.atan2(l.x, -l.z);
+    // stuck against something: back up and turn the other way
+    this.vstuck = Math.abs(v.speed) < 1 && inp.throttle > 0.3 ? (this.vstuck || 0) + dt : 0;
+    if (this.vstuck > 2.5) { this.vrev = 1.8; this.vstuck = 0; this.vroute = null; this.vfail = (this.vfail || 0) + 1; }
+    // no way through: everyone out, the gunner stays on the gun
+    if (this.vfail >= 4) { this.vfail = 0; this.dest = null; v.aiCd = clock + 90; return park(); }
+    if (this.vrev > 0) { this.vrev -= dt; inp.throttle = -1; inp.steer = ang > 0 ? -1 : 1; inp.brake = false; return; }
+    inp.steer = Math.max(-1, Math.min(1, ang * 1.8));
+    const limit = d < 60 ? 7 : Math.abs(ang) > 0.6 ? 7 : 14;
+    inp.throttle = v.speed > limit ? 0 : Math.abs(ang) > 1.4 ? 0.35 : 1 - Math.abs(ang) * 0.4;
+    inp.brake = v.speed > limit + 3;
   }
 
   // aim at whatever part of the target we can actually see
@@ -485,8 +589,14 @@ export class Brain {
     const o = eye.clone().addScaledVector(dir, 0.6);
     const li = a.weps.findIndex(x => x.launcher);
     this.rocketCd = (this.rocketCd || 0);
-    if (li >= 0 && a.ammo[li].mag + a.ammo[li].reserve > 0 && clock > this.rocketCd && d > 30 && d < 220 && (t.p.stance !== 'stand' || Math.random() < 0.3)) {
-      const L = a.weps[li], rd = aim.clone().sub(eye).normalize(); rd.y += L.cal.rocket ? 0.004 + d * 0.00004 : zeroFor(Math.max(25, Math.round(d / 25) * 25), 0, L.v0, 0); rd.normalize();
+    const tveh = t.veh?.v;
+    if (li >= 0 && a.ammo[li].mag + a.ammo[li].reserve > 0 && clock > this.rocketCd && d > (tveh ? 14 : 30) && d < (tveh ? 300 : 230) && (tveh || t.p.stance !== 'stand' || Math.random() < 0.3)) {
+      const L = a.weps[li];
+      // aim low at a soldier so the blast catches them even on a near miss; at the middle of a vehicle; lead what's moving
+      const tp = tveh ? { x: tveh.x, y: tveh.y + 0.9, z: tveh.z } : { x: t.p.x, y: t.p.y + (t.p.stance === 'prone' ? 0.15 : 0.45), z: t.p.z };
+      const tvx = tveh ? -Math.sin(tveh.yaw) * tveh.speed : t.p.vx, tvz = tveh ? -Math.cos(tveh.yaw) * tveh.speed : t.p.vz;
+      const rd = projAim(o, tp, L, tvx * 0.9, tvz * 0.9);
+      const e = 0.012 / aiCfg.skill * (1 + a.supp); rd.x += (Math.random() - .5) * e; rd.y += (Math.random() - .5) * e * 0.6; rd.z += (Math.random() - .5) * e; rd.normalize();
       fireRocket(a, o.clone().addScaledVector(rd, 0.6), rd, L);
       const am2 = a.ammo[li]; if (am2.mag > 0) am2.mag--; else am2.reserve--;
       this.rocketCd = clock + 10 + Math.random() * 8; a.fireT = 1;
@@ -530,6 +640,43 @@ export class Brain {
   }
 }
 
+// where a bot driver takes the vehicle: Frontline attackers to the active point, defenders stay put;
+// in TDM towards the nearest known enemy, or the middle of the area
+function vehicleDest(a, br) {
+  if (aiCfg.goalFor) { const g = aiCfg.goalFor(a, br); return g && g.push ? { x: g.x, z: g.z, stop: 65 } : null; }
+  const k = br.knownThreat(); if (k) return { x: k.x, z: k.z, stop: 80 };
+  const z = aiCfg.zone; if (z) { const cx = (z.x0 + z.x1) / 2, cz = (z.z0 + z.z1) / 2; return { x: cx, z: cz, stop: 45 }; }
+  return null;
+}
+// send bots to man the team's vehicles: at the start a driver, gunner and a passenger each (no more than 60% of the team);
+// later, an idle pair takes an empty one that's far from the fighting
+export function crewVehicles(initial = false) {
+  crewPass(initial, false);
+  if (initial) crewPass(true, true); // then passengers, if there are bots to spare
+}
+function crewPass(initial, passengers) {
+  const used = { A: 0, B: 0 }, bots = { A: 0, B: 0 };
+  for (const a of actors) if (a.ai && a.alive) { bots[a.team]++; if (a.veh || a.ai.board) used[a.team]++; }
+  for (const v of vehicles) {
+    if (!v.alive || clock < (v.aiCd || 0)) continue;
+    if (v.seats.some(s => s && !s.ai)) continue; // a person is in it: theirs to use
+    if (!initial && v.seats[0]) continue;
+    if (passengers && !v.seats[0] && !actors.some(a => a.ai?.board?.v === v && a.ai.board.seat === 0)) continue;
+    const lead = actors.find(a => a.ai && a.alive && a.team === v.team);
+    if (!lead) continue;
+    const dest = vehicleDest(lead, lead.ai);
+    if (!initial && (!dest || Math.hypot(dest.x - v.x, dest.z - v.z) < 150)) continue;
+    const seats = passengers ? (dest ? [2, 3] : []) : !dest ? [1] : [0, 1];
+    const crew = actors.filter(a => a.ai && a.alive && a.team === v.team && !a.veh && !a.ai.board && !a.ai.tVis && a.downed <= 0 && !a.leader && Math.hypot(a.p.x - v.x, a.p.z - v.z) < (initial ? 70 : 40))
+      .sort((x, y) => Math.hypot(x.p.x - v.x, x.p.z - v.z) - Math.hypot(y.p.x - v.x, y.p.z - v.z));
+    let k = 0;
+    for (const s of seats) {
+      if (v.seats[s] || actors.some(a => a.ai?.board?.v === v && a.ai.board.seat === s) || used[v.team] >= Math.max(2, Math.floor(bots[v.team] * 0.6))) continue;
+      const b = crew[k++]; if (!b) break;
+      b.ai.board = { v, seat: s, until: clock + 35 }; used[v.team]++;
+    }
+  }
+}
 function engageRange(a) {
   const w = wep(a);
   if (w.cal.pellets) return 40;
@@ -541,7 +688,8 @@ function engageRange(a) {
 export function panOf(L, o) { const dx = o.x - L.x, dz = o.z - L.z, d = Math.hypot(dx, dz) || 1; return Math.max(-1, Math.min(1, (dx * Math.cos(L.yaw) - dz * Math.sin(L.yaw)) / d)); }
 function at(a, delay = 0) { const L = aiCfg.listener; if (!L) return { delay, vol: 0 }; const d = Math.hypot(L.x - a.p.x, L.z - a.p.z); return { delay, vol: Math.max(0, 1 - d / 25), at: { x: a.p.x, y: a.p.y + 0.3, z: a.p.z }, cheap: true }; }
 let perceiveBudget = 0, pathBudget = 0;
-export function tickAI(dt) { clock += dt; learnTick(dt); perceiveBudget = 4; pathBudget = 1; for (const a of actors) if (a.ai && a.alive) a.ai.update(dt); } // at most 4 soldiers look around per frame
+let crewT = 0;
+export function tickAI(dt) { clock += dt; learnTick(dt); if ((crewT -= dt) <= 0) { crewT = 8; crewVehicles(false); } perceiveBudget = 4; pathBudget = 1; for (const a of actors) if (a.ai && a.alive) a.ai.update(dt); } // at most 4 soldiers look around per frame
 export function clearIntel() { intel.A.clear(); intel.B.clear(); clock = 0; }
 export function aiClock() { return clock; }
 // enemies your side has actually seen in the last few seconds (for the map)

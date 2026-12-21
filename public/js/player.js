@@ -15,15 +15,19 @@ export function makePlayer(x, z, yaw = 0) {
     x, y: heightAt(x, z), z, vx: 0, vy: 0, vz: 0, yaw, pitch: 0,
     stance: 'stand', h: 1.8, eye: 1.64, onGround: true, sprinting: false,
     stamina: 100, staminaWait: 0, slide: null, vault: null,
-    lean: 0, leanBlocked: false, stepAcc: 0, inWater: 0, outOfBounds: 0, stanceT: 0,
+    lean: 0, leanBlocked: false, stepAcc: 0, inWater: 0, outOfBounds: 0, stanceT: 0, trans: null, dive: null, stanceBusy: false,
   };
 }
 
-function setStance(p, s) {
+// changing stance takes time: dropping to the ground or getting up from it is slow, crouching is quick
+const TRANS = { 'stand>crouch': 0.32, 'crouch>stand': 0.36, 'crouch>prone': 0.7, 'prone>crouch': 0.75, 'stand>prone': 0.95, 'prone>stand': 1.1 };
+function setStance(p, s, dur) {
   if (s === p.stance) return true;
   const need = STANCE[s].h;
   if (need > p.h + 0.01 && !isFree(p.x, p.z, R * 0.9, p.y + STEP_UP, p.y + need)) return false;
-  p.stance = s; p.stanceT = 0.25; return true;
+  const d = dur ?? TRANS[p.stance + '>' + s] ?? 0.4;
+  p.trans = { t: 0, dur: d, h0: p.h, e0: p.eye, prone: s === 'prone' || p.stance === 'prone' };
+  p.stance = s; p.stanceT = d; return true;
 }
 
 function startVault(p, ev) {
@@ -88,10 +92,19 @@ export function updatePlayer(p, inp, dt) {
 
   if (inp.downed) { p.stance = 'prone'; p.slide = null; inp = { f: inp.f, b: inp.b, l: inp.l, r: inp.r, speedMul: 0.45 }; }
   // ---- stance input
-  if (inp.pronePressed) {
+  if (inp.pronePressed && !p.dive) {
     if (p.slide) p.slide = null;
-    setStance(p, p.stance === 'prone' ? 'stand' : 'prone') || setStance(p, 'crouch');
+    // sprinting: throw yourself forward onto the ground
+    if (p.sprinting && p.onGround && p.stance === 'stand' && p.stamina > 10) {
+      const sp = Math.hypot(p.vx, p.vz) || 1;
+      p.dive = { t: 0, dx: p.vx / sp, dz: p.vz / sp, v: Math.max(5.5, sp * 0.95), landed: false };
+      p.vy = 2.4; p.onGround = false; p.stamina -= 10; p.staminaWait = 0.8; p.sprinting = false;
+      setStance(p, 'prone', 0.5); ev.push({ type: 'dive' });
+    } else setStance(p, p.stance === 'prone' ? 'stand' : 'prone') || setStance(p, 'crouch');
   }
+  // the dive: no control until you've hit the ground and slid to a stop
+  if (p.dive) inp = { speedMul: 0 };
+  p.stanceBusy = !!p.dive || (p.stanceT > 0.08 && !!p.trans?.prone);
   if (inp.crouchPressed) {
     if (p.sprinting && p.onGround && p.stance === 'stand' && Math.hypot(p.vx, p.vz) > 5 && p.stamina > 10) {
       const sp = Math.hypot(p.vx, p.vz);
@@ -122,6 +135,7 @@ export function updatePlayer(p, inp, dt) {
   if (inp.walk) speed = Math.min(speed, 1.6);
   speed *= inp.speedMul ?? 1;
   if (p.stamina < 15 && !p.sprinting) speed *= 0.9;
+  if (p.stanceBusy) speed *= 0.2; // getting down or up off the ground
 
   // water slows you down
   const depth = WATER - heightAt(p.x, p.z);
@@ -143,7 +157,14 @@ export function updatePlayer(p, inp, dt) {
   if (inp.holdingBreath) p.staminaWait = Math.max(p.staminaWait, 0.3);
 
   // ---- slide or normal velocity
-  if (p.slide) {
+  if (p.dive) {
+    const dv = p.dive; dv.t += dt;
+    if (!dv.landed && p.onGround && dv.t > 0.12) { dv.landed = true; ev.push({ type: 'diveland', speed: dv.v }); }
+    if (dv.landed) dv.v = Math.max(0, dv.v - 14 * dt);
+    p.vx = dv.dx * dv.v; p.vz = dv.dz * dv.v;
+    if (dv.landed && dv.v <= 0.2) p.dive = null;
+    if (dv.t > 1.6) p.dive = null;
+  } else if (p.slide) {
     const sl = p.slide; sl.t += dt;
     const downhill = -(sl.dx * n.x + sl.dz * n.z); // positive when sliding uphill
     sl.v -= (3.6 + downhill * 14) * dt;
@@ -218,8 +239,15 @@ function surfaceUnder(p) {
 }
 
 function lerpHeight(p, dt) {
-  const st = STANCE[p.stance];
-  p.h += (st.h - p.h) * Math.min(1, dt * 10);
-  p.eye += (st.eye - p.eye) * Math.min(1, dt * 10);
+  const st = STANCE[p.stance], tr = p.trans;
+  if (tr && !p.slide) {
+    // eased: slow to start, quick in the middle, settling at the end
+    tr.t += dt; const k = Math.min(1, tr.t / tr.dur), e = k * k * (3 - 2 * k);
+    p.h = tr.h0 + (st.h - tr.h0) * e; p.eye = tr.e0 + (st.eye - tr.e0) * e;
+    if (k >= 1) p.trans = null;
+  } else {
+    p.h += (st.h - p.h) * Math.min(1, dt * 10);
+    p.eye += (st.eye - p.eye) * Math.min(1, dt * 10);
+  }
   p.stanceT = Math.max(0, p.stanceT - dt);
 }

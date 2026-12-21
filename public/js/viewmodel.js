@@ -162,7 +162,7 @@ function checkRest(a, cam) {
 // ---------------- per-frame
 export function updateViewmodel(a, dt, cam, inp, out) {
   const p = a.p, w = wep(a), am = ammo(a);
-  const busy = !!p.vault || a.downed > 0 || !a.alive;
+  const busy = !!p.vault || a.downed > 0 || !a.alive || !!p.stanceBusy;
   VM.cool -= dt; VM.sinceShot += dt;
   // weapon switch
   if (!busy && VM.switchT <= 0 && VM.throwT <= 0 && !a.action) {

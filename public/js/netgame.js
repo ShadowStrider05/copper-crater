@@ -3,7 +3,7 @@
 // sends back where everyone is about 15 times a second. Joiners also fly every bullet and grenade locally so
 // tracers, impacts, cracks and blasts look and sound right, but only the host's copies can hurt anyone.
 import * as THREE from 'three';
-import { actors, makeActor, spawnActor, hooks, NETF, defaultLoadout, startAction, revive, kill, sever, HELM_AREAS } from './actors.js';
+import { actors, makeActor, spawnActor, hooks, NETF, defaultLoadout, startAction, revive, kill, sever, HELM_AREAS, PLATE_AREAS, ragdollNet } from './actors.js';
 import { bhooks, fireBullet } from './bullets.js';
 import { thooks, throwNade, fireRocket } from './throwables.js';
 import { GAME, startNetClient, spawnRemote, placeRally, startRange, ATT_LIVES, DEF_LIVES, HOLD, respawnAt } from './mode.js';
@@ -178,7 +178,7 @@ function gameState() {
     f: F ? { a: F.active, p: F.points.map(q => [Math.round(q.held * 10) / 10, q.status, q.att, q.def]), r: F.rallies.map(r => [r2(r.x), r2(r.z), r.n]), L: F.leader?.id || 0, cd: Math.round(F.rallyCd) } : null };
 }
 function vitals(a) {
-  return { hp: Math.round(a.hp * 10) / 10, ar: Math.round(a.armor), bl: r2(a.bleed), al: a.alive ? 1 : 0, dn: r2(a.downed), hm: Math.round(a.helmet * 100) / 100, hz: HELM_AREAS.reduce((m, k, i) => m | ((a.helm?.[k] ?? 1) <= 0 ? 1 << i : 0), 0), lh: a.legHurt ? 1 : 0, ah: a.armHurt ? 1 : 0,
+  return { hp: Math.round(a.hp * 10) / 10, ar: Math.round(a.armor), bl: r2(a.bleed), al: a.alive ? 1 : 0, dn: r2(a.downed), hm: Math.round(a.helmet * 100) / 100, pz: PLATE_AREAS.reduce((m, k, i) => m | ((a.plates?.[k] ?? 1) <= 0 ? 1 << i : 0), 0), hz: HELM_AREAS.reduce((m, k, i) => m | ((a.helm?.[k] ?? 1) <= 0 ? 1 << i : 0), 0), lh: a.legHurt ? 1 : 0, ah: a.armHurt ? 1 : 0,
     li: Number.isFinite(a.lives) ? a.lives : -1, eq: a.eq, sp: r2(a.supp), ss: a.spawnSeq || 0 };
 }
 function hostTick(dt) {
@@ -353,7 +353,7 @@ function applyGame(g) {
 }
 function applyMe(v) {
   const wasDown = ME.downed > 0;
-  ME.hp = v.hp; ME.armor = v.ar; ME.bleed = v.bl; ME.helmet = v.hm; ME.helm = Object.fromEntries(HELM_AREAS.map((k, i) => [k, (v.hz | 0) & (1 << i) ? 0 : 1])); ME.legHurt = v.lh; ME.armHurt = v.ah; ME.supp = Math.max(ME.supp, v.sp);
+  ME.hp = v.hp; ME.armor = v.ar; ME.bleed = v.bl; ME.helmet = v.hm; ME.helm = Object.fromEntries(HELM_AREAS.map((k, i) => [k, (v.hz | 0) & (1 << i) ? 0 : 1])); ME.plates = Object.fromEntries(PLATE_AREAS.map((k, i) => [k, (v.pz | 0) & (1 << i) ? 0 : 1])); ME.legHurt = v.lh; ME.armHurt = v.ah; ME.supp = Math.max(ME.supp, v.sp);
   ME.lives = v.li === -1 ? Infinity : v.li;
   if (v.eq && typeof v.eq === 'object') for (const k of ['frag', 'smoke', 'bandage', 'medkit', 'plate']) if (typeof v.eq[k] === 'number') ME.eq[k] = v.eq[k];
   if (!v.al && ME.alive && v.ss === NET.ss) { ME.alive = false; ME.deadT = 0; ME.downed = 0; if (GAME.respawnT <= 0) GAME.respawnT = 5; }
@@ -376,7 +376,7 @@ function placePuppets(dt) {
     const f = (t < 0.5 ? a1 : a2)[11], alive = !!(f & 1);
     const p = a.p;
     if (alive && !a.alive) { spawnActor(a, a2[1], a2[3], a2[4]); }
-    if (!alive && a.alive) { a.alive = false; a.deadT = 0; if (a.anim) { a.anim.fall = 0.001; a.anim.fallDir = Math.random() < 0.5 ? 1 : -1; } }
+    if (!alive && a.alive) { a.alive = false; a.deadT = 0; if (a.anim) { a.anim.fall = 0.001; a.anim.fallDir = Math.random() < 0.5 ? 1 : -1; } ragdollNet(a); }
     if (!a.alive) { a.deadT += dt; continue; }
     p.x = L(1); p.y = L(2); p.z = L(3); p.yaw = lerpAng(a1[4], a2[4], t); a.netPitch = L(5); p.h = L(6); p.eye = L(7); p.lean = L(8); p.vx = L(9); p.vz = L(10);
     p.sprinting = !!(f & 4); p.stance = STANCES[(f >> 3) & 3] || 'stand'; a.downed = f & 2 ? 1 : 0; a.cur = (t < 0.5 ? a1 : a2)[12] | 0;

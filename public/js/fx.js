@@ -95,7 +95,12 @@ export function explosionFx(x, y, z, big = 1, style = '') {
   if (style === 'frag') {
     // a hand grenade: a sharp white flash, a short dirty pop, grey-black smoke and dirt; almost no flame
     puff(x, y + 0.4, z, 0xfff4e0, 2.2, 0.07, 0, 0, 0, true, 0.6);
-    for (let k = 0; k < 3; k++) puff(x + rnd(0.3), y + 0.3, z + rnd(0.3), 0xffb060, 0.6 + Math.random() * 0.4, 0.1, rnd(3), Math.random() * 3, rnd(3), true, 1.8);
+    for (let k = 0; k < 7; k++) puff(x + rnd(0.4), y + 0.4 + Math.random() * 0.4, z + rnd(0.4), k % 2 ? 0xff9a30 : 0xffd27a, 0.5 + Math.random() * 0.5, 0.18 + Math.random() * 0.12, rnd(2), Math.random() * 2, rnd(2), true, 1.6);
+    // fragments streaking away, each dragging a thin grey trail
+    for (let k = 0; k < 16; k++) {
+      const a = Math.random() * 6.28, e = Math.random() * 1.1 - 0.15, sp = 22 + Math.random() * 18, dx = Math.cos(a) * Math.cos(e), dy = Math.sin(e), dz = Math.sin(a) * Math.cos(e);
+      streaks.push({ x, y: y + 0.4, z, vx: dx * sp, vy: dy * sp + 2, vz: dz * sp, t: 0, life: 0.3 + Math.random() * 0.22, acc: 0 });
+    }
     for (let k = 0; k < 14; k++) puff(x + rnd(0.6), y + 0.3 + Math.random() * 0.6, z + rnd(0.6), k % 2 ? 0x45423e : 0x2c2a27, 1.1 + Math.random() * 1.2, 2.2 + Math.random() * 2.2, rnd(2.2), 0.8 + Math.random() * 2.2, rnd(2.2), false, 2.6);
     for (let k = 0; k < 10; k++) { const a = Math.random() * 6.28, s = 6 + Math.random() * 8; puff(x, y + 0.2, z, 0x8a7a62, 0.6, 0.8 + Math.random() * 0.5, Math.cos(a) * s, 0.4 + Math.random(), Math.sin(a) * s, false, 2.6); }
     for (let k = 0; k < 18; k++) puff(x, y + 0.3, z, 0x3a3026, 0.1 + Math.random() * 0.08, 1 + Math.random() * 0.5, rnd(10), 3 + Math.random() * 9, rnd(10), false, 0.5, 14);
@@ -104,6 +109,14 @@ export function explosionFx(x, y, z, big = 1, style = '') {
     decal(holeMat, x, heightAt(x, z), z, 0, 1, 0, 2.2, 160);
     fxHooks.blast?.(x, y, z, 1);
     return;
+  }
+  // big ones, like a rocket: a towering orange fireball inside a cloud of dark grey-black smoke, chunks flying out,
+  // and a fan of dirt sprayed up from the ground
+  if (b > 1.4) {
+    for (let k = 0; k < n(9); k++) puff(x + rnd(0.9 * b), y + 0.6 + Math.random() * 1.4 * b, z + rnd(0.9 * b), k % 3 === 0 ? 0xffe2a0 : k % 3 === 1 ? 0xff8a24 : 0xff6a14, (1.4 + Math.random() * 1.4) * b, 0.55 + Math.random() * 0.35, rnd(2.5 * b), 1.5 + Math.random() * 3.5 * b, rnd(2.5 * b), true, 2.2);
+    for (let k = 0; k < n(10); k++) puff(x + rnd(1.4 * b), y + 1 + Math.random() * 2 * b, z + rnd(1.4 * b), k % 2 ? 0x2a2622 : 0x45403a, (2 + Math.random() * 1.6) * b, 4 + Math.random() * 4 * b, rnd(1.6 * b), 1.5 + Math.random() * 2.5 * b, rnd(1.6 * b), false, 2.2);
+    for (let k = 0; k < n(14); k++) { const a = Math.random() * 6.28, s = 3 + Math.random() * 6; puff(x + Math.cos(a) * 0.6, y + 0.15, z + Math.sin(a) * 0.6, k % 2 ? 0x6e5a40 : 0x8a7454, 0.5 + Math.random() * 0.6 * b, 0.8 + Math.random() * 0.8, Math.cos(a) * s, 5 + Math.random() * 9, Math.sin(a) * s, false, 1.8, 12); }
+    for (let k = 0; k < n(12); k++) chunks(x, y + 0.5, z, b);
   }
   // the fireball: a bright core and rolling orange-red flame
   for (let k = 0; k < n(10); k++) puff(x + rnd(0.4 * b), y + 0.3 + Math.random() * 0.6 * b, z + rnd(0.4 * b), k % 3 ? 0xffa040 : 0xffe0a0, (0.8 + Math.random() * 1.2) * b, 0.3 + 0.18 * b, rnd(4 * b), Math.random() * 4 * b, rnd(4 * b), true, 2.4);
@@ -123,6 +136,16 @@ export function explosionFx(x, y, z, big = 1, style = '') {
   decal(holeMat, x, heightAt(x, z), z, 0, 1, 0, 2.6 * Math.sqrt(b) * (b > 1.5 ? 1.4 : 1), 160);
   fxHooks.blast?.(x, y, z, b);
 }
+// debris chunks: small dark tumbling bits that arc out and fall, leaving a trail of embers
+const chunkGeo = new THREE.BoxGeometry(1, 1, 1), chunkMat = new THREE.MeshLambertMaterial({ color: 0x2e2620 }), chunkList = [];
+function chunks(x, y, z, b) {
+  let c = chunkList.find(q => !q.m.visible);
+  if (!c) { if (chunkList.length > 80) return; c = { m: new THREE.Mesh(chunkGeo, chunkMat) }; scene.add(c.m); chunkList.push(c); }
+  const a = Math.random() * 6.28, s = 6 + Math.random() * 12 * Math.sqrt(b), sz = 0.05 + Math.random() * 0.14;
+  c.m.position.set(x, y, z); c.m.scale.set(sz, sz * (0.5 + Math.random()), sz * (0.6 + Math.random())); c.m.visible = true;
+  Object.assign(c, { vx: Math.cos(a) * s, vy: 5 + Math.random() * 12, vz: Math.sin(a) * s, sx: rnd(14), sz: rnd(14), t: 0, hot: Math.random() < 0.6 });
+}
+const streaks = [];
 // a fire that keeps going on its own (a burning wreck); returns a handle with .stop()
 export function burn(x, y, z, b = 1.5, life = 30) { const f = { x, y, z, t: 0, life, b, acc: 0, steady: true }; fires.push(f); return f; }
 
@@ -130,11 +153,14 @@ export function burn(x, y, z, b = 1.5, life = 30) { const f = { x, y, z, t: 0, l
 export const smokes = [];
 export function smokeCloud(x, y, z) {
   const c = { x, y: y + 1.5, z, r: 0.5, t: 0, life: 28, sprites: [] };
-  for (let k = 0; k < 18; k++) {
-    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: TEX.soft, color: 0xd8d6d0, transparent: true, depthWrite: false, opacity: 0 }));
-    s.userData = { a: Math.random() * 6.28, d: Math.random(), h: Math.random() * 2.5, sz: 3 + Math.random() * 3 };
+  for (let k = 0; k < 22; k++) {
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: TEX.soft, color: k % 4 ? 0xf2f1ec : 0xe2e0da, transparent: true, depthWrite: false, opacity: 0 }));
+    s.userData = { a: Math.random() * 6.28, d: 0.3 + Math.random() * 0.9, h: Math.pow(Math.random(), 1.6) * 2.6, sz: 2.6 + Math.random() * 3.4 };
     scene.add(s); c.sprites.push(s);
   }
+  // the pop: a burst of white and a spray of dirt and grass at the base
+  for (let k = 0; k < 10; k++) { const a = Math.random() * 6.28, sp = 2 + Math.random() * 4; puff(x, y + 0.2, z, 0xf4f3ee, 1 + Math.random(), 1.6, Math.cos(a) * sp, 0.6 + Math.random(), Math.sin(a) * sp, false, 2.6); }
+  for (let k = 0; k < 12; k++) { const a = Math.random() * 6.28, sp = 1 + Math.random() * 3; puff(x, y + 0.1, z, k % 2 ? 0x7a5a3a : 0x5e6a34, 0.25 + Math.random() * 0.3, 1 + Math.random() * 0.6, Math.cos(a) * sp, 2 + Math.random() * 3, Math.sin(a) * sp, false, 1.6, 9); }
   smokes.push(c);
 }
 export function inSmoke(ax, ay, az, bx, by, bz) {
@@ -159,6 +185,19 @@ export function updateFx(dt) {
     s.scale.setScalar(u.size * (1 + k * u.grow)); s.material.opacity = (1 - k) * (1 - k) * 0.9;
   }
   for (const m of decals) if (m && m.visible && (m.userData.life -= dt) <= 0) m.visible = false;
+  for (const c of chunkList) {
+    if (!c.m.visible) continue;
+    c.t += dt; c.vy -= 9.8 * dt; const p = c.m.position; p.x += c.vx * dt; p.y += c.vy * dt; p.z += c.vz * dt;
+    c.m.rotation.x += c.sx * dt; c.m.rotation.z += c.sz * dt;
+    if (c.hot && Math.random() < dt * 25) puff(p.x, p.y, p.z, c.t < 1 ? 0xff9a40 : 0x4a4440, 0.12, 0.35, 0, 0.2, 0, c.t < 1, 1.4);
+    if (p.y < heightAt(p.x, p.z) || c.t > 4) c.m.visible = false;
+  }
+  for (let k = streaks.length - 1; k >= 0; k--) {
+    const s = streaks[k]; s.t += dt; s.vy -= 6 * dt; s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt; s.vx *= 0.97; s.vz *= 0.97;
+    s.acc += dt; while (s.acc > 0.034) { s.acc -= 0.034; puff(s.x, s.y, s.z, 0x8a8680, 0.18 + s.t * 0.5, 1.4 + Math.random() * 0.8, 0, 0.15, 0, false, 2.4); }
+    if (s.t < 0.12) puff(s.x, s.y, s.z, 0xffb060, 0.1, 0.08, 0, 0, 0, true, 0.4);
+    if (s.t > s.life) streaks.splice(k, 1);
+  }
   for (let k = pools.length - 1; k >= 0; k--) {
     const q = pools[k]; q.t += dt; q.s += (q.to - q.s) * Math.min(1, dt * 0.25);
     _o.position.copy(q.p); _o.quaternion.copy(q.q); _o.scale.setScalar(q.s); _o.updateMatrix(); gore.setMatrixAt(q.i, _o.matrix); gore.instanceMatrix.needsUpdate = true;
@@ -179,12 +218,12 @@ export function updateFx(dt) {
   }
   for (let i = smokes.length - 1; i >= 0; i--) {
     const c = smokes[i]; c.t += dt;
-    c.r = Math.min(7, 0.5 + c.t * 2.2) * (c.t > c.life - 5 ? Math.max(0.2, (c.life - c.t) / 5) : 1);
+    c.r = Math.min(7.5, 0.5 + c.t * 3.4) * (c.t > c.life - 5 ? Math.max(0.2, (c.life - c.t) / 5) : 1);
     const op = Math.min(1, c.t / 1.5) * (c.t > c.life - 5 ? Math.max(0, (c.life - c.t) / 5) : 1);
     for (const s of c.sprites) {
       const u = s.userData; u.a += dt * 0.05;
-      s.position.set(c.x + Math.cos(u.a) * c.r * 0.7 * u.d, c.y - 1.2 + u.h * Math.min(1, c.r / 4), c.z + Math.sin(u.a) * c.r * 0.7 * u.d);
-      s.scale.setScalar(u.sz * Math.min(1.4, c.r / 3.5 + 0.3)); s.material.opacity = op * 0.85;
+      s.position.set(c.x + Math.cos(u.a) * c.r * 0.85 * u.d, c.y - 1.35 + u.h * Math.min(1, c.r / 4), c.z + Math.sin(u.a) * c.r * 0.85 * u.d);
+      s.scale.setScalar(u.sz * Math.min(1.5, c.r / 3.2 + 0.35)); s.material.opacity = op * 0.92;
     }
     if (c.t > c.life) { for (const s of c.sprites) { scene.remove(s); s.material.dispose(); } smokes.splice(i, 1); }
   }

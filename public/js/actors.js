@@ -6,6 +6,7 @@ import { build, TEAMS, EQUIP, WEAPONS, loadWeight, weightMul } from './data.js';
 import { makeGun } from './gunmodel.js';
 import { bloodDrop, bloodHit, bloodPool, clearGore, puff } from './fx.js';
 import { heightAt } from './terrain.js';
+import { startRagdoll, push as ragPush, stepRagdoll, PART, ragPelvis } from './ragdoll.js';
 import { bakeChildren, bakeTree, bakeWorldGeo, mergeGeometries, bodyMat } from './bake.js';
 
 export const actors = [];
@@ -68,7 +69,7 @@ function makeBody(team, skin) {
 export function makeActor({ team, name, isPlayer = false, role = 'rifleman', loadout }) {
   const a = {
     id: nextId++, team, name, isPlayer, role, p: makePlayer(0, 0, 0),
-    hp: 100, armor: 100, helmet: 1, helm: { front: 1, left: 1, right: 1, back: 1, top: 1 }, bleed: 0, legHurt: 0, armHurt: 0, alive: false, downed: 0, deadT: 0,
+    hp: 100, armor: 100, helmet: 1, helm: { front: 1, left: 1, right: 1, back: 1, top: 1 }, plates: { front: 1, back: 1, left: 1, right: 1 }, bleed: 0, legHurt: 0, armHurt: 0, alive: false, downed: 0, deadT: 0,
     supp: 0, kills: 0, deaths: 0, score: 0, spawnProt: 0, lastAttacker: null, lastHitBy: null, hitDir: null,
     eq: {}, action: null, lives: Infinity, dropT: 0, revivedBy: null, reviveT: 0, fireT: 0, ai: null, flash: 0,
   };
@@ -106,17 +107,30 @@ export const wep = a => a.weps[a.cur];
 export const ammo = a => a.ammo[a.cur];
 
 export const HELM_AREAS = ['front', 'left', 'right', 'back', 'top'];
+export const PLATE_AREAS = ['front', 'back', 'left', 'right'];
+const newPlates = () => ({ front: 1, back: 1, left: 1, right: 1 });
+// which plate a round struck, from where it came in relative to which way they face
+function plateArea(a, info) {
+  let dx, dz;
+  if (info.dir) { dx = -info.dir.x; dz = -info.dir.z; } else return PLATE_AREAS[(Math.random() * 4) | 0];
+  const l = Math.hypot(dx, dz) || 1, fwd = (dx * -Math.sin(a.p.yaw) + dz * -Math.cos(a.p.yaw)) / l, right = (dx * Math.cos(a.p.yaw) + dz * -Math.sin(a.p.yaw)) / l;
+  return fwd > 0.5 ? 'front' : fwd < -0.5 ? 'back' : right > 0 ? 'right' : 'left';
+}
 const newHelm = () => ({ front: 1, left: 1, right: 1, back: 1, top: 1 });
 export function spawnActor(a, x, z, yaw) {
   // the last body stays where it fell
   if (!a.isPlayer && a.anim && a.anim.fall > 0 && a.body?.root.parent && a.body.root.visible) leaveBody(a);
   const p = a.p; Object.assign(p, makePlayer(x, z, yaw));
-  Object.assign(a, { hp: 100, armor: 100, helmet: 1, helm: newHelm(), bleed: 0, legHurt: 0, armHurt: 0, alive: true, downed: 0, deadT: 0, supp: 0, action: null, spawnProt: 3, lastAttacker: null, reviveT: 0, revivedBy: null });
+  Object.assign(a, { hp: 100, armor: 100, helmet: 1, helm: newHelm(), plates: newPlates(), bleed: 0, legHurt: 0, armHurt: 0, alive: true, downed: 0, deadT: 0, supp: 0, action: null, spawnProt: 3, lastAttacker: null, reviveT: 0, revivedBy: null });
   a.eq = { frag: 2, smoke: 1, bandage: 3, medkit: a.role === 'medic' ? 2 : 1, plate: 2 };
   a.ammo = a.weps.map(w => ({ mag: w.mag, reserve: w.reserve, chambered: true }));
   a.cur = 0;
   a.body.root.rotation.set(0, 0, 0); a.body.root.visible = !a.isPlayer;
   a.body.helm.visible = true; a.body.head.visible = true;
+  // straighten the body out again after a ragdoll
+  a.rag = null; const B = a.body;
+  for (const o of [B.hips, B.torso, B.head, ...B.legs.flatMap(l => [l.thigh, l.knee]), ...B.arms.flatMap(r => [r.sh, r.el])]) o.rotation.set(0, 0, 0);
+  B.hips.position.set(0, 0.95, 0); B.root.scale.set(1, 1, 1);
   for (const l of a.body.legs) { l.thigh.visible = true; l.knee.visible = true; } for (const ar of a.body.arms) { ar.sh.visible = true; ar.el.visible = true; }
   a.anim = { phase: 0, fall: 0, fallDir: 1 };
   a.spawnSeq = (a.spawnSeq || 0) + 1;
@@ -168,8 +182,13 @@ export function damage(a, info) {
     else { dmg *= 3.4; head = true; }
   } else if (zone === 'chest' || zone === 'belly') {
     if (Math.random() < 0.18) { zone = 'arm'; dmg *= 0.7; a.armHurt = 1; }
-    else if (a.armor > 0 && !info.explosive) { a.armor = Math.max(0, a.armor - dmg * (cal.armor || 1) * 1.8); dmg *= cal.heavy ? 0.6 : 0.33; }
-    else if (info.explosive && a.armor > 0) { a.armor = Math.max(0, a.armor - dmg * 0.6); dmg *= 0.6; }
+    else if (!info.explosive) {
+      // plates work like the helmet: front, back and both sides each stop rounds until that plate is shot through
+      const area = plateArea(a, info), pl = a.plates?.[area] ?? 0; info.plateArea = area;
+      if (pl > 0) { a.plates[area] = Math.max(0, pl - dmg * (cal.armor || 1) * 1.8 / 100); dmg *= cal.heavy ? 0.6 : 0.33; info.plateHit = true; }
+    }
+    else if (PLATE_AREAS.some(k => a.plates?.[k] > 0)) { for (const k of PLATE_AREAS) a.plates[k] = Math.max(0, a.plates[k] - dmg * 0.004); dmg *= 0.6; }
+    if (a.plates) a.armor = PLATE_AREAS.reduce((s, k) => s + a.plates[k], 0) / 4 * 100;
   } else if (zone === 'leg') { dmg *= 0.75; a.legHurt = 1; }
   a.hp -= dmg;
   a.bleed += dmg * 0.014 + (dmg > 32 ? 0.6 : 0);
@@ -179,16 +198,19 @@ export function damage(a, info) {
   if (a.isPlayer) hooks.onHurtPlayer?.(a, info, dmg); else if (a.remote) hooks.onHurtRemote?.(a, info, dmg);
   if (a.ai) a.ai.hurt(info);
   if (a.hp <= 0) {
-    if (a.downed > 0 || head || dmg > 95 || (info.explosive && dmg > 70) || Math.random() < 0.12) {
+    if (a.downed > 0 || head || dmg > 95 || (info.explosive && (dmg > 70 || info.dmg > 90)) || Math.random() < 0.12) {
       kill(a, info, head);
       // blasts and heavy rounds (.338, .50) tear bodies apart
       if (!a.alive) {
         const parts = [];
-        if (info.explosive && dmg > 60) {
-          const n = dmg > 280 ? 4 : dmg > 200 ? 3 : dmg > 120 ? 2 : 1;
+        const raw = info.dmg;
+        if (info.explosive && raw > 55) {
+          const n = raw > 280 ? 4 : raw > 190 ? 3 : raw > 110 ? 2 : 1;
           const all = ['legL', 'legR', 'armL', 'armR', 'shinL', 'shinR'];
           for (let k = 0; k < n; k++) parts.push(all.splice((Math.random() * all.length) | 0, 1)[0]);
-          if (dmg > 200 && Math.random() < 0.35) parts.push('head');
+          if (raw > 190 && Math.random() < 0.35) parts.push('head');
+        } else if (info.frag && info.dist < 6 && Math.random() < 0.65) {
+          parts.push(['legL', 'legR', 'armL', 'armR', 'shinL', 'shinR'][(Math.random() * 6) | 0]);
         } else if (cal.heavy) {
           if (zone === 'arm' || zone === 'leg') parts.push(limbFor(a, zone, info));
           else if (head) parts.push('head');
@@ -217,6 +239,19 @@ export function kill(a, info = a.lastHitBy || {}, head = false) {
   a.anim.fall = 0.001; a.anim.fallDir = Math.random() < 0.5 ? 1 : -1;
   if (info.dir) { const fwdx = -Math.sin(a.p.yaw), fwdz = -Math.cos(a.p.yaw); a.anim.fallDir = (info.dir.x * fwdx + info.dir.z * fwdz) > 0 ? 1 : -1; }
   for (let k = 0; k < 3; k++) bloodDrop(a.p.x, a.p.z, 0.5);
+  // the body goes limp, shoved by whatever killed it: a round pushes the part it hit, a blast throws the lot
+  if (a.body?.root.parent) {
+    const d = info.dir || { x: Math.sin(a.p.yaw) * 0.3, y: 0, z: Math.cos(a.p.yaw) * 0.3 };
+    let imp;
+    if (info.explosive) imp = { dir: d, force: Math.min(9, (info.dmg || 100) / 30), lift: 0.55 };
+    else if (info.frag) imp = { dir: d, force: 2.5, at: PART.chest };
+    else {
+      const z = info.zone || 'chest', side = Math.random() < 0.5;
+      const at = z === 'leg' ? (side ? 4 : 7) : z === 'arm' ? (side ? 10 : 13) : PART[z] ?? PART.chest;
+      imp = { dir: d, force: Math.min(9, (info.cal?.dmg || 30) / 22 + (head ? 1.5 : 0.6)), at };
+    }
+    startRagdoll(a, imp);
+  }
   // a pool spreads out from under the body
   const fx = -Math.sin(a.p.yaw) * a.anim.fallDir * 0.7, fz = -Math.cos(a.p.yaw) * a.anim.fallDir * 0.7;
   bloodPool(a.p.x + fx, a.p.z + fz, 1.2 + Math.random() * 0.8);
@@ -292,6 +327,21 @@ function addRemains(geo) {
   // a very long match: the oldest go, so the game keeps running smoothly (about 400 bodies and limbs)
   if (remains.length > 30) { const o = remains.shift(); scene.remove(o.mesh); o.mesh.geometry.dispose(); }
 }
+// a blast near bodies already on the ground throws them about, and can tear them up further
+export function blastBodies(x, y, z, R, D, lethal = 3) {
+  for (const a of actors) {
+    if (a.alive || !a.rag || !a.body?.root.parent) continue;
+    const c = ragPelvis(a); if (!c) continue;
+    const d = Math.hypot(c.x - x, c.y - y, c.z - z); if (d > R) continue;
+    const dl = Math.max(0.3, d), dir = { x: (c.x - x) / dl, y: 0, z: (c.z - z) / dl };
+    ragPush(a, { dir, force: Math.min(8, D / 32) * (1 - d / R), lift: 0.6 });
+    if (d < Math.max(3, lethal) && Math.random() < 0.6) {
+      const all = ['legL', 'legR', 'armL', 'armR', 'shinL', 'shinR', 'head'], pt = all[(Math.random() * (d < 2 ? 7 : 6)) | 0];
+      sever(a, pt, { ...dir, y: 0.4 }); hooks.onGore?.(a, [pt], dir);
+    }
+  }
+}
+export function ragdollNet(a) { if (!a.rag && a.body?.root.parent) startRagdoll(a, { dir: { x: Math.sin(a.p.yaw), y: 0, z: Math.cos(a.p.yaw) }, force: 1.2, at: 1 }); }
 function leaveBody(a) { addRemains(bakeWorldGeo(a.body.root, o => o === a.body.gunMount)); }
 export function clearBodies() {
   for (const r of remains) { scene.remove(r.mesh); r.mesh.geometry.dispose(); } remains.length = 0;
@@ -303,7 +353,7 @@ export const remainsCount = () => remains.reduce((s, r) => s + r.geos.length, 0)
 // ---------- vitals, actions, revive
 export function startAction(a, kind) {
   if (a.action || !a.alive || a.downed > 0 || (a.eq[kind] | 0) <= 0) return false;
-  if (kind === 'plate' && a.armor >= 150) return false;
+  if (kind === 'plate' && PLATE_AREAS.every(k => (a.plates?.[k] ?? 1) >= 1)) return false;
   if (kind === 'bandage' && a.bleed <= 0.05) return false;
   if (kind === 'medkit' && a.hp >= 100 && a.bleed <= 0.05 && !a.legHurt && !a.armHurt) return false;
   a.action = { kind, t: 0, dur: EQUIP[kind].time };
@@ -313,7 +363,8 @@ function finishAction(a) {
   const k = a.action.kind; a.eq[k]--;
   if (k === 'bandage') { a.bleed = a.bleed < 1.2 ? 0 : a.bleed * 0.3; }
   if (k === 'medkit') { a.hp = Math.min(100, a.hp + 55); a.bleed = 0; a.legHurt = 0; a.armHurt = 0; }
-  if (k === 'plate') a.armor = Math.min(150, a.armor + 50);
+  // a fresh plate goes where the worst damage is
+  if (k === 'plate') { const w = PLATE_AREAS.reduce((m, q) => a.plates[q] < a.plates[m] ? q : m, 'front'); a.plates[w] = 1; a.armor = PLATE_AREAS.reduce((s, q) => s + a.plates[q], 0) / 4 * 100; }
   a.action = null;
 }
 export function revive(a, by) {
@@ -362,6 +413,7 @@ export function animate(a, dt, aimPitch) {
   b.root.position.set(p.x, p.y, p.z);
   b.root.rotation.y = p.yaw;
   if (!a.alive) {
+    if (a.rag) { stepRagdoll(a, dt); return; }
     an.fall = Math.min(1, an.fall + dt * 2.6);
     const e = 1 - Math.pow(1 - an.fall, 3);
     b.root.rotation.x = -an.fallDir * e * 1.45;
@@ -377,21 +429,24 @@ export function animate(a, dt, aimPitch) {
   const hs = Math.hypot(p.vx, p.vz);
   an.phase += hs * dt * (p.sprinting ? 2.2 : 2.9);
   const sw = Math.sin(an.phase) * Math.min(1, hs / 3) * (p.sprinting ? 0.85 : 0.55);
-  const lying = a.downed > 0 || p.stance === 'prone';
-  const crouch = !lying && p.h < 1.5;
-  b.root.rotation.x = lying ? -1.42 : 0;
+  // stance blends with the body's height, so getting down, diving and getting up are seen, not snapped
+  const lie = a.downed > 0 ? 1 : Math.max(0, Math.min(1, (1.2 - p.h) / 0.62));
+  const cr = Math.max(0, Math.min(1, (1.8 - p.h) / 0.6)) * (1 - lie);
+  const st = 1 - lie - cr, lying = lie > 0.5;
+  an.lie = lie;
+  b.root.rotation.x = -1.42 * lie;
   b.root.rotation.z = a.downed > 0 ? 0.6 : 0;
-  b.hips.position.y = lying ? 0.18 : crouch ? 0.62 : 0.95;
-  if (lying) b.root.position.y += 0.12;
-  const pitch = lying ? 0 : Math.max(-0.8, Math.min(0.8, aimPitch));
-  b.torso.rotation.x = lying ? 0.3 + aimPitch * 0.3 : crouch ? -0.22 + pitch * 0.8 : pitch * 0.8 - (p.sprinting ? 0.18 : 0);
+  b.hips.position.y = 0.95 * st + 0.62 * cr + 0.18 * lie;
+  b.root.position.y += 0.12 * lie;
+  const pitch = Math.max(-0.8, Math.min(0.8, aimPitch));
+  b.torso.rotation.x = lie * (0.3 + aimPitch * 0.3) + cr * (-0.22 + pitch * 0.8) + st * (pitch * 0.8 - (p.sprinting ? 0.18 : 0));
   b.torso.rotation.z = -p.lean * 0.35;
-  b.head.rotation.x = lying ? -0.2 : pitch * 0.2;
+  b.head.rotation.x = lie * -0.2 + (1 - lie) * pitch * 0.2;
   b.legs.forEach((l, i) => {
     const s = i ? 1 : -1;
-    if (lying) { l.thigh.rotation.x = sw * 0.3 * s; l.knee.rotation.x = -0.2; l.thigh.rotation.z = s * 0.15; }
-    else if (crouch) { l.thigh.rotation.x = 1.05 + sw * s * 0.6; l.knee.rotation.x = -1.6; l.thigh.rotation.z = s * 0.08; }
-    else { l.thigh.rotation.x = sw * s; l.knee.rotation.x = -(Math.max(0, -sw * s) * 1.3 + 0.08); l.thigh.rotation.z = 0; }
+    l.thigh.rotation.x = lie * sw * 0.3 * s + cr * (1.05 + sw * s * 0.6) + st * sw * s;
+    l.knee.rotation.x = lie * -0.2 + cr * -1.6 + st * -(Math.max(0, -sw * s) * 1.3 + 0.08);
+    l.thigh.rotation.z = lie * s * 0.15 + cr * s * 0.08;
   });
   // arms hold the weapon
   const sprintArm = p.sprinting ? 1 : 0;

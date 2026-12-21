@@ -50,8 +50,8 @@ function rebuildBrainCells() {
 export function learnStart(skill, mode) {
   // Recruit: barely uses the brain and adapts slowly. Veteran: the full brain, adapts fast.
   const s = skill || 1;
-  LEARN.use = s <= 0.8 ? 0.25 : s >= 1.2 ? 1 : 0.6;
-  LEARN.rate = s <= 0.8 ? 0.4 : s >= 1.2 ? 1.6 : 1;
+  LEARN.use = s <= 0.8 ? 0.3 : s >= 1.2 ? 1 : 0.75;
+  LEARN.rate = s <= 0.8 ? 0.6 : s >= 1.2 ? 2.4 : 1.5;
   LEARN.explore = s <= 0.8 ? 0.3 : s >= 1.2 ? 0.07 : 0.15;
   LEARN.on = mode === 'tdm' || mode === 'front';
   LEARN.T = 0;
@@ -71,7 +71,7 @@ export function wclass(a) {
 }
 export const band = d => d < 25 ? 'c' : d < 90 ? 'm' : 'f';
 const mean = e => e ? e[0] / (e[1] + 4) : 0; // shrunk towards 0 until there is enough evidence
-const conf = e => e ? e[1] / (e[1] + 6) : 0;
+const conf = e => e ? e[1] / (e[1] + 4) : 0;
 function value(team, key, t) {
   const cls = key.slice(0, -1);
   const b = LEARN.brain?.tac?.[key]?.[t], m = M?.tac[team][key]?.[t];

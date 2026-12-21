@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { scene } from './world.js';
 import { heightAt, normalAt, surfaceAt } from './terrain.js';
 import { segment } from './collide.js';
-import { actors, damage, chestPos } from './actors.js';
+import { actors, damage, chestPos, blastBodies } from './actors.js';
 import { explosionFx, smokeCloud, puff } from './fx.js';
 import { VEH } from './hitreg.js';
 import { aiCfg } from './ai.js';
@@ -57,6 +57,7 @@ function blast(n) {
   explosionFx(x, y, z, big, handFrag ? 'frag' : ''); sfx('boom', { x, y, z, big, kind: kind === 'tbx' ? 'vehicle' : n.kind || 'frag' });
   if (kind === 'tbx') { for (let k = 0; k < 3; k++) explosionFx(x + (Math.random() - .5) * 6, y + 1 + Math.random() * 2, z + (Math.random() - .5) * 6, 1.6); }
   VEH.blast?.(x, y, z, R, D, n.owner, n.kind || 'frag', n.hitVeh || null, W);
+  blastBodies(x, y, z, Math.min(R, 14), D, L || 4);
   if (handFrag) { fragGrenade(n, x, y, z, room); thooks.onBlast?.(x, y, z); return; }
   for (const a of actors) {
     if (!a.alive) continue;
@@ -104,7 +105,7 @@ function fragGrenade(n, x, y, z, room) {
     const hits = Math.min(14, poisson(lam));
     for (let k = 0; k < hits && a.alive; k++) {
       const zone = lying && Math.random() < 0.5 ? 'head' : zonePick();
-      damage(a, { zone, dmg: 20 + Math.random() * 22, cal: { armor: 0.7 }, attacker: n.owner, weapon: 'Frag grenade', dist: d, dir, x: c.x + (Math.random() - .5) * 0.4, y: c.y + (Math.random() - .5) * 0.6, z: c.z + (Math.random() - .5) * 0.4 });
+      damage(a, { zone, dmg: 20 + Math.random() * 22, cal: { armor: 0.7 }, frag: true, attacker: n.owner, weapon: 'Frag grenade', dist: d, dir, x: c.x + (Math.random() - .5) * 0.4, y: c.y + (Math.random() - .5) * 0.6, z: c.z + (Math.random() - .5) * 0.4 });
     }
   }
 }
@@ -189,4 +190,28 @@ export function updateNades(dt) {
       nades.splice(i, 1);
     }
   }
+}
+
+// ---------------- aiming a rocket or a 40 mm grenade: fly it in your head, fix the angle, lead a moving target
+function simFlight(y0, pitch, v0, rocket, hd) {
+  let x = 0, y = y0, vx = Math.cos(pitch) * v0, vy = Math.sin(pitch) * v0, t = 0; const s = 1 / 120;
+  while (x < hd && t < 7) {
+    if (rocket) { const sp = Math.hypot(vx, vy), acc = t < 1.2 ? 60 : 0; vx += vx / sp * acc * s; vy += vy / sp * acc * s - 2.5 * s; }
+    else vy -= 9.81 * s;
+    x += vx * s; y += vy * s; t += s;
+  }
+  return x >= hd ? { y, t } : null;
+}
+export function projAim(o, tp, w, tvx = 0, tvz = 0) {
+  const rocket = !!w.cal.rocket;
+  let tx = tp.x, tz = tp.z, pitch = Math.atan2(tp.y - o.y, Math.hypot(tx - o.x, tz - o.z));
+  for (let it = 0; it < 6; it++) {
+    const hd = Math.hypot(tx - o.x, tz - o.z);
+    const r = simFlight(o.y, pitch, w.v0, rocket, hd);
+    if (!r) { pitch = Math.min(0.78, pitch + 0.15); continue; }
+    pitch += Math.atan2(tp.y - r.y, hd) * 0.95;
+    tx = tp.x + tvx * r.t; tz = tp.z + tvz * r.t;
+  }
+  const dx = tx - o.x, dz = tz - o.z, l = Math.hypot(dx, dz) || 1;
+  return new THREE.Vector3(dx / l * Math.cos(pitch), Math.sin(pitch), dz / l * Math.cos(pitch));
 }
