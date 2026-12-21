@@ -37,3 +37,27 @@ export function bakeTree(root, mat = gunMat) {
   if (geos.length) { const m = new THREE.Mesh(mergeGeometries(geos), mat); m.castShadow = true; g.add(m); }
   return g;
 }
+// one geometry in world space from everything visible under root (a body left on the ground). Vertex colours are kept;
+// plain-coloured meshes get their colour baked in.
+export function bakeWorldGeo(root, skip = () => false) {
+  root.updateMatrixWorld(true);
+  const geos = [];
+  const walk = o => {
+    if (!o.visible || skip(o)) return;
+    if (usable(o)) {
+      let g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+      for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'color') g.deleteAttribute(k);
+      if (!g.attributes.color || !o.material.vertexColors) {
+        const c = o.material.color ? o.material.color.clone() : new THREE.Color(1, 1, 1), n = g.attributes.position.count, a = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) { a[i * 3] = c.r; a[i * 3 + 1] = c.g; a[i * 3 + 2] = c.b; }
+        g.setAttribute('color', new THREE.BufferAttribute(a, 3));
+      }
+      if (!g.attributes.normal) g.computeVertexNormals();
+      g.applyMatrix4(o.matrixWorld); geos.push(g);
+    }
+    for (const c of o.children) walk(c);
+  };
+  walk(root);
+  return geos.length ? mergeGeometries(geos) : null;
+}
+export { mergeGeometries };

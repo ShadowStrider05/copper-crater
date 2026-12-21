@@ -47,10 +47,27 @@ function decal(mat, x, y, z, nx, ny, nz, size, life = 90) {
   m.scale.setScalar(size); return m;
 }
 export function hole(x, y, z, nx, ny, nz) { decal(holeMat, x, y, z, nx, ny, nz, 0.07, 120); }
+// blood stays where it lands until the match ends: all of it is one instanced mesh, so thousands of drops cost one draw
+const GORE_MAX = 3000;
+const gore = new THREE.InstancedMesh(decGeo, bloodMat, GORE_MAX); gore.count = 0; gore.frustumCulled = false; gore.renderOrder = 1; scene.add(gore);
+let gi = 0, gn = 0; const _o = new THREE.Object3D(), pools = [];
+function goreDecal(x, y, z, nx, ny, nz, size) {
+  _o.position.set(x + nx * 0.014, y + ny * 0.014, z + nz * 0.014); _o.lookAt(x + nx, y + ny, z + nz); _o.rotateZ(Math.random() * 6.28); _o.scale.setScalar(size); _o.updateMatrix();
+  const i = gi; gore.setMatrixAt(i, _o.matrix); gi = (gi + 1) % GORE_MAX; gn = Math.min(GORE_MAX, gn + 1);
+  gore.count = gn; gore.instanceMatrix.needsUpdate = true; return i;
+}
 export function bloodDrop(x, z, size = 0.18, y) {
   const h = y ?? heightAt(x, z);
-  decal(bloodMat, x + (Math.random() - .5) * 0.2, h, z + (Math.random() - .5) * 0.2, 0, 1, 0, size * (0.6 + Math.random() * 0.8), 70);
+  goreDecal(x + (Math.random() - .5) * 0.2, h, z + (Math.random() - .5) * 0.2, 0, 1, 0, size * (0.6 + Math.random() * 0.8));
 }
+// a pool spreading out under a body over several seconds
+export function bloodPool(x, z, size = 1.4, y) {
+  const h = y ?? heightAt(x, z);
+  const i = goreDecal(x, h, z, 0, 1, 0, 0.2);
+  _o.position.set(x, h + 0.014, z); _o.lookAt(x, h + 1, z); _o.rotateZ(Math.random() * 6.28);
+  pools.push({ i, q: _o.quaternion.clone(), p: _o.position.clone(), s: 0.2, to: size * (0.8 + Math.random() * 0.4), t: 0 });
+}
+export function clearGore() { gi = gn = 0; gore.count = 0; pools.length = 0; }
 export function bloodHit(x, y, z, dx, dy, dz, big = 1) {
   // a spray out of the back of the wound, a red mist, and droplets that fall
   for (let k = 0; k < 7; k++) puff(x, y, z, k % 2 ? 0x7a0c08 : 0x8e1208, 0.08 * big + Math.random() * 0.12, 0.5 + Math.random() * 0.3, dx * (3 + Math.random() * 3) + (Math.random() - .5) * 1.5, dy * 2 + Math.random() * 1.5, dz * (3 + Math.random() * 3) + (Math.random() - .5) * 1.5, false, 0.8, 9);
@@ -58,7 +75,7 @@ export function bloodHit(x, y, z, dx, dy, dz, big = 1) {
   puff(x - dx * 0.1, y, z - dz * 0.1, 0x7a0c08, 0.2 * big, 0.35, -dx * 1.5, 0.5, -dz * 1.5, false, 1.2, 4); // entry side
   // splatter on a wall just behind them
   const h = segment(x, y, z, x + dx * 2.5, y + dy * 2.5, z + dz * 2.5);
-  if (h && h.obj) decal(bloodMat, h.x, h.y, h.z, h.nx, h.ny, h.nz, 0.35 * big + Math.random() * 0.35, 80);
+  if (h && h.obj) goreDecal(h.x, h.y, h.z, h.nx, h.ny, h.nz, 0.35 * big + Math.random() * 0.35);
   // spatter on the ground behind
   const gx = x + dx * (1 + Math.random() * 1.5), gz = z + dz * (1 + Math.random() * 1.5);
   bloodDrop(gx, gz, 0.35 * big);
@@ -142,6 +159,11 @@ export function updateFx(dt) {
     s.scale.setScalar(u.size * (1 + k * u.grow)); s.material.opacity = (1 - k) * (1 - k) * 0.9;
   }
   for (const m of decals) if (m && m.visible && (m.userData.life -= dt) <= 0) m.visible = false;
+  for (let k = pools.length - 1; k >= 0; k--) {
+    const q = pools[k]; q.t += dt; q.s += (q.to - q.s) * Math.min(1, dt * 0.25);
+    _o.position.copy(q.p); _o.quaternion.copy(q.q); _o.scale.setScalar(q.s); _o.updateMatrix(); gore.setMatrixAt(q.i, _o.matrix); gore.instanceMatrix.needsUpdate = true;
+    if (q.t > 14) pools.splice(k, 1);
+  }
   boomLight.intensity *= Math.pow(0.0005, dt * 2);
   for (const r of rings) if (r.m.visible) { r.t += dt; const k = r.t / 0.35; if (k >= 1) { r.m.visible = false; continue; } r.m.scale.setScalar(1 + k * 9 * r.b); r.m.material.opacity = 0.55 * (1 - k); }
   for (let i = fires.length - 1; i >= 0; i--) {

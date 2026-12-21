@@ -4,9 +4,9 @@ import { scene } from './world.js';
 import { makePlayer, R as PR } from './player.js';
 import { build, TEAMS, EQUIP, WEAPONS, loadWeight, weightMul } from './data.js';
 import { makeGun } from './gunmodel.js';
-import { bloodDrop, bloodHit, puff } from './fx.js';
+import { bloodDrop, bloodHit, bloodPool, clearGore, puff } from './fx.js';
 import { heightAt } from './terrain.js';
-import { bakeChildren, bakeTree } from './bake.js';
+import { bakeChildren, bakeTree, bakeWorldGeo, mergeGeometries, bodyMat } from './bake.js';
 
 export const actors = [];
 export const hooks = { onKill: null, onDown: null, onHurtPlayer: null, onHurtRemote: null, onRevive: null, onNetRevive: null, onNetGiveUp: null, onGore: null };
@@ -68,7 +68,7 @@ function makeBody(team, skin) {
 export function makeActor({ team, name, isPlayer = false, role = 'rifleman', loadout }) {
   const a = {
     id: nextId++, team, name, isPlayer, role, p: makePlayer(0, 0, 0),
-    hp: 100, armor: 100, helmet: 1, bleed: 0, legHurt: 0, armHurt: 0, alive: false, downed: 0, deadT: 0,
+    hp: 100, armor: 100, helmet: 1, helm: { front: 1, left: 1, right: 1, back: 1, top: 1 }, bleed: 0, legHurt: 0, armHurt: 0, alive: false, downed: 0, deadT: 0,
     supp: 0, kills: 0, deaths: 0, score: 0, spawnProt: 0, lastAttacker: null, lastHitBy: null, hitDir: null,
     eq: {}, action: null, lives: Infinity, dropT: 0, revivedBy: null, reviveT: 0, fireT: 0, ai: null, flash: 0,
   };
@@ -105,14 +105,18 @@ export function setLoadout(a, lo) {
 export const wep = a => a.weps[a.cur];
 export const ammo = a => a.ammo[a.cur];
 
+export const HELM_AREAS = ['front', 'left', 'right', 'back', 'top'];
+const newHelm = () => ({ front: 1, left: 1, right: 1, back: 1, top: 1 });
 export function spawnActor(a, x, z, yaw) {
+  // the last body stays where it fell
+  if (!a.isPlayer && a.anim && a.anim.fall > 0 && a.body?.root.parent && a.body.root.visible) leaveBody(a);
   const p = a.p; Object.assign(p, makePlayer(x, z, yaw));
-  Object.assign(a, { hp: 100, armor: 100, helmet: 1, bleed: 0, legHurt: 0, armHurt: 0, alive: true, downed: 0, deadT: 0, supp: 0, action: null, spawnProt: 3, lastAttacker: null, reviveT: 0, revivedBy: null });
+  Object.assign(a, { hp: 100, armor: 100, helmet: 1, helm: newHelm(), bleed: 0, legHurt: 0, armHurt: 0, alive: true, downed: 0, deadT: 0, supp: 0, action: null, spawnProt: 3, lastAttacker: null, reviveT: 0, revivedBy: null });
   a.eq = { frag: 2, smoke: 1, bandage: 3, medkit: a.role === 'medic' ? 2 : 1, plate: 2 };
   a.ammo = a.weps.map(w => ({ mag: w.mag, reserve: w.reserve, chambered: true }));
   a.cur = 0;
   a.body.root.rotation.set(0, 0, 0); a.body.root.visible = !a.isPlayer;
-  a.body.helm.visible = true;
+  a.body.helm.visible = true; a.body.head.visible = true;
   for (const l of a.body.legs) { l.thigh.visible = true; l.knee.visible = true; } for (const ar of a.body.arms) { ar.sh.visible = true; ar.el.visible = true; }
   a.anim = { phase: 0, fall: 0, fallDir: 1 };
   a.spawnSeq = (a.spawnSeq || 0) + 1;
@@ -151,8 +155,16 @@ export function damage(a, info) {
   let dmg = info.dmg, zone = info.zone, head = false;
   const cal = info.cal || {};
   if (zone === 'head') {
-    const face = Math.random() < 0.35;
-    if (a.helmet > 0 && !face && !cal.heavy && !info.explosive) { dmg *= 0.3; a.helmet = 0; a.body.helm.visible = false; a.flash = 0.5; info.helmetHit = true; }
+    // the helmet covers the forehead, sides, back and top; each part stops rounds until it's been shot through.
+    // The face and the neck have nothing.
+    const area = headArea(a, info); info.headArea = area;
+    const hp = a.helm?.[area] ?? 0;
+    if (hp > 0 && !info.explosive) {
+      info.helmetHit = true; a.flash = 0.5;
+      if (cal.heavy) { a.helm[area] = 0; dmg *= 2.4; head = true; } // .338 and .50 go straight through
+      else { a.helm[area] = Math.max(0, hp - dmg * (cal.armor || 1) / 30); dmg *= 0.3; }
+      a.helmet = HELM_AREAS.reduce((s, k) => s + a.helm[k], 0) / 5;
+    }
     else { dmg *= 3.4; head = true; }
   } else if (zone === 'chest' || zone === 'belly') {
     if (Math.random() < 0.18) { zone = 'arm'; dmg *= 0.7; a.armHurt = 1; }
@@ -169,15 +181,24 @@ export function damage(a, info) {
   if (a.hp <= 0) {
     if (a.downed > 0 || head || dmg > 95 || (info.explosive && dmg > 70) || Math.random() < 0.12) {
       kill(a, info, head);
-      // a close blast or a heavy round (.50, .338) through an arm or leg can take the limb off
-      const heavyLimb = (cal.dmg || 0) >= 150 && (zone === 'arm' || zone === 'leg');
-      if (!a.alive && ((info.explosive && dmg > 110) || heavyLimb)) {
+      // blasts and heavy rounds (.338, .50) tear bodies apart
+      if (!a.alive) {
         const parts = [];
-        if (heavyLimb) parts.push(limbFor(a, zone, info));
-        else { const n = dmg > 220 ? 2 : 1; const all = ['legL', 'legR', 'armL', 'armR', 'shinL', 'shinR']; for (let k = 0; k < n; k++) parts.push(all[(Math.random() * all.length) | 0]); }
-        const dir = info.dir || { x: 0, y: 0.3, z: 0 };
-        for (const pt of new Set(parts)) sever(a, pt, dir);
-        hooks.onGore?.(a, [...new Set(parts)], dir);
+        if (info.explosive && dmg > 60) {
+          const n = dmg > 280 ? 4 : dmg > 200 ? 3 : dmg > 120 ? 2 : 1;
+          const all = ['legL', 'legR', 'armL', 'armR', 'shinL', 'shinR'];
+          for (let k = 0; k < n; k++) parts.push(all.splice((Math.random() * all.length) | 0, 1)[0]);
+          if (dmg > 200 && Math.random() < 0.35) parts.push('head');
+        } else if (cal.heavy) {
+          if (zone === 'arm' || zone === 'leg') parts.push(limbFor(a, zone, info));
+          else if (head) parts.push('head');
+          else if (Math.random() < 0.4) parts.push(limbFor(a, 'arm', info));
+        }
+        if (parts.length) {
+          const dir = info.dir || { x: 0, y: 0.3, z: 0 };
+          for (const pt of new Set(parts)) sever(a, pt, dir);
+          hooks.onGore?.(a, [...new Set(parts)], dir);
+        }
       }
     }
     else down(a, info);
@@ -196,6 +217,9 @@ export function kill(a, info = a.lastHitBy || {}, head = false) {
   a.anim.fall = 0.001; a.anim.fallDir = Math.random() < 0.5 ? 1 : -1;
   if (info.dir) { const fwdx = -Math.sin(a.p.yaw), fwdz = -Math.cos(a.p.yaw); a.anim.fallDir = (info.dir.x * fwdx + info.dir.z * fwdz) > 0 ? 1 : -1; }
   for (let k = 0; k < 3; k++) bloodDrop(a.p.x, a.p.z, 0.5);
+  // a pool spreads out from under the body
+  const fx = -Math.sin(a.p.yaw) * a.anim.fallDir * 0.7, fz = -Math.cos(a.p.yaw) * a.anim.fallDir * 0.7;
+  bloodPool(a.p.x + fx, a.p.z + fz, 1.2 + Math.random() * 0.8);
   hooks.onKill?.(a, info.attacker || a.lastAttacker, info, head);
 }
 
@@ -206,33 +230,75 @@ function limbFor(a, zone, info) {
   const side = info.x !== undefined ? ((info.x - a.p.x) * rx + (info.z - a.p.z) * rz > 0 ? 'R' : 'L') : (Math.random() < 0.5 ? 'L' : 'R');
   return (zone === 'leg' ? (Math.random() < 0.5 ? 'leg' : 'shin') : 'arm') + side;
 }
+// where on the head a round struck: forehead, left, right, back, top (helmet), or face and neck (nothing)
+const _hs = [];
+function headArea(a, info) {
+  const h = hitSpheres(a, _hs)[0];
+  let dx, dy, dz;
+  if (info.x !== undefined && Math.hypot(info.x - h[0], info.y - h[1], info.z - h[2]) < h[3] * 1.8) { dx = info.x - h[0]; dy = info.y - h[1]; dz = info.z - h[2]; }
+  else if (info.dir) { dx = -info.dir.x; dy = -(info.dir.y || 0) + (Math.random() - .5) * 0.9; dz = -info.dir.z; }
+  else { const r = Math.random(); return r < 0.3 ? 'face' : HELM_AREAS[(Math.random() * 5) | 0]; }
+  const l = Math.hypot(dx, dy, dz) || 1; dx /= l; dy /= l; dz /= l;
+  const fx = -Math.sin(a.p.yaw), fz = -Math.cos(a.p.yaw), rx = Math.cos(a.p.yaw), rz = -Math.sin(a.p.yaw);
+  const fwd = dx * fx + dz * fz, right = dx * rx + dz * rz;
+  if (dy > 0.6) return 'top';
+  if (fwd > 0.55) return dy > 0.2 ? 'front' : 'face';
+  if (dy < -0.45) return 'neck';
+  if (fwd < -0.55) return 'back';
+  return right > 0 ? 'right' : 'left';
+}
 const gibs = [];
 export function sever(a, part, dir) {
   const b = a.body, i = part.endsWith('L') ? 0 : 1;
-  const g = part.startsWith('leg') ? b.legs[i].thigh : part.startsWith('shin') ? b.legs[i].knee : b.arms[i].sh;
+  const g = part === 'head' ? b.head : part.startsWith('leg') ? b.legs[i].thigh : part.startsWith('shin') ? b.legs[i].knee : b.arms[i].sh;
   if (!g.visible || !b.root.parent) return;
   b.root.updateMatrixWorld(true);
   const piece = g.clone(true); piece.visible = true;
   g.matrixWorld.decompose(piece.position, piece.quaternion, piece.scale);
   scene.add(piece); g.visible = false;
   const wp = piece.position;
-  for (let k = 0; k < 6; k++) puff(wp.x, wp.y, wp.z, 0x7a0c08, 0.2 + Math.random() * 0.2, 0.6, (dir.x || 0) * 4 + (Math.random() - .5) * 3, 1 + Math.random() * 3, (dir.z || 0) * 4 + (Math.random() - .5) * 3, false, 1.2, 6);
-  bloodDrop(wp.x, wp.z, 0.7);
-  gibs.push({ m: piece, vx: (dir.x || 0) * 6 + (Math.random() - .5) * 3, vy: 3 + Math.random() * 3, vz: (dir.z || 0) * 6 + (Math.random() - .5) * 3, sx: (Math.random() - .5) * 12, sz: (Math.random() - .5) * 12, t: 0, rest: false });
-  if (gibs.length > 40) { const o = gibs.shift(); o.m.parent?.remove(o.m); }
+  // a burst of blood and mist where it came away, and a spray on the ground around
+  for (let k = 0; k < 14; k++) puff(wp.x, wp.y, wp.z, k % 3 ? 0x7a0c08 : 0x5a0604, 0.18 + Math.random() * 0.3, 0.7 + Math.random() * 0.5, (dir.x || 0) * 5 + (Math.random() - .5) * 5, 1 + Math.random() * 4, (dir.z || 0) * 5 + (Math.random() - .5) * 5, false, 1.4, 6);
+  puff(wp.x, wp.y, wp.z, 0x6a0806, 0.9, 1.4, (dir.x || 0) * 1.2, 0.3, (dir.z || 0) * 1.2, false, 2.2);
+  for (let k = 0; k < 7; k++) bloodDrop(wp.x + (dir.x || 0) * k * 0.5 + (Math.random() - .5) * 1.5, wp.z + (dir.z || 0) * k * 0.5 + (Math.random() - .5) * 1.5, 0.4 + Math.random() * 0.4);
+  bloodPool(wp.x, wp.z, 0.8 + Math.random() * 0.5);
+  const fast = part === 'head' ? 1.6 : 1;
+  gibs.push({ m: piece, vx: ((dir.x || 0) * 6 + (Math.random() - .5) * 3) * fast, vy: 3 + Math.random() * 3, vz: ((dir.z || 0) * 6 + (Math.random() - .5) * 3) * fast, sx: (Math.random() - .5) * 12, sz: (Math.random() - .5) * 12, t: 0, rest: false });
 }
 export function updateGibs(dt) {
   for (let i = gibs.length - 1; i >= 0; i--) {
     const g = gibs[i]; g.t += dt;
-    if (g.t > 40) { g.m.parent?.remove(g.m); gibs.splice(i, 1); continue; }
-    if (g.rest) continue;
+    // once it has come to rest it joins the bodies on the ground (one mesh), and stays till the match ends
+    if (g.rest) { if (g.t > g.restT + 1) { addRemains(bakeWorldGeo(g.m)); g.m.parent?.remove(g.m); gibs.splice(i, 1); } continue; }
+    if (g.t > 12) { g.rest = true; g.restT = g.t; continue; }
     g.vy -= 9.8 * dt; const p = g.m.position; p.x += g.vx * dt; p.y += g.vy * dt; p.z += g.vz * dt;
     g.m.rotation.x += g.sx * dt; g.m.rotation.z += g.sz * dt;
     if (Math.random() < dt * 20) puff(p.x, p.y, p.z, 0x6a0a06, 0.08, 0.5, 0, 0, 0, false, 1, 3);
     const h = heightAt(p.x, p.z) + 0.06;
-    if (p.y < h) { p.y = h; if (g.vy < -2) { g.vy *= -0.25; g.vx *= 0.5; g.vz *= 0.5; bloodDrop(p.x, p.z, 0.3); } else { g.rest = true; g.m.rotation.x = Math.PI / 2 * Math.sign(g.m.rotation.x || 1); bloodDrop(p.x, p.z, 0.55); } }
+    if (p.y < h) { p.y = h; if (g.vy < -2) { g.vy *= -0.25; g.vx *= 0.5; g.vz *= 0.5; bloodDrop(p.x, p.z, 0.3); } else { g.rest = true; g.restT = g.t; g.m.rotation.x = Math.PI / 2 * Math.sign(g.m.rotation.x || 1); bloodDrop(p.x, p.z, 0.55); bloodPool(p.x, p.z, 0.6); } }
   }
 }
+
+// ---------- bodies left on the ground: merged a dozen at a time, so a battlefield full of them stays cheap to draw.
+// They stay until the match ends.
+const remains = [];
+function addRemains(geo) {
+  if (!geo) return;
+  let r = remains.at(-1); if (!r || r.geos.length >= 14) { r = { geos: [], mesh: null }; remains.push(r); }
+  r.geos.push(geo);
+  const mg = mergeGeometries(r.geos); if (!mg) { r.geos.pop(); return; }
+  if (r.mesh) { scene.remove(r.mesh); r.mesh.geometry.dispose(); }
+  r.mesh = new THREE.Mesh(mg, bodyMat); r.mesh.castShadow = true; r.mesh.receiveShadow = true; scene.add(r.mesh);
+  // a very long match: the oldest go, so the game keeps running smoothly (about 400 bodies and limbs)
+  if (remains.length > 30) { const o = remains.shift(); scene.remove(o.mesh); o.mesh.geometry.dispose(); }
+}
+function leaveBody(a) { addRemains(bakeWorldGeo(a.body.root, o => o === a.body.gunMount)); }
+export function clearBodies() {
+  for (const r of remains) { scene.remove(r.mesh); r.mesh.geometry.dispose(); } remains.length = 0;
+  for (const g of gibs) g.m.parent?.remove(g.m); gibs.length = 0;
+  clearGore();
+}
+export const remainsCount = () => remains.reduce((s, r) => s + r.geos.length, 0);
 
 // ---------- vitals, actions, revive
 export function startAction(a, kind) {
@@ -304,7 +370,7 @@ export function animate(a, dt, aimPitch) {
     b.torso.rotation.set(0, 0, 0); b.head.rotation.x = 0;
     for (const [i, ar] of b.arms.entries()) { ar.sh.rotation.set(e * 0.4, 0, (i ? 1 : -1) * e * 0.9); ar.el.rotation.x = 0.3; }
     b.gunMount.visible = e < 0.5;
-    b.root.visible = a.deadT < 25;
+    b.root.visible = true;
     return;
   }
   b.gunMount.visible = true;

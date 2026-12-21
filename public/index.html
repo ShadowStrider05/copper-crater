@@ -126,7 +126,8 @@ button.ghost{background:transparent;border:1px solid #6b6450}
 #marks b{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;border:2px solid #e39a5f;background:rgba(0,0,0,.4);font-size:14px}
 #marks .r b{border-color:#6aa8e8;border-radius:4px}
 #blackout{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none}
-#eyeL,#eyeR{position:absolute;top:0;bottom:0;width:62%;opacity:0;pointer-events:none}
+#daze{position:absolute;inset:0;opacity:0;pointer-events:none;background:radial-gradient(ellipse at center,rgba(0,0,0,.25) 0%,rgba(0,0,0,.55) 35%,rgba(0,0,0,.92) 70%,#000 100%)}
+#eyeL,#eyeR{position:absolute;top:0;bottom:0;width:68%;opacity:0;pointer-events:none}
 #eyeL{left:0;background:linear-gradient(90deg,#000 0%,#000 45%,rgba(0,0,0,.85) 65%,transparent 100%)}
 #eyeR{right:0;background:linear-gradient(270deg,#000 0%,#000 45%,rgba(0,0,0,.85) 65%,transparent 100%)}
 #bloodScr{position:absolute;inset:0;opacity:0;pointer-events:none;overflow:hidden}
@@ -158,7 +159,7 @@ button.ghost{background:transparent;border:1px solid #6b6450}
     <div class="meter"><i id="stam"></i></div><div class="meter"><i id="breath"></i></div>
   </div>
   <div class="box" id="ammo"><div class="n" id="ammoN">30 <small>/ 180</small></div><div class="m" id="ammoM"></div><div class="m" id="ammoO"></div></div>
-  <div id="bloodScr"></div><div id="eyeL"></div><div id="eyeR"></div><div id="blackout"></div>
+  <div id="bloodScr"></div><div id="eyeL"></div><div id="eyeR"></div><div id="daze"></div><div id="blackout"></div>
   <div id="over"><h3 id="overH"></h3><p id="overP"></p><p id="overQ"></p></div>
   <div id="fade"></div>
 </div>

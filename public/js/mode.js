@@ -1,5 +1,5 @@
 // Game modes: firing range, Team Deathmatch, and Frontline (six capture points, lives, squad-leader spawns).
-import { actors, makeActor, spawnActor, hooks, kill, wep, setLoadout, NETF } from './actors.js';
+import { actors, makeActor, spawnActor, hooks, kill, wep, setLoadout, NETF, clearBodies } from './actors.js';
 import { spawnVehicle, clearVehicles, vehicleSpot } from './vehicles.js';
 import { Brain, aiCfg, clearIntel, intel, aiClock } from './ai.js';
 import { bhooks } from './bullets.js';
@@ -61,7 +61,7 @@ const yawTo = (x, z, tx, tz) => Math.atan2(-(tx - x), -(tz - z));
 function zoneCenter() { const z = zoneOf(); return { x: (z.x0 + z.x1) / 2, z: (z.z0 + z.z1) / 2 }; }
 
 function resetWorld() {
-  clearVehicles();
+  clearVehicles(); clearBodies();
   for (const n of nades.splice(0)) n.m.parent?.remove(n.m);
   for (const a of actors) if (a !== player) a.body.root.parent?.remove(a.body.root);
   actors.splice(0, actors.length, player);

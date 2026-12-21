@@ -3,7 +3,7 @@
 // sends back where everyone is about 15 times a second. Joiners also fly every bullet and grenade locally so
 // tracers, impacts, cracks and blasts look and sound right, but only the host's copies can hurt anyone.
 import * as THREE from 'three';
-import { actors, makeActor, spawnActor, hooks, NETF, defaultLoadout, startAction, revive, kill, sever } from './actors.js';
+import { actors, makeActor, spawnActor, hooks, NETF, defaultLoadout, startAction, revive, kill, sever, HELM_AREAS } from './actors.js';
 import { bhooks, fireBullet } from './bullets.js';
 import { thooks, throwNade, fireRocket } from './throwables.js';
 import { GAME, startNetClient, spawnRemote, placeRally, startRange, ATT_LIVES, DEF_LIVES, HOLD, respawnAt } from './mode.js';
@@ -178,7 +178,7 @@ function gameState() {
     f: F ? { a: F.active, p: F.points.map(q => [Math.round(q.held * 10) / 10, q.status, q.att, q.def]), r: F.rallies.map(r => [r2(r.x), r2(r.z), r.n]), L: F.leader?.id || 0, cd: Math.round(F.rallyCd) } : null };
 }
 function vitals(a) {
-  return { hp: Math.round(a.hp * 10) / 10, ar: Math.round(a.armor), bl: r2(a.bleed), al: a.alive ? 1 : 0, dn: r2(a.downed), hm: a.helmet, lh: a.legHurt ? 1 : 0, ah: a.armHurt ? 1 : 0,
+  return { hp: Math.round(a.hp * 10) / 10, ar: Math.round(a.armor), bl: r2(a.bleed), al: a.alive ? 1 : 0, dn: r2(a.downed), hm: Math.round(a.helmet * 100) / 100, hz: HELM_AREAS.reduce((m, k, i) => m | ((a.helm?.[k] ?? 1) <= 0 ? 1 << i : 0), 0), lh: a.legHurt ? 1 : 0, ah: a.armHurt ? 1 : 0,
     li: Number.isFinite(a.lives) ? a.lives : -1, eq: a.eq, sp: r2(a.supp), ss: a.spawnSeq || 0 };
 }
 function hostTick(dt) {
@@ -267,7 +267,7 @@ function clientMsg(m) {
     }
     case 'died': NET.stats.died++; GAME.deathInfo = { by: m.by, team: m.team, w: m.w, d: num(m.d), head: !!m.head }; GAME.respawnT = 5; ME.alive = false; ME.deadT = 0; ME.downed = 0; return;
     case 'hurt': { const dir = m.dx != null ? { x: num(m.dx), y: 0, z: num(m.dz) } : null; hooks.onHurtPlayer?.(ME, { zone: m.z, helmetHit: !!m.hm, explosive: !!m.ex, dir }, num(m.dmg)); if (dir) ME.hitDir = { x: -dir.x, z: -dir.z, t: 1.2 }; return; }
-    case 'gore': { const a = puppets.get(m.id); if (a && Array.isArray(m.p)) { const pend = () => { for (const pt of m.p) if (/^(leg|shin|arm)[LR]$/.test(pt)) sever(a, pt, { x: num(m.d?.[0]), y: 0.3, z: num(m.d?.[1]) }); }; setTimeout(pend, 150); } return; }
+    case 'gore': { const a = puppets.get(m.id); if (a && Array.isArray(m.p)) { const pend = () => { for (const pt of m.p) if ((/^(leg|shin|arm)[LR]$/.test(pt) || pt === 'head')) sever(a, pt, { x: num(m.d?.[0]), y: 0.3, z: num(m.d?.[1]) }); }; setTimeout(pend, 150); } return; }
     case 'hit': NET.stats.hit++; origOnHit?.(ME, null, m.z, !!m.k); return;
     case 'msg': UI.msg?.(String(m.text || '').slice(0, 120), m.big ? 4 : 1.8); return;
     case 'feed': if (m.e) { GAME.feed.unshift({ ...m.e, t: num(m.e.t, 5) }); if (GAME.feed.length > 6) GAME.feed.pop(); } return;
@@ -353,7 +353,7 @@ function applyGame(g) {
 }
 function applyMe(v) {
   const wasDown = ME.downed > 0;
-  ME.hp = v.hp; ME.armor = v.ar; ME.bleed = v.bl; ME.helmet = v.hm; ME.legHurt = v.lh; ME.armHurt = v.ah; ME.supp = Math.max(ME.supp, v.sp);
+  ME.hp = v.hp; ME.armor = v.ar; ME.bleed = v.bl; ME.helmet = v.hm; ME.helm = Object.fromEntries(HELM_AREAS.map((k, i) => [k, (v.hz | 0) & (1 << i) ? 0 : 1])); ME.legHurt = v.lh; ME.armHurt = v.ah; ME.supp = Math.max(ME.supp, v.sp);
   ME.lives = v.li === -1 ? Infinity : v.li;
   if (v.eq && typeof v.eq === 'object') for (const k of ['frag', 'smoke', 'bandage', 'medkit', 'plate']) if (typeof v.eq[k] === 'number') ME.eq[k] = v.eq[k];
   if (!v.al && ME.alive && v.ss === NET.ss) { ME.alive = false; ME.deadT = 0; ME.downed = 0; if (GAME.respawnT <= 0) GAME.respawnT = 5; }

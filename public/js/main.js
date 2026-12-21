@@ -5,7 +5,7 @@ import { buildLayout, props, TDM } from './layout.js';
 import { scene, sky, followSun, buildTerrain, buildVegetation, buildProps, updateGrass, resetGrass, updateTargets, updateLOD, wind, gfx, sun } from './world.js';
 import { updatePlayer } from './player.js';
 import { WEAPONS, PRIMARIES, SECONDARIES, PISTOLS, OPTICS, ATTACH, TEAMS, build, loadWeight, weightMul } from './data.js';
-import { actors, makeActor, updateVitals, animate, wep, ammo, speedMul, kill, revive, setLoadout, hooks, updateGibs } from './actors.js';
+import { actors, makeActor, updateVitals, animate, wep, ammo, speedMul, kill, revive, setLoadout, hooks, updateGibs , HELM_AREAS } from './actors.js';
 import { VM, gunScene, gunCam, equip, updateViewmodel, lookLag, landImpulse, zeroDist, fireMode, zoomOf, scoped, vmCamera } from './viewmodel.js';
 import { updateBullets, bhooks } from './bullets.js';
 import { updateNades, thooks } from './throwables.js';
@@ -316,7 +316,7 @@ function updateHud(dt) {
   $('arb').style.width = ME.armor / 1.5 + '%';
   const wd = [];
   if (ME.bleed > 0.05) wd.push(ME.bleed > 1 ? 'Bleeding heavily' : 'Bleeding');
-  if (ME.legHurt) wd.push('Leg wound'); if (ME.armHurt) wd.push('Arm wound'); if (!ME.helmet) wd.push('No helmet');
+  if (ME.legHurt) wd.push('Leg wound'); if (ME.armHurt) wd.push('Arm wound'); { const gone = HELM_AREAS.filter(k => ME.helm && ME.helm[k] <= 0); if (gone.length === 5) wd.push('Helmet wrecked'); else if (gone.length) wd.push('Helmet broken: ' + gone.join(', ')); }
   setT('wounds', wd.join(' · '));
   $('stam').style.width = P.stamina + '%';
   $('breath').style.width = VM.breath * 100 + '%'; $('breath').style.background = VM.gasp > 0 ? '#e0603a' : '#9fd0e6';
@@ -449,7 +449,7 @@ hooks.onHurtPlayer = (a, info, dmg) => {
   if (dmg > 0) bloodScreen(Math.min(1, dmg / 45));
 };
 // ---------- knocks to the head, blasts and dying: what you see and hear
-const SENSE = { muffle: 0, ring: 0, muffleRate: 0.3, ringRate: 0.1, eyeL: 0, eyeR: 0, rateL: 0.2, rateR: 0.2, blur: 0, blood: 0, black: 0, t: 0 };
+const SENSE = { daze: 0, dazeRate: 0.15, muffle: 0, ring: 0, muffleRate: 0.3, ringRate: 0.1, eyeL: 0, eyeR: 0, rateL: 0.2, rateR: 0.2, blur: 0, blood: 0, black: 0, t: 0 };
 function sideOf(x, z) { const rx = Math.cos(P.yaw), rz = -Math.sin(P.yaw); return (x - P.x) * rx + (z - P.z) * rz > 0 ? 'R' : 'L'; }
 // lvl 0..1: how hard it rattled you. Hearing goes dull and rings; a hard knock can black out the eye on that side.
 // Each comes back at its own pace: sometimes quickly, sometimes slowly.
@@ -458,8 +458,10 @@ function concuss(lvl, side) {
   SENSE.muffle = Math.max(SENSE.muffle, Math.min(1, lvl * 1.05)); SENSE.ring = Math.max(SENSE.ring, Math.min(1, lvl * 1.2));
   SENSE.muffleRate = 0.1 + Math.random() * 0.25; SENSE.ringRate = 0.04 + Math.random() * 0.1;
   SENSE.blur = Math.max(SENSE.blur, lvl * 0.9);
+  // the world goes dark round the edges and dim, then slowly comes back
+  SENSE.daze = Math.max(SENSE.daze, Math.min(1, lvl * 1.15)); SENSE.dazeRate = 0.08 + Math.random() * 0.12;
   shake = Math.min(1.4, shake + lvl * 0.8);
-  if (lvl > 0.42) { const s = side || (Math.random() < 0.5 ? 'L' : 'R'); SENSE['eye' + s] = Math.max(SENSE['eye' + s], Math.min(1, (lvl - 0.25) * 1.5)); SENSE['rate' + s] = Math.random() < 0.5 ? 0.3 + Math.random() * 0.4 : 0.05 + Math.random() * 0.07; }
+  if (lvl > 0.38) { const s = side || (Math.random() < 0.5 ? 'L' : 'R'); SENSE['eye' + s] = Math.max(SENSE['eye' + s], Math.min(1, (lvl - 0.2) * 1.9)); SENSE['rate' + s] = Math.random() < 0.5 ? 0.3 + Math.random() * 0.4 : 0.05 + Math.random() * 0.07; }
 }
 thooks.onConcuss = (lvl, x, z) => concuss(lvl, sideOf(x, z));
 function bloodScreen(k) {
@@ -475,12 +477,13 @@ function updateSenses(dt) {
   SENSE.black = dead ? Math.min(1, SENSE.black + dt * 2.2) : Math.max(0, SENSE.black - dt * 1.6);
   SENSE.muffle = Math.max(0, SENSE.muffle - dt * SENSE.muffleRate); SENSE.ring = Math.max(0, SENSE.ring - dt * SENSE.ringRate);
   SENSE.eyeL = Math.max(0, SENSE.eyeL - dt * SENSE.rateL); SENSE.eyeR = Math.max(0, SENSE.eyeR - dt * SENSE.rateR);
-  SENSE.blur = Math.max(0, SENSE.blur - dt * 0.35); SENSE.blood = Math.max(0, SENSE.blood - dt * 0.3);
-  if (dead) { SENSE.muffle = SENSE.ring = SENSE.eyeL = SENSE.eyeR = SENSE.blur = 0; }
+  SENSE.blur = Math.max(0, SENSE.blur - dt * 0.35); SENSE.daze = Math.max(0, SENSE.daze - dt * SENSE.dazeRate); SENSE.blood = Math.max(0, SENSE.blood - dt * 0.3);
+  if (dead) { SENSE.muffle = SENSE.ring = SENSE.eyeL = SENSE.eyeR = SENSE.blur = SENSE.daze = 0; }
+  $('daze').style.opacity = Math.min(1, SENSE.daze * 1.2).toFixed(3);
   $('blackout').style.opacity = SENSE.black.toFixed(3);
-  $('eyeL').style.opacity = Math.min(1, SENSE.eyeL * 1.1).toFixed(3); $('eyeR').style.opacity = Math.min(1, SENSE.eyeR * 1.1).toFixed(3);
+  $('eyeL').style.opacity = Math.min(1, SENSE.eyeL * 1.3).toFixed(3); $('eyeR').style.opacity = Math.min(1, SENSE.eyeR * 1.3).toFixed(3);
   $('bloodScr').style.opacity = Math.min(0.95, SENSE.blood).toFixed(3);
-  const bl = SENSE.blur > 0.04 ? `blur(${(SENSE.blur * 4.5).toFixed(1)}px)` : '';
+  const bl = (SENSE.blur > 0.04 ? `blur(${(SENSE.blur * 4.5).toFixed(1)}px) ` : '') + (SENSE.daze > 0.03 ? `brightness(${(1 - SENSE.daze * 0.6).toFixed(2)}) saturate(${(1 - SENSE.daze * 0.5).toFixed(2)})` : '');
   if (cv.style.filter !== bl) cv.style.filter = bl;
   if ((SENSE.t -= dt) <= 0) { SENSE.t = 0.05; setEars(SENSE.muffle, SENSE.ring, dead && SENSE.black > 0.3); }
 }

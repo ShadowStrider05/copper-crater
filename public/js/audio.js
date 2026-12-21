@@ -134,7 +134,11 @@ export function initAudio() {
   const pre = ctx.createGain(); pre.gain.value = 1.6;
   // your ears: muffled and ringing after a blast or a hit to the head, silent when you're dead
   earsLP = ctx.createBiquadFilter(); earsLP.type = 'lowpass'; earsLP.frequency.value = 20000; earsLP.Q.value = 0.4;
-  earsG = ctx.createGain(); master.connect(earsLP); earsLP.connect(earsG);
+  earsG = ctx.createGain();
+  // overall tone: a touch less top, a bit more bottom
+  const eqLo = ctx.createBiquadFilter(); eqLo.type = 'lowshelf'; eqLo.frequency.value = 120; eqLo.gain.value = 3.5;
+  const eqHi = ctx.createBiquadFilter(); eqHi.type = 'highshelf'; eqHi.frequency.value = 5500; eqHi.gain.value = -3;
+  master.connect(eqLo); eqLo.connect(eqHi); eqHi.connect(earsLP); earsLP.connect(earsG);
   ringO = ctx.createOscillator(); ringO.frequency.value = 4700; ringG = ctx.createGain(); ringG.gain.value = 0;
   const ringO2 = ctx.createOscillator(); ringO2.frequency.value = 4718; ringO.connect(ringG); ringO2.connect(ringG); ringG.connect(comp); ringO.start(); ringO2.start();
   earsG.connect(natural); natural.connect(comp);
@@ -194,16 +198,16 @@ export function setListener(x, y, z, yaw, dt) {
   indoor = roof && roof.obj && walls >= 2 ? 1 : roof && roof.obj ? 0.5 : 0;
   // concrete and brick ring hard and bright; timber rooms are softer and duller
   const hardRoom = roof?.obj && ['concrete', 'rock', 'steel', 'sand'].includes(roof.mat);
-  if (roomTone) { roomTone.frequency.setTargetAtTime(hardRoom ? 9000 : 3200, ctx.currentTime, 0.3); roomOutG.gain.setTargetAtTime(hardRoom ? 1.35 : 0.75, ctx.currentTime, 0.3); }
+  if (roomTone) { roomTone.frequency.setTargetAtTime(hardRoom ? 9000 : 3200, ctx.currentTime, 0.3); roomOutG.gain.setTargetAtTime(hardRoom ? 0.8 : 0.5, ctx.currentTime, 0.3); }
   const t = ctx.currentTime;
-  roomIn.gain.setTargetAtTime(indoor * 0.9, t, 0.2);
+  roomIn.gain.setTargetAtTime(indoor * 0.6, t, 0.2);
   verbIn.gain.setTargetAtTime(1 - indoor * 0.7, t, 0.2);
   // probe 12 directions for the nearest rise in the ground or a building
   const hits = [];
   for (let k = 0; k < 12; k++) {
     const a = k / 12 * Math.PI * 2, dx = Math.cos(a), dz = Math.sin(a);
     const b = segment(x, y, z, x + dx * 60, y, z + dz * 60);
-    if (b && b.obj) { hits.push({ r: Math.max(6, b.t * 60), a, hard: 1 }); continue; }
+    if (b && b.obj) { hits.push({ r: Math.max(6, b.t * 60), a, hard: 0.45 }); continue; } // walls nearby: a short, quiet slap, not a big echo
     for (let r = 30; r <= 600; r += 15) {
       const h = heightAt(x + dx * r, z + dz * r);
       if (h > y + 3 + r * 0.03) { hits.push({ r, a, hard: Math.min(1, (h - y) / 30) }); break; }
@@ -214,7 +218,7 @@ export function setListener(x, y, z, yaw, dt) {
     const h = hits[i];
     if (!h || indoor >= 1) { tp.g.gain.setTargetAtTime(0, t, 0.3); return; }
     tp.d.delayTime.setTargetAtTime(Math.min(3.8, 2 * h.r / 343), t, 0.3);
-    tp.g.gain.setTargetAtTime((0.55 * 60 / (60 + h.r)) * (0.5 + 0.5 * h.hard), t, 0.3);
+    tp.g.gain.setTargetAtTime((0.32 * 60 / (60 + h.r)) * (0.4 + 0.6 * h.hard), t, 0.3);
     tp.f.frequency.setTargetAtTime(600 + 2400 * 50 / (50 + h.r), t, 0.3);
     if (tp.p) tp.p.pan.setTargetAtTime(Math.max(-1, Math.min(1, Math.cos(h.a) * Math.cos(yaw) - Math.sin(h.a) * Math.sin(yaw))), t, 0.3);
   });
@@ -315,14 +319,14 @@ export function sfx(name, opt = {}) {
       const rate = (ws ? ws[1] : 1) * (0.99 + Math.random() * 0.02);
       if (d < 1) {
         const g = Math.min(1.3, 0.55 + L * 0.45);
-        if (rec) play(t, rec, g * (ws[2] || 1), out, { rate, verb: 0.03 * L, echo: 0.3, room: 0.8 });
-        else play(t, shotBuffer(cal, supp, false, vari()), g, out, { rate: 0.97 + Math.random() * 0.06, verb: (supp ? 0.04 : 0.14) * L, echo: supp ? 0.2 : 0.55, room: 0.8 });
+        if (rec) play(t, rec, g * (ws[2] || 1), out, { rate, verb: 0.02 * L, echo: 0.12, room: 0.45 });
+        else play(t, shotBuffer(cal, supp, false, vari()), g, out, { rate: 0.97 + Math.random() * 0.06, verb: (supp ? 0.03 : 0.08) * L, echo: supp ? 0.1 : 0.25, room: 0.45 });
       } else {
         const v = Math.min(1, Math.pow(10 / (d + 4), 0.9)) * L * (opt.pistol ? 0.7 : 1) * 1.4;
         if (v < 0.004) break;
         // the same recording, with the air taking the top off and more of the valley's echo the further it is
         const lp = Math.max(300, 18000 * Math.exp(-d / 160));
-        const tail = 0.1 * L * Math.min(1, Math.pow(30 / (d + 10), 0.35)), echo = 0.2 * L * Math.min(1, 60 / (d + 20));
+        const tail = 0.055 * L * Math.min(1, Math.pow(30 / (d + 10), 0.35)), echo = 0.1 * L * Math.min(1, 60 / (d + 20));
         if (rec) play(t, rec, v * (ws[2] || 1), out, { rate: rate * (1 - Math.min(0.05, d / 8000)), lp, verb: tail * 0.9, echo: echo * 1.1 });
         else play(t, pick(`far_${cal}`) || shotBuffer(cal, supp, d >= 60, vari()), v, out, { rate: 0.96 + Math.random() * 0.08, lp, verb: tail, echo });
       }
@@ -348,7 +352,7 @@ export function sfx(name, opt = {}) {
       const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = Math.max(2500, 16000 / (1 + d * 0.35));
       const g = ctx.createGain(); g.gain.value = amp;
       s.connect(f); f.connect(lp); lp.connect(g); g.connect(out);
-      const sg = ctx.createGain(); sg.gain.value = 0.25 + Math.min(0.4, d * 0.04); lp.connect(sg); sg.connect(echoIn); s.start(t);
+      const sg = ctx.createGain(); sg.gain.value = 0.12 + Math.min(0.2, d * 0.02); lp.connect(sg); sg.connect(echoIn); s.start(t);
       const cr = pick('crack');
       if (cr && d < 12) play(t, cr, Math.min(1.8, 1.6 / Math.pow(d, 1.25)) * (0.85 + heavy * 0.3), out, { rate: (1.08 - heavy * 0.25) * (0.95 + Math.random() * 0.1), lp: Math.max(3000, 16000 / (1 + d * 0.4)), echo: 0.15 });
       // the air tearing just after the crack: strong when it's within a couple of metres
@@ -361,7 +365,7 @@ export function sfx(name, opt = {}) {
     }
     case 'rocket': {
       const d = opt.dist ?? 0, v = d < 1 ? 0.9 : Math.min(0.9, 60 / (60 + d));
-      const rl = one('launch_rpg'); if (rl) { play(t, rl, v * 1.1, out, { lp: d < 1 ? 0 : Math.max(500, 12000 * 60 / (60 + d)), verb: 0.4, echo: 0.8, room: 0.5 }); break; }
+      const rl = one('launch_rpg'); if (rl) { play(t, rl, v * 1.1, out, { lp: d < 1 ? 0 : Math.max(500, 12000 * 60 / (60 + d)), verb: 0.25, echo: 0.4, room: 0.3 }); break; }
       play(t, boomBuffer(1, 0.6), v * 0.8, out, { lp: d < 1 ? 0 : Math.max(500, 9000 * 60 / (60 + d)), verb: 0.5, echo: 0.8, room: 0.5 });
       noise(t + 0.05, 1.6, 1800, 0.4, 0.35 * v, 'bandpass', out, 0.05, 500); // motor hiss
       break;
@@ -375,10 +379,12 @@ export function sfx(name, opt = {}) {
       const v = Math.min(1.2 + (big - 1) * 0.3, 120 * Math.sqrt(big) / (60 + d));
       const lp = Math.max(500, 14000 * 80 / (80 + d));
       const size = { frag: 1.12, gl: 1.22, rocket: 0.95, vehicle: 0.84 }[opt.kind];
-      const rb = size && (d > 350 ? one('boom_far') : one('boom_real'));
+      const rb = size && (d > 350 ? one('boom_far') : one('boom_close') || one('boom_real'));
       if (rb) {
         const far = d > 350, k = { frag: 0.95, gl: 0.85, rocket: 1.1, vehicle: 1.25 }[opt.kind];
-        play(tt, rb, Math.min(1.6, (far ? 220 : 140) * k / (50 + d)), o2, { rate: far ? 1 : size * (0.98 + Math.random() * 0.04), lp: far ? Math.max(400, 4000 * 600 / (600 + d)) : lp, verb: far ? 0.2 : 0.25 * big, echo: far ? 0.3 : Math.min(1.2, big * 0.6), room: 0.6 });
+        play(tt, rb, Math.min(1.6, (far ? 220 : 140) * k / (50 + d)), o2, { rate: far ? 1 : size * (0.98 + Math.random() * 0.04), lp: far ? Math.max(400, 4000 * 600 / (600 + d)) : Math.min(lp, 9000), verb: far ? 0.12 : 0.14 * big, echo: far ? 0.18 : Math.min(0.6, big * 0.3), room: 0.35 });
+        // the deep thump you feel in your chest when it's close
+        if (!far && d < 120) tone(tt, 0.7, 48, 26, Math.min(0.8, 40 * k / (30 + d)), 'sine', o2);
         break;
       }
       play(tt, smp || boomBuffer(vari() % 2), v, o2, { rate: 1 / Math.pow(big, 0.25), lp, verb: 0.8 * big, echo: Math.min(1.6, big), room: 0.6 });
