@@ -450,9 +450,13 @@ function bombStep(s, dt) {
   s.vx -= s.vx / sp * drag * dt; s.vy -= (s.vy / sp * drag + G) * dt; s.vz -= s.vz / sp * drag * dt;
   const spot = s.from?.spi;
   if (spot && s.t > 0.8) {
-    s.aimX ??= spot.x + (Math.random() - .5) * 2.2; s.aimZ ??= spot.z + (Math.random() - .5) * 2.2;
-    const ax = spot.x + (s.aimX - (s.lastSX ?? spot.x)) - s.x, az = spot.z + (s.aimZ - (s.lastSZ ?? spot.z)) - s.z, ay = spot.y - s.y, R = Math.hypot(ax, ay, az) || 1;
-    const wx = ax / R * sp - s.vx, wy = ay / R * sp - s.vy, wz = az / R * sp - s.vz, wl = Math.hypot(wx, wy, wz) || 1, lim = Math.min(25, wl * 2);
+    s.ox ??= (Math.random() - .5) * 2.2; s.oz ??= (Math.random() - .5) * 2.2;
+    // a moving spot: lead it by how it has been moving
+    s.sAcc = (s.sAcc || 0) + dt;
+    if (s.lastSX !== undefined && (spot.x !== s.lastSX || spot.z !== s.lastSZ)) { const k = Math.min(1, s.sAcc * 3); s.svx = (s.svx || 0) + ((spot.x - s.lastSX) / s.sAcc - (s.svx || 0)) * k; s.svz = (s.svz || 0) + ((spot.z - s.lastSZ) / s.sAcc - (s.svz || 0)) * k; s.sAcc = 0; }
+    const R0 = Math.hypot(spot.x - s.x, spot.y - s.y, spot.z - s.z), tg = R0 / Math.max(60, sp), lx = Math.max(-40, Math.min(40, (s.svx || 0) * tg * 0.8)), lz = Math.max(-40, Math.min(40, (s.svz || 0) * tg * 0.8));
+    const ax = spot.x + s.ox + lx - s.x, az = spot.z + s.oz + lz - s.z, ay = spot.y - s.y, R = Math.hypot(ax, ay, az) || 1;
+    const wx = ax / R * sp - s.vx, wy = ay / R * sp - s.vy, wz = az / R * sp - s.vz, wl = Math.hypot(wx, wy, wz) || 1, lim = Math.min(30, wl * 2);
     s.vx += wx / wl * lim * dt; s.vy += wy / wl * lim * dt; s.vz += wz / wl * lim * dt;
     s.lastSX = spot.x; s.lastSZ = spot.z;
   }

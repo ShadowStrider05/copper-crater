@@ -71,7 +71,8 @@ export function jetControls(j, dt, io) {
   c.brake = dn && j.throttle <= 0.001;
   // weapons: click fires the gun or a missile; Space drops a bomb whatever is picked
   pilotGun(j, dt, j.sel === 0 && io.mouseL && !(VIEW.rearmT > 0), io.client);
-  if (io.firePressed) {
+  if (io.firePressed && VIEW.pod) podLockToggle(j, io.client);
+  else if (io.firePressed) {
     if (j.sel === 1) { if (!count(j, 'aim')) jcfg.msg('No AIM-120s left', 1); else if (!locked(j)) jcfg.msg('No lock: keep an enemy jet in front of you', 1.2); else if (io.client) jcfg.send?.({ t: 'jet', a: 'aim', id: j.lock.id }); else fireMissile(j, j.lock); }
     if (j.sel === 2) releaseBomb(j, io.client);
   }
@@ -97,8 +98,34 @@ function togglePod(j, P) {
     P.yaw = 0; P.pitch = 0; VIEW.zoom = Math.max(1, VIEW.zoom);
   } else if (VIEW.saved) { P.yaw = VIEW.saved.yaw; P.pitch = VIEW.saved.pitch; }
 }
-function aimPodAt(j, s) { const dx = s.x - j.x, dy = s.y - j.y, dz = s.z - j.z; VIEW.podYaw = Math.atan2(-dx, -dz); VIEW.podPitch = Math.atan2(dy, Math.hypot(dx, dz)); }
+function aimPodAt(j, s) { const e = podEye(j), dx = s.x - e.x, dy = s.y - e.y, dz = s.z - e.z; VIEW.podYaw = Math.atan2(-dx, -dz); VIEW.podPitch = Math.atan2(dy, Math.hypot(dx, dz)); }
+// left click in the pod: lock the laser. On a vehicle or a soldier it tracks them (the bomb follows); anywhere
+// else it holds that spot. Click again to unlock and move the crosshair.
+function podLockToggle(j, client) {
+  if (VIEW.podLock) { VIEW.podLock = null; jcfg.msg('Pod unlocked', 1); return; }
+  if (!j.spi) { jcfg.msg('Point the pod at the ground first', 1.2); return; }
+  const s = j.spi; let ref = null, bd = 25;
+  for (const v of vehicles) if (v.alive) { const d = Math.hypot(v.x - s.x, v.z - s.z); if (d < bd) { bd = d; ref = { v }; } }
+  if (!ref) { bd = 10; for (const a of actors) if (a.alive && !a.jet && !a.veh) { const d = Math.hypot(a.p.x - s.x, a.p.z - s.z); if (d < bd) { bd = d; ref = { a }; } } }
+  VIEW.podLock = ref || { spot: true };
+  jcfg.msg(ref?.v ? 'Locked: tracking the vehicle' : ref?.a ? 'Locked: tracking the soldier' : 'Locked on the spot', 1.4);
+  sendSpi(j, client, true);
+}
+function sendSpi(j, client, now) { if (client && (now || (VIEW.spiT -= 1 / 60) <= 0)) { VIEW.spiT = 0.15; jcfg.send?.({ t: 'jet', a: 'spi', spi: j.spi ? [j.spi.x, j.spi.y, j.spi.z] : null }); } }
 function podLook(j, P, wheel, dt, client) {
+  if (wheel) VIEW.zoom = Math.max(0, Math.min(ZOOMS.length - 1, VIEW.zoom + (wheel < 0 ? 1 : -1)));
+  const L = VIEW.podLock;
+  if (L) {
+    // locked: the mouse does nothing; the pod stays on the spot or follows what it tracks
+    P.yaw = 0; P.pitch = 0;
+    const t = L.v ? (L.v.alive ? { x: L.v.x, y: L.v.y + 1, z: L.v.z } : null) : L.a ? (L.a.alive ? { x: L.a.p.x, y: L.a.p.y + 0.9, z: L.a.p.z } : null) : null;
+    if (t) { j.spi = new THREE.Vector3(t.x, t.y, t.z); if ((VIEW.spiT -= dt) <= 0 && client) { VIEW.spiT = 0.15; jcfg.send?.({ t: 'jet', a: 'spi', spi: [t.x, t.y, t.z] }); } }
+    else if (L.v || L.a) { L.v = L.a = null; L.spot = true; } // it's gone: hold where it was
+    if (j.spi) aimPodAt(j, j.spi);
+    const f = new THREE.Vector3(0, 0, -1).applyQuaternion(j.q); VIEW.aim.set(f.x, Math.max(-0.2, Math.min(0.2, f.y * 0.5)), f.z).normalize();
+    return;
+  }
+  P.yaw *= 0.6; P.pitch *= 0.6; // finer slewing through the pod
   const moved = Math.abs(P.yaw) + Math.abs(P.pitch) > 1e-5;
   if (wheel) VIEW.zoom = Math.max(0, Math.min(ZOOMS.length - 1, VIEW.zoom + (wheel < 0 ? 1 : -1)));
   if (moved || !j.spi) {
@@ -146,6 +173,7 @@ export function jetCamera(j, camera, P, dt, baseFov) {
   if (Math.abs(camera.fov - fov) > 0.01) { camera.fov += (fov - camera.fov) * Math.min(1, dt * (VIEW.pod ? 20 : 4)); camera.updateProjectionMatrix(); }
 }
 export function leftJet(camera) {
+  VIEW.podLock = null;
   VIEW.pod = false; VIEW.free = null; VIEW.zoomed = false; camInit = false;
   if (VIEW.hidden) { VIEW.hidden.root.visible = true; VIEW.hidden = null; }
   if (camera.far !== 6000) { camera.far = 6000; camera.updateProjectionMatrix(); }
@@ -210,7 +238,8 @@ export function drawJetHud(j, camera, dt, me) {
     }
     // your bombs on the way down
     for (const b of shots) if (b.k === 'b' && b.from === j) { const p = scr(camera, b.x, b.y, b.z, W, H); if (p) { x.strokeRect(p.x - 6, p.y - 6, 12, 12); txt('GBU', p.x + 9, p.y); } }
-    txt(`TGP  x${ZOOMS[VIEW.zoom]}${VIEW.ir ? '  THERMAL' : ''}   right click: zoom · T: thermal · Space: drop · B: back`, 24, 28);
+    txt(`TGP  x${ZOOMS[VIEW.zoom]}${VIEW.ir ? '  THERMAL' : ''}   click: lock · right click: zoom · T: thermal · Space: drop · B: back`, 24, 28);
+    { const L = VIEW.podLock; if (L) { x.strokeStyle = x.fillStyle = '#ffd040'; x.lineWidth = 2.5; x.strokeRect(W / 2 - 22, H / 2 - 22, 44, 44); txt(L.v ? 'LOCKED · TRACKING VEHICLE' : L.a ? 'LOCKED · TRACKING SOLDIER' : 'LOCKED · SPOT', W / 2, H / 2 + 40, 'center'); x.strokeStyle = x.fillStyle = G; x.lineWidth = 1.6; } else txt('UNLOCKED · click to lock', W / 2, H / 2 + 40, 'center'); }
     if (j.spi) { const r = Math.hypot(j.spi.x - j.x, j.spi.y - j.y, j.spi.z - j.z); txt(`SPI  ${(r / 1000).toFixed(1)} km`, 24, 54); }
     if (j.sel === 2) { txt(j.spi ? 'LASER ON' : 'NO SPOT', W - 24, 28, 'right'); const s = bombSolution(j); txt(s.inRange ? 'IN RANGE · SPACE TO RELEASE' : 'OUT OF RANGE', W - 24, 54, 'right'); }
     const fl = shots.filter(s => s.k === 'b' && s.from === j); if (fl.length) txt(`BOMBS FALLING ${fl.length}`, W - 24, 80, 'right');
