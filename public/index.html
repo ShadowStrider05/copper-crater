@@ -226,6 +226,28 @@ button.ghost{background:transparent;border:1px solid #6b6450}
 .guns button{display:flex;justify-content:space-between;background:#26231c;border:1px solid #3d382c;text-align:left;font-size:17px;padding:10px 14px}
 .guns button span{color:var(--dim);font:500 14px Barlow,sans-serif}
 .guns button.on{border-color:var(--cu);background:#3a2a1e}
+#supply{position:fixed;inset:0;z-index:30;background:rgba(14,12,9,.92);display:grid;place-items:center;font-family:Barlow,sans-serif;color:#e9dfc8}
+#supply .sIn{width:min(1280px,96vw);height:min(820px,94vh);display:flex;flex-direction:column;gap:10px}
+#supply .sHead{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:1px solid #3d382c;padding-bottom:8px}
+#supply h2{margin:0;font:700 32px 'Barlow Condensed',sans-serif;color:var(--cu)}#supply h3{margin:6px 0;font:700 18px 'Barlow Condensed',sans-serif;letter-spacing:.5px;text-transform:uppercase;color:#cbbd9f}
+#supply .sBtns{display:flex;gap:10px;align-items:center}#sStatus{font-size:14px;color:#d8c9a8;max-width:380px;text-align:right}
+#supply .sBody{flex:1;display:grid;grid-template-columns:300px 1fr 330px;gap:12px;min-height:0}
+#supply .sCol{background:#1b1914;border:1px solid #34302a;border-radius:8px;padding:10px 12px;overflow:auto}
+#supply .slot{border:1px solid #3d382c;border-radius:6px;padding:8px 10px;margin-bottom:8px;cursor:pointer;background:#221f19}
+#supply .slot.on{border-color:var(--cu);background:#33261b}#supply .slot b{display:block;font:600 19px 'Barlow Condensed'}#supply .slot small{color:var(--dim)}
+#supply .chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}#supply .chip{font-size:12px;padding:1px 7px;border-radius:10px;background:#2e2a22;color:#d6c9ad}
+#supply .gear{display:flex;justify-content:space-between;font-size:15px;padding:3px 0;border-bottom:1px dashed #2e2a22}
+#sCats{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}#sCats button{padding:4px 10px;font-size:14px;background:#26231c;border:1px solid #3d382c}#sCats button.on{border-color:var(--cu);background:#3a2a1e}
+#sGuns{display:grid;grid-template-columns:repeat(auto-fill,minmax(205px,1fr));gap:8px}
+#sGuns .card{background:#221f19;border:1px solid #3d382c;border-radius:6px;padding:8px 10px;cursor:pointer;text-align:left;color:inherit;font:inherit}
+#sGuns .card.on{border-color:var(--cu);background:#3a2a1e}#sGuns .card.out{opacity:.38;cursor:not-allowed}
+#sGuns .card b{font:600 18px 'Barlow Condensed';display:block}#sGuns .card small{color:var(--dim);display:block}
+#sGuns .bars{margin-top:6px;display:grid;grid-template-columns:52px 1fr;gap:2px 6px;font-size:11px;color:var(--dim);align-items:center}
+#sGuns .bars i,#sStats i{display:block;height:5px;background:var(--cu);border-radius:3px}#sGuns .bars span,#sStats span{background:#2e2a22;border-radius:3px;display:block}
+#sAtts .aSlot{margin-bottom:10px}#sAtts .aSlot div{display:flex;flex-wrap:wrap;gap:5px}#sAtts button{padding:4px 9px;font-size:13.5px;background:#26231c;border:1px solid #3d382c}
+#sAtts button.on{border-color:var(--cu);background:#3a2a1e}#sAtts button.out{opacity:.4}
+#sStats .r{display:grid;grid-template-columns:80px 1fr;gap:6px;align-items:center;font-size:13px;margin:3px 0}
+#supply .sFoot{font-size:14px;color:#cbbd9f;border-top:1px solid #3d382c;padding-top:8px}#sStock span{margin-right:14px}
 #lobbyBox .lgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px 14px;margin:10px 0}
 #lobbyBox label{display:flex;flex-direction:column;gap:3px;font-size:13px;color:var(--dim)}#lobbyBox select{width:100%}
 #lobbyBox .teams{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin:10px 0}
@@ -251,6 +273,15 @@ button.ghost{background:transparent;border:1px solid #6b6450}
 #board .btns{display:none;justify-content:center;gap:10px;margin-top:14px}
 @media (max-width:640px){#board .tm{grid-template-columns:minmax(0,1fr)}}
 </style>
+<div id="supply" style="display:none"><div class="sIn">
+  <div class="sHead"><div><h2 id="sTitle">4x4 supplies</h2><span id="sSub"></span></div><div class="sBtns"><span id="sStatus" role="status"></span><button id="sApply">Take kit and resupply</button><button class="ghost" id="sClose">Close (Esc)</button></div></div>
+  <div class="sBody">
+    <div class="sCol sKit"><h3>Your kit</h3><div id="sSlots"></div><h3>Gear you'll carry</h3><div id="sGear"></div><div id="sWeight"></div></div>
+    <div class="sCol sPick"><div id="sCats"></div><div id="sGuns"></div></div>
+    <div class="sCol sDet"><div id="sAtts"></div><div id="sStats"></div></div>
+  </div>
+  <div class="sFoot"><b>In this 4x4:</b> <span id="sStock"></span></div>
+</div></div>
 <div id="board"><div class="in"><h2 id="bH">Scoreboard</h2><div class="tm"><div id="bA"></div><div id="bB"></div></div><div class="btns" id="bBtns"><button id="again">Play again</button><button class="ghost" id="toMenu">Main menu</button></div></div></div>
 <div id="menu">
   <div class="card">

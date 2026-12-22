@@ -77,6 +77,7 @@ const keys = new Set(), pressed = new Set();
 let mouseL = false, mouseR = false, firePressed = false, wheel = 0, playing = false, locked = false, freeLook = false;
 addEventListener('keydown', e => {
   if (listening) { e.preventDefault(); if (!e.repeat) finishBind(e.code); return; }
+  if (e.code === 'Escape' && supplyOpen()) { closeSupply(); return; }
   if (!playing) return;
   if (['Tab', 'Space', 'AltLeft', 'AltRight', 'KeyQ'].includes(e.code) || (e.code !== 'Escape' && Object.values(KB).some(l => l.includes(e.code)))) e.preventDefault();
   if (!e.repeat) pressed.add(e.code);
@@ -655,13 +656,13 @@ function cargoReply(result) {
   const gear = cargoMenu.stock?.gear;
   const stock = gear ? ` · Gear left: ${gear.frag} frags, ${gear.smoke} smoke, ${gear.bandage} bandages, ${gear.medkit} medkits, ${gear.plate} plates` : '';
   $('cargoStatus').textContent = (result.error || (result.loadout ? 'Loadout applied; available supplies issued' : '4x4 stock')) + stock;
-  renderLoadout();
+  renderLoadout(); renderSupply();
 }
 function cargoRequest(apply) {
   const req = ++cargoSeq, v = cargoMenu.v, lo = apply ? cargoMenu.draft : undefined;
   cargoMenu.req = req; cargoMenu.pending = true;
   $('cargoStatus').textContent = apply ? 'Checking supplies…' : 'Checking 4x4 stock…';
-  renderLoadout();
+  renderLoadout(); renderSupply();
   if (isClient()) {
     netVeh({ a: apply ? 'supply' : 'cargo', id: v.id, req, ss: NET.ss, ...(apply ? { lo, ammo: ME.ammo } : {}) });
     setTimeout(() => {
@@ -673,13 +674,85 @@ function cargoRequest(apply) {
     cargoReply({ req, ...result });
   }
 }
-function openCargo(v) {
-  pause();
+// ---------- the supply screen (the back of a 4x4, or a supply crate)
+const GEAR_NAMES = { frag: 'Frag grenades', smoke: 'Smoke grenades', bandage: 'Bandages', medkit: 'Medkits', plate: 'Armour plates' };
+const GEAR_MAX = { frag: 2, smoke: 1, bandage: 3, medkit: 1, plate: 2 };
+const SLOT_NAMES = { primary: 'Primary', secondary: 'Secondary', sidearm: 'Sidearm' };
+let supSlot = 'primary', supCat = 'All';
+const supplyOpen = () => $('supply').style.display !== 'none';
+function openCargo(v, title = '4x4 supplies') {
+  playing = false; keys.clear(); pressed.clear(); firePressed = mouseL = mouseR = false;
   document.exitPointerLock?.();
-  cargoMenu = { v, draft: { ...ME.loadout }, stock: null, pending: false };
-  $('mTitle').textContent = '4x4 supplies';
-  showTab('loadout');
+  cargoMenu = { v, draft: { ...ME.loadout }, stock: null, pending: false, title };
+  supSlot = 'primary'; supCat = 'All';
+  $('supply').style.display = ''; $('sStatus').textContent = '';
   cargoRequest(false);
+}
+function closeSupply() { $('supply').style.display = 'none'; cargoMenu = null; resume(); }
+$('sClose').onclick = closeSupply;
+$('sApply').onclick = () => { if (cargoMenu?.stock && !cargoMenu.pending) cargoRequest(true); };
+function wStats(cur) {
+  return cur.launcher ? [['Blast', cur.blast.dmg / 350], ['Radius', cur.blast.r / 8], ['Handling', 1 - Math.min(1, cur.ads / 0.6)]]
+    : [['Damage', cur.dmg / 220], ['Fire rate', Math.min(1, cur.rpm / 1100)], ['Range', cur.falloff[1] / 1400], ['Control', 1 - Math.min(1, cur.kick / 0.08)], ['Handling', 1 - Math.min(1, cur.ads / 0.55)]];
+}
+const sbar = v => `<span><i style="width:${Math.max(4, Math.round(Math.min(1, v) * 100))}%"></i></span>`;
+function renderSupply() {
+  if (!cargoMenu || !supplyOpen()) return;
+  const kit = cargoMenu.draft, stock = cargoMenu.stock, busy = cargoMenu.pending || !stock;
+  $('sTitle').textContent = cargoMenu.title || '4x4 supplies';
+  $('sSub').textContent = `${TEAMS[ME.team]?.name || ''} · pick a weapon for each slot, then take your kit. What you hand in goes back into stock.`;
+  $('sApply').disabled = busy;
+  if (cargoMenu.pending) $('sStatus').textContent = 'Checking supplies…';
+  else $('sStatus').textContent = $('cargoStatus').textContent.split(' · Gear')[0];
+  // your kit: three slots
+  $('sSlots').innerHTML = ['primary', 'secondary', 'sidearm'].map(k => {
+    const id = kit[k] || 'none';
+    if (id === 'none') return `<div class="slot ${supSlot === k ? 'on' : ''}" data-slot="${k}"><small>${SLOT_NAMES[k]}</small><b>Nothing</b><small>travel light</small></div>`;
+    const cur = build(id, kit[attKey[k]] || {}), w = WEAPONS[id];
+    const chips = Object.keys(w.slots).filter(s => w.slots[s].length > 1).map(s => cur.att[s]).filter(a => !['iron', 'none', 'std'].includes(a))
+      .map(a => `<span class="chip">${esc(OPTICS[a]?.name || ATTACH.muzzle[a]?.name || ATTACH.under[a]?.name || ATTACH.mag[a]?.name || a)}</span>`).join('');
+    const rounds = stock ? stock.ammo[supplyCaliber(cur)] : null;
+    return `<div class="slot ${supSlot === k ? 'on' : ''}" data-slot="${k}"><small>${SLOT_NAMES[k]} · ${esc(w.cls)} · ${esc(w.cal)}</small><b>${esc(w.name)}</b><div class="chips">${chips || '<span class="chip">no attachments</span>'}</div>${rounds != null ? `<small>${rounds} ${w.launcher ? 'rockets' : 'rounds'} of ${esc(w.cal)} in stock</small>` : ''}</div>`;
+  }).join('');
+  $('sSlots').querySelectorAll('[data-slot]').forEach(e => e.onclick = () => { supSlot = e.dataset.slot; supCat = 'All'; sfx('ui'); renderSupply(); });
+  // gear: topped up to what you can carry, as far as stock allows
+  $('sGear').innerHTML = Object.keys(GEAR_NAMES).map(k => {
+    const have = ME.eq?.[k] || 0, max = k === 'medkit' && ME.role === 'medic' ? 2 : GEAR_MAX[k], left = stock?.gear?.[k];
+    const get = left == null ? 0 : Math.min(Math.max(0, max - have), left);
+    return `<div class="gear"><span>${GEAR_NAMES[k]}</span><span>${have}${get ? ` <b style="color:#9cc47e">+${get}</b>` : ''} / ${max}${left != null ? ` <small style="color:var(--dim)">(${left} left)</small>` : ''}</span></div>`;
+  }).join('');
+  const wt = loadWeight(kit);
+  $('sWeight').innerHTML = `<p class="note" style="margin-top:8px">Weight ${wt.toFixed(1)} · move speed ${Math.round(weightMul(wt) * 100)}%</p>`;
+  // the weapons for this slot, by class
+  const ids = lists[supSlot];
+  const cats = ['All', ...new Set(ids.filter(i => i !== 'none').map(i => WEAPONS[i].cls))];
+  $('sCats').innerHTML = cats.length > 2 ? cats.map(c => `<button class="${supCat === c ? 'on' : ''}" data-c="${esc(c)}">${esc(c)}</button>`).join('') : '';
+  $('sCats').querySelectorAll('button').forEach(b => b.onclick = () => { supCat = b.dataset.c; renderSupply(); });
+  $('sGuns').innerHTML = ids.filter(i => i === 'none' || supCat === 'All' || WEAPONS[i].cls === supCat).map(id => {
+    if (id === 'none') return `<button class="card ${(kit[supSlot] || 'none') === 'none' ? 'on' : ''}" data-g="none"><b>Nothing</b><small>carry less weight</small></button>`;
+    const w = WEAPONS[id], cur = build(id, {}), n = stock?.guns?.[id], mine = kit[supSlot] === id || ME.loadout[supSlot] === id;
+    const out = n === 0 && !mine;
+    return `<button class="card ${kit[supSlot] === id ? 'on' : ''} ${out ? 'out' : ''}" data-g="${id}" ${out ? 'disabled' : ''}><b>${esc(w.name)}</b><small>${esc(w.cls)} · ${esc(w.cal)} · ${n == null ? '…' : n} in stock</small><div class="bars">${wStats(cur).slice(0, 4).map(([l, v]) => `<em>${l}</em>${sbar(v)}`).join('')}</div></button>`;
+  }).join('');
+  $('sGuns').querySelectorAll('[data-g]').forEach(b => b.onclick = () => { if (busy || b.disabled || b.dataset.g === kit[supSlot]) return; kit[attKey[supSlot]] = {}; kit[supSlot] = b.dataset.g; sfx('ui'); renderSupply(); });
+  // attachments and the weapon's numbers
+  const id = kit[supSlot];
+  if (!id || id === 'none') { $('sAtts').innerHTML = '<h3>Attachments</h3><p class="note">Nothing in this slot.</p>'; $('sStats').innerHTML = ''; return; }
+  const w = WEAPONS[id], cur = build(id, kit[attKey[supSlot]] || {});
+  const NAMES = { optic: 'Optic', muzzle: 'Muzzle', under: 'Underbarrel', mag: 'Magazine' };
+  $('sAtts').innerHTML = '<h3>Attachments</h3>' + (Object.keys(w.slots).filter(k => w.slots[k].length > 1).map(k => `<div class="aSlot"><small style="color:var(--dim)">${NAMES[k]}</small><div>${w.slots[k].map(v => {
+    const key = stockedAttachment(id, k, v), n = key && stock ? stock.attachments[key] : null, on = cur.att[k] === v;
+    const have = (ME.loadout[supSlot] === id && build(id, ME.loadout[attKey[supSlot]] || {}).att[k] === v);
+    return `<button class="${on ? 'on' : ''} ${n === 0 && !have ? 'out' : ''}" data-a="${k}" data-v="${v}">${esc(k === 'optic' ? OPTICS[v].name : ATTACH[k][v].name)}${n != null ? ` · ${n}` : ''}</button>`;
+  }).join('')}</div></div>`).join('') || '<p class="note">This weapon takes no attachments.</p>');
+  $('sAtts').querySelectorAll('[data-a]').forEach(b => b.onclick = () => { if (busy) return; kit[attKey[supSlot]] = { ...cur.att, [b.dataset.a]: b.dataset.v }; sfx('ui'); renderSupply(); });
+  $('sStats').innerHTML = `<h3>${esc(cur.name)}</h3><p class="note">${cur.mag} round${cur.mag > 1 ? 's' : ''}${w.launcher ? ` + ${cur.reserve} spare` : ` · ${cur.rpm} rpm · ${Math.round(cur.v0)} m/s`}</p>` + wStats(cur).map(([l, v]) => `<div class="r"><span style="background:none">${l}</span>${sbar(v)}</div>`).join('')
+    + `<p class="note">${esc(Object.keys(w.slots).filter(k => k !== 'optic').map(k => ATTACH[k][cur.att[k]]?.note).filter(Boolean).join(' · '))}</p>`;
+  // what's left in the vehicle
+  if (stock) {
+    const cals = Object.entries(stock.ammo).map(([c, n]) => `<span>${esc(WEAPONS[c]?.name ? WEAPONS[c].name.replace(/^RPG-7 · /, '') : c)}: ${n}</span>`).join('');
+    $('sStock').innerHTML = cals + Object.entries(stock.gear).map(([k, n]) => `<span>${GEAR_NAMES[k]}: ${n}</span>`).join('');
+  } else $('sStock').textContent = 'Checking…';
 }
 $('cargoApply').onclick = () => { if (cargoMenu?.stock && !cargoMenu.pending) cargoRequest(true); };
 $('cargoBack').onclick = resume;
