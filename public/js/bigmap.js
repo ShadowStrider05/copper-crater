@@ -6,7 +6,7 @@ import { boxes, segment } from './collide.js';
 import { actors } from './actors.js';
 import { seenEnemies } from './ai.js';
 import { vehicles } from './vehicles.js';
-import { jets } from './aircraft.js';
+import { jets, shots } from './aircraft.js';
 import { FIELDS } from './terrain.js';
 import { TEAMS } from './data.js';
 import { OTYPES } from './ops.js';
@@ -215,6 +215,8 @@ export function drawMap(g, me, game, view, extra = {}) {
     const [a, c] = tc(j.x, j.z), f = { x: 2 * (j.q.x * j.q.z + j.q.w * j.q.y), z: 1 - 2 * (j.q.x * j.q.x + j.q.y * j.q.y) }, yaw = Math.atan2(f.x, f.z);
     g.save(); g.translate(a, c); g.rotate(-yaw); g.beginPath(); g.moveTo(0, -9); g.lineTo(7, 6); g.lineTo(0, 3); g.lineTo(-7, 6); g.closePath(); g.fillStyle = j.team === team ? col : '#e0503c'; g.fill(); g.strokeStyle = '#111'; g.lineWidth = 1.2; g.stroke(); g.restore();
   }
+  // missiles in flight: a small red square, MSL and how far it is from you
+  for (const m of shots) if (m.k === 'm') { const [a, c] = tc(m.x, m.z); g.strokeStyle = '#ff3b30'; g.lineWidth = 2; g.strokeRect(a - 4, c - 4, 8, 8); label(g, `MSL ${(Math.hypot(m.x - me.p.x, m.z - me.p.z) / 1000).toFixed(1)} km`, a, c + 6, '#ff6a5a'); }
   // your side's vehicles
   for (const v of vehicles) if (v.alive && v.team === team) {
     const [a, c] = tc(v.x, v.z); g.save(); g.translate(a, c); g.rotate(-v.yaw); g.fillStyle = col; g.fillRect(-3, -5, 6, 10); g.strokeStyle = '#111'; g.strokeRect(-3, -5, 6, 10); g.restore();

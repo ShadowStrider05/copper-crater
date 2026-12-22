@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { scene } from './world.js';
 import { heightAt, WATER } from './terrain.js';
-import { jets, shots, SEL, count, locked, instructor, leaveJet, dropFlares, startRearm, canRearm, LOADOUTS, bombSolution, groundHit, agl, fireMissile, dropBomb, jcfg, pilotGun, onOwnField, fieldOf } from './aircraft.js';
+import { jets, shots, SEL, count, locked, gunLead, instructor, leaveJet, dropFlares, startRearm, canRearm, LOADOUTS, bombSolution, groundHit, agl, fireMissile, dropBomb, jcfg, pilotGun, onOwnField, fieldOf } from './aircraft.js';
 import { sfx } from './audio.js';
 import { actors } from './actors.js';
 import { vehicles } from './vehicles.js';
@@ -48,13 +48,22 @@ export function jetControls(j, dt, io) {
   if (VIEW.pod) podLook(j, P, io.wheel, dt, io.client);
   else { dirOf(VIEW.free ? VIEW.free.yaw : P.yaw, VIEW.free ? VIEW.free.pitch : P.pitch, VIEW.aim); if (j.spi && (VIEW.spiT -= dt) <= 0 && io.client) { VIEW.spiT = 0.3; jcfg.send?.({ t: 'jet', a: 'spi', spi: [j.spi.x, j.spi.y, j.spi.z] }); } }
   // the stick: the mouse steers (the jet turns to where you look); the keys fly it directly
-  instructor(j, VIEW.aim);
-  const pk = kd('KeyW') || kd('KeyS'), rk = kd('KeyA') || kd('KeyD'), yk = kd('KeyQ') || kd('KeyE');
-  if (pk) c.pitch = (kd('KeyS') ? 1 : 0) - (kd('KeyW') ? 1 : 0);
-  if (rk) c.roll = (kd('KeyD') ? 1 : 0) - (kd('KeyA') ? 1 : 0);
-  if (yk) c.yaw = (kd('KeyE') ? 1 : 0) - (kd('KeyQ') ? 1 : 0);
-  // flying on the keys: the mouse aim follows the nose so it doesn't pull back when you let go
-  if ((pk || rk || yk) && !VIEW.free && !VIEW.pod) { const f = new THREE.Vector3(0, 0, -1).applyQuaternion(j.q); P.yaw = Math.atan2(-f.x, -f.z); P.pitch = Math.max(-1.44, Math.min(1.44, Math.asin(Math.max(-1, Math.min(1, f.y))))); }
+  // mouse and keys together: the mouse steer (the instructor) plus whatever the keys add, eased so nothing twitches.
+  // While a key is held its axis belongs to the key, and the mouse aim drifts along with the nose (it keeps any
+  // mouse movement on top), so letting go doesn't snap the jet back.
+  const m = instructor(j, VIEW.aim, {});
+  const kpit = (kd('KeyS') ? 1 : 0) - (kd('KeyW') ? 1 : 0), krol = (kd('KeyD') ? 1 : 0) - (kd('KeyA') ? 1 : 0), kyaw = (kd('KeyE') ? 1 : 0) - (kd('KeyQ') ? 1 : 0);
+  const want = { pitch: kpit ? kpit : m.pitch, roll: krol ? krol : m.roll, yaw: kyaw ? kyaw : m.yaw };
+  const ease = Math.min(1, dt * 14);
+  for (const k of ['pitch', 'roll', 'yaw']) c[k] += (want[k] - c[k]) * ease;
+  if ((kpit || krol || kyaw) && !VIEW.free && !VIEW.pod) {
+    const f = new THREE.Vector3(0, 0, -1).applyQuaternion(j.q), ny = Math.atan2(-f.x, -f.z), np = Math.max(-1.44, Math.min(1.44, Math.asin(Math.max(-1, Math.min(1, f.y)))));
+    let dy = ny - (VIEW.lastNose?.y ?? ny); while (dy > Math.PI) dy -= 2 * Math.PI; while (dy < -Math.PI) dy += 2 * Math.PI;
+    P.yaw += dy; P.pitch = Math.max(-1.44, Math.min(1.44, P.pitch + (np - (VIEW.lastNose?.p ?? np))));
+    // and settle onto the nose so the keys aren't fought once you let go
+    let ey = ny - P.yaw; while (ey > Math.PI) ey -= 2 * Math.PI; while (ey < -Math.PI) ey += 2 * Math.PI; const kk = Math.min(1, dt * 3); P.yaw += ey * kk; P.pitch += (np - P.pitch) * kk;
+  }
+  { const f = new THREE.Vector3(0, 0, -1).applyQuaternion(j.q); VIEW.lastNose = { y: Math.atan2(-f.x, -f.z), p: Math.asin(Math.max(-1, Math.min(1, f.y))) }; }
   if (j.onGround) {
     c.yaw = (kd('KeyD') || kd('KeyE') ? 1 : 0) - (kd('KeyA') || kd('KeyQ') ? 1 : 0); c.roll = 0;
     c.pitch = j.vel.length() > 70 ? (kd('KeyS') ? 1 : kd('KeyW') ? 0 : VIEW.aim.y > 0.05 ? 1 : 0) : 0;
@@ -194,7 +203,7 @@ export function drawJetHud(j, camera, dt, me) {
     // thermal: people and vehicles show up bright, boxed in blue (your side) or red (the enemy)
     if (VIEW.ir) {
       const mine = me.team;
-      for (const a of actors) { if (!a.alive || a.jet || a === me) continue; const p = scr(camera, a.p.x, a.p.y + 0.9, a.p.z, W, H); if (!p || p.x < 0 || p.y < 0 || p.x > W || p.y > H) continue; const d = Math.hypot(a.p.x - j.x, a.p.y - j.y, a.p.z - j.z), r = Math.max(3, Math.min(14, 900 / d * ZOOMS[VIEW.zoom])); x.fillStyle = '#fff'; x.fillRect(p.x - r * 0.3, p.y - r * 0.6, r * 0.6, r * 1.2); x.strokeStyle = a.team === mine ? '#4aa8ff' : '#ff4a3a'; x.lineWidth = 2; x.strokeRect(p.x - r - 3, p.y - r - 3, r * 2 + 6, r * 2 + 6); }
+      for (const a of actors) { if (!a.alive || a.jet || a === me) continue; const p = scr(camera, a.p.x, a.p.y + 0.9, a.p.z, W, H); if (!p || p.x < -20 || p.y < -20 || p.x > W + 20 || p.y > H + 20) continue; const d = Math.hypot(a.p.x - j.x, a.p.y - j.y, a.p.z - j.z), r = Math.max(5, Math.min(14, 900 / d * ZOOMS[VIEW.zoom])); x.fillStyle = '#fff'; x.fillRect(p.x - r * 0.3, p.y - r * 0.6, r * 0.6, r * 1.2); x.strokeStyle = a.team === mine ? '#4aa8ff' : '#ff4a3a'; x.lineWidth = 2; x.strokeRect(p.x - r - 3, p.y - r - 3, r * 2 + 6, r * 2 + 6); }
       for (const v of vehicles) { if (!v.alive) continue; const p = scr(camera, v.x, v.y + 1, v.z, W, H); if (!p) continue; const d = Math.hypot(v.x - j.x, v.y - j.y, v.z - j.z), r = Math.max(6, Math.min(40, 2600 / d * ZOOMS[VIEW.zoom])); x.fillStyle = '#fff'; x.fillRect(p.x - r * 0.6, p.y - r * 0.35, r * 1.2, r * 0.7); const t = v.seats.find(Boolean)?.team || v.team; x.strokeStyle = t === mine ? '#4aa8ff' : '#ff4a3a'; x.lineWidth = 2.5; x.strokeRect(p.x - r - 4, p.y - r * 0.7 - 4, r * 2 + 8, r * 1.4 + 8); }
       for (const q of jets) { if (!q.alive || q === j || !q.onGround) continue; const p = scr(camera, q.x, q.y, q.z, W, H); if (!p) continue; x.strokeStyle = q.team === mine ? '#4aa8ff' : '#ff4a3a'; x.lineWidth = 2.5; x.strokeRect(p.x - 22, p.y - 22, 44, 44); }
       x.strokeStyle = G; x.fillStyle = G; x.lineWidth = 1.6;
@@ -214,15 +223,38 @@ export function drawJetHud(j, camera, dt, me) {
     // gun pipper: where rounds fired now are at 800 m
     if (j.sel === 0 && n) { const t = 800 / 1300, p = scr(camera, j.x + f.x * 800 + j.vel.x * t * 0.1, j.y + f.y * 800 - 4.9 * t * t, j.z + f.z * 800 + j.vel.z * t * 0.1, W, H); if (p) { x.beginPath(); x.arc(p.x, p.y, 22, 0, Math.PI * 2); x.stroke(); x.fillRect(p.x - 1.5, p.y - 1.5, 3, 3); } }
     // enemy jets: boxes; the radar's choice gets a diamond, filled when locked
+    // every other jet in the air: on screen a red square (enemy) or blue diamond (friendly) with the range;
+    // off screen an arrow round the edge pointing the way to it
+    const qi = camera.quaternion.clone().invert(), RED = '#ff3b30', BLUE = '#4aa8ff';
     for (const t of jets) {
       if (!t.alive || t === j || t.onGround) continue;
-      const p = scr(camera, t.x, t.y, t.z, W, H); if (!p) continue;
-      const d = Math.hypot(t.x - j.x, t.y - j.y, t.z - j.z); if (d > 12000) continue;
-      if (t.team === j.team) { x.beginPath(); x.arc(p.x, p.y, 6, 0, Math.PI * 2); x.stroke(); continue; }
-      x.strokeStyle = x.fillStyle = '#ff3b30'; x.lineWidth = 2.2; x.strokeRect(p.x - 14, p.y - 14, 28, 28); txt(`${(d / 1000).toFixed(1)} km`, p.x + 18, p.y + 14);
-      if (t === j.lock) { x.beginPath(); x.moveTo(p.x, p.y - 18); x.lineTo(p.x + 18, p.y); x.lineTo(p.x, p.y + 18); x.lineTo(p.x - 18, p.y); x.closePath(); if (locked(j)) { x.globalAlpha = 0.35; x.fill(); x.globalAlpha = 1; txt('LOCK', p.x, p.y - 28, 'center'); } else { x.stroke(); x.beginPath(); x.arc(p.x, p.y, 26, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, j.lockT / 1.2)); x.stroke(); } x.stroke(); }
-      x.strokeStyle = x.fillStyle = G; x.lineWidth = 1.6;
+      const d = Math.hypot(t.x - j.x, t.y - j.y, t.z - j.z), foe = t.team !== j.team, col = foe ? RED : BLUE;
+      const p = scr(camera, t.x, t.y, t.z, W, H), on = p && p.x > 20 && p.y > 20 && p.x < W - 20 && p.y < H - 20;
+      x.strokeStyle = x.fillStyle = col; x.lineWidth = 2.2;
+      if (on) {
+        if (foe) x.strokeRect(p.x - 14, p.y - 14, 28, 28); else { x.beginPath(); x.moveTo(p.x, p.y - 12); x.lineTo(p.x + 12, p.y); x.lineTo(p.x, p.y + 12); x.lineTo(p.x - 12, p.y); x.closePath(); x.stroke(); }
+        txt(`${(d / 1000).toFixed(1)} km`, p.x + 18, p.y + 14);
+        if (t === j.lock && j.sel === 1) { x.beginPath(); x.moveTo(p.x, p.y - 20); x.lineTo(p.x + 20, p.y); x.lineTo(p.x, p.y + 20); x.lineTo(p.x - 20, p.y); x.closePath(); if (locked(j)) { x.globalAlpha = 0.35; x.fill(); x.globalAlpha = 1; txt('LOCK', p.x, p.y - 30, 'center'); } else { x.beginPath(); x.arc(p.x, p.y, 28, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, j.lockT / 1.2)); } x.stroke(); }
+        if (t === j.lock && j.sel === 0) txt('TRACK', p.x, p.y - 26, 'center');
+      } else {
+        const v = new THREE.Vector3(t.x, t.y, t.z).sub(camera.position).applyQuaternion(qi), a = Math.atan2(-v.y, v.x);
+        const ex = W / 2 + Math.cos(a) * (W / 2 - 46), ey = H / 2 + Math.sin(a) * (H / 2 - 46);
+        x.save(); x.translate(ex, ey); x.rotate(a); x.beginPath(); x.moveTo(14, 0); x.lineTo(-6, -9); x.lineTo(-2, 0); x.lineTo(-6, 9); x.closePath(); x.fill(); x.restore();
+        txt(`${foe ? '' : 'F '}${(d / 1000).toFixed(1)}`, ex - Math.cos(a) * 26, ey - Math.sin(a) * 18, 'center');
+      }
     }
+    // the gun's lead: with a target tracked, the circle is where the nose has to be for the rounds to meet it
+    if (j.sel === 0 && j.lock && j.lock.alive) {
+      const g = gunLead(j, j.lock);
+      if (g) { const p = scr(camera, j.x + g.dir.x * 1000, j.y + g.dir.y * 1000, j.z + g.dir.z * 1000, W, H); if (p) { const dd = Math.hypot(j.lock.x - j.x, j.lock.y - j.y, j.lock.z - j.z), good = dd < 1500; x.strokeStyle = x.fillStyle = good ? RED : G; x.lineWidth = 2.4; x.beginPath(); x.arc(p.x, p.y, 16, 0, Math.PI * 2); x.stroke(); x.beginPath(); x.arc(p.x, p.y, 3, 0, Math.PI * 2); x.fill(); txt(good ? 'SHOOT' : `${(dd / 1000).toFixed(1)} km`, p.x, p.y + 28, 'center'); if (n) { x.globalAlpha = 0.5; x.beginPath(); x.moveTo(n.x, n.y); x.lineTo(p.x, p.y); x.stroke(); x.globalAlpha = 1; } } }
+    }
+    // missiles in the air: a small red square, MSL and the range
+    for (const m of shots) {
+      if (m.k !== 'm') continue; const p = scr(camera, m.x, m.y, m.z, W, H); if (!p) continue;
+      const d = Math.hypot(m.x - j.x, m.y - j.y, m.z - j.z);
+      x.strokeStyle = x.fillStyle = RED; x.lineWidth = 1.8; x.strokeRect(p.x - 5, p.y - 5, 10, 10); x.font = '600 12px ui-monospace, Menlo, Consolas, monospace'; txt(`MSL ${(d / 1000).toFixed(1)}`, p.x, p.y + 16, 'center'); x.font = '600 15px ui-monospace, Menlo, Consolas, monospace';
+    }
+    x.strokeStyle = x.fillStyle = G; x.lineWidth = 1.6;
     // bombs: the laser spot, or where a dumb release would land
     if (j.sel === 2) {
       const s = bombSolution(j);
@@ -235,6 +267,14 @@ export function drawJetHud(j, camera, dt, me) {
     txt(`${Math.round(msl)} MSL`, W / 2 + 237, H / 2 + 26);
     txt(`${String(Math.round(hdg)).padStart(3, '0')}°`, W / 2, H / 2 - 170, 'center');
   }
+  // radar, top right: 10 km around you, your heading up. Red enemy jets, blue friendly, small squares for missiles
+  { const R = 78, cx = W - R - 24, cy = R + 24, k = R / 10000, fa = Math.atan2(f.x, -f.z);
+    x.globalAlpha = 0.85; x.strokeStyle = G; x.lineWidth = 1.2; x.beginPath(); x.arc(cx, cy, R, 0, Math.PI * 2); x.stroke(); x.beginPath(); x.arc(cx, cy, R / 2, 0, Math.PI * 2); x.stroke();
+    x.beginPath(); x.moveTo(cx, cy - 7); x.lineTo(cx + 5, cy + 5); x.lineTo(cx - 5, cy + 5); x.closePath(); x.fillStyle = G; x.fill();
+    const put = (wx, wz) => { const dx = wx - j.x, dz = wz - j.z, rx = dx * Math.cos(fa) + dz * Math.sin(fa), ry = -dx * Math.sin(fa) + dz * Math.cos(fa); const L = Math.hypot(rx, ry) * k, s2 = L > R ? R / L : 1; return [cx + rx * k * s2, cy + ry * k * s2]; };
+    for (const t of jets) { if (!t.alive || t === j) continue; const [px, py] = put(t.x, t.z); x.fillStyle = t.team === j.team ? '#4aa8ff' : '#ff3b30'; x.beginPath(); x.arc(px, py, t.onGround ? 2.5 : 4, 0, Math.PI * 2); x.fill(); }
+    for (const m of shots) if (m.k === 'm') { const [px, py] = put(m.x, m.z); x.fillStyle = '#ff3b30'; x.fillRect(px - 2, py - 2, 4, 4); }
+    x.globalAlpha = 1; x.fillStyle = G; x.font = '600 11px ui-monospace, Menlo, Consolas, monospace'; txt('10 km', cx, cy + R + 10, 'center'); x.font = '600 15px ui-monospace, Menlo, Consolas, monospace'; }
   // the bottom line: throttle, gear, brakes, weapons
   const ab = j.throttle > 0.95;
   txt(`THR ${Math.round(j.throttle * 100)}%${ab ? ' AB' : ''}${j.gear ? '  GEAR' : ''}${j.ctl.brake ? '  BRK' : ''}${VIEW.zoomed ? '  ZOOM' : ''}${VIEW.free ? '  FREE LOOK' : ''}`, 24, H - 84);

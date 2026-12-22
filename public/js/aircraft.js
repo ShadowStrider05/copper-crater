@@ -200,11 +200,11 @@ export function fly(j, dt) {
   if (j.onGround) return roll(j, dt);
   // landing assist: gear down and close over the ground, the nose comes up to level and the wings roll flat
   if (j.gear && sp < 140) { const ag = j.y - GEAR_H - Math.max(heightAt(j.x, j.z), WATER); if (ag < 40) { const f0 = fwdOf(j), r0 = rightOf(j), u0 = upOf(j), pt = Math.asin(Math.max(-1, Math.min(1, f0.y))), bk = Math.atan2(-r0.y, u0.y), k = 1 - ag / 40; if (pt < -0.06) c.pitch = Math.max(c.pitch, Math.min(1, (-0.06 - pt) * 6 * k + 0.15 * k)); c.roll = c.roll * (1 - k) + Math.max(-1, Math.min(1, -bk * 3)) * k; } }
-  const eff = Math.min(1, Math.max(0.06, (sp - 30) / 90)) * Math.min(1, Math.max(0.55, 1.7 - sp / 380));
-  const gmax = 9 * G / Math.max(sp, 40);
-  rotLocal(j, 1, 0, 0, Math.max(-gmax * 0.5, Math.min(gmax, c.pitch * 1.35 * eff)) * dt);
-  rotLocal(j, 0, 0, 1, -c.roll * 3.6 * eff * dt);
-  rotLocal(j, 0, 1, 0, -c.yaw * 0.42 * eff * dt);
+  const eff = Math.min(1, Math.max(0.12, (sp - 25) / 75)) * Math.min(1, Math.max(0.6, 1.75 - sp / 380));
+  const gmax = 9.5 * G / Math.max(sp, 40);
+  rotLocal(j, 1, 0, 0, Math.max(-gmax * 0.55, Math.min(gmax, c.pitch * 1.65 * eff)) * dt);
+  rotLocal(j, 0, 0, 1, -c.roll * 4.4 * eff * dt);
+  rotLocal(j, 0, 1, 0, -c.yaw * 0.7 * eff * dt);
   j.q.normalize();
   const fwd = fwdOf(j), up = upOf(j);
   // slow jets drop their nose into the airflow
@@ -357,13 +357,20 @@ export const pilotGun = (j, dt, trigger) => gunStep(j, dt, trigger);
 bhooks.onHE = (b, x, y, z) => { warheadBlast(x, y, z, HEI_WH, b.shooter, GUN.name, 'ground'); };
 // radar lock: the enemy jet nearest the nose within 35 degrees and 9 km, held for 1.2 s
 function lockStep(j, dt) {
-  if (j.sel !== 1 || !count(j, 'aim')) { j.lock = null; j.lockT = 0; return; }
+  const gun = j.sel === 0; if (j.sel === 2 || (j.sel === 1 && !count(j, 'aim'))) { j.lock = null; j.lockT = 0; return; }
   const f = fwdOf(j, new THREE.Vector3());
-  let best = null, bs = 0.82;
-  for (const t of jets) { if (t === j || !t.alive || t.team === j.team || t.onGround) continue; const dx = t.x - j.x, dy = t.y - j.y, dz = t.z - j.z, d = Math.hypot(dx, dy, dz); if (d > 9000 || d < 300) continue; const c = (dx * f.x + dy * f.y + dz * f.z) / d; if (c > bs) { bs = c; best = t; } }
+  let best = null, bs = gun ? 0.7 : 0.82;
+  for (const t of jets) { if (t === j || !t.alive || t.team === j.team || t.onGround) continue; const dx = t.x - j.x, dy = t.y - j.y, dz = t.z - j.z, d = Math.hypot(dx, dy, dz); if (d > (gun ? 3000 : 9000) || d < (gun ? 50 : 300)) continue; const c = (dx * f.x + dy * f.y + dz * f.z) / d; if (c > bs) { bs = c; best = t; } }
   if (best !== j.lock) { j.lock = best; j.lockT = 0; } else if (best) j.lockT += dt;
 }
 export const locked = j => j.lock && j.lockT >= 1.2;
+export function gunLead(j, t) {
+  const v0 = GUN.v0, R = new THREE.Vector3(t.x - j.x, t.y - j.y, t.z - j.z), V = new THREE.Vector3().copy(t.vel).sub(j.vel);
+  const a = V.dot(V) - v0 * v0, b = 2 * R.dot(V), c = R.dot(R), disc = b * b - 4 * a * c; if (disc < 0) return null;
+  const tt = Math.max((-b - Math.sqrt(disc)) / (2 * a), (-b + Math.sqrt(disc)) / (2 * a)); if (!(tt > 0) || tt > 4) return null;
+  const d = R.addScaledVector(V, tt).multiplyScalar(1 / (v0 * tt)); d.y += 0.5 * G * tt / v0; // aim a little high for the drop
+  return { dir: d.normalize(), t: tt };
+}
 function newShot(s) { s.id = s.id || nextSid++; s.t = 0; s.mesh = shotMesh(s.k); shots.push(s); return s; }
 function shotMesh(k) {
   if (k === 'f') { const m = new THREE.Mesh(flareGeo, flareMat); scene.add(m); return m; }
