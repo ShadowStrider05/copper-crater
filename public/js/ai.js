@@ -580,7 +580,7 @@ export class Brain {
     const r = this.vroute;
     if ((!r || clock - r.t > (r.pts.length > 40 ? 60 : 20) || Math.hypot(r.tx - dest.x, r.tz - dest.z) > 25) && clock - (this.vpathT || -9) > 4) {
       this.vpathT = clock;
-      if (pathBudget > 0) { pathBudget--; const far = Math.hypot(dest.x - v.x, dest.z - v.z) > 500, path = (far ? roadRoute(v.x, v.z, dest.x, dest.z) : null) || vehiclePath(v.x, v.z, dest.x, dest.z); if (!path) this.vfail = (this.vfail || 0) + 1; this.vroute = { pts: path || [dest], i: 0, t: clock, tx: dest.x, tz: dest.z }; }
+      if (pathBudget > 0) { pathBudget--; const far = Math.hypot(dest.x - v.x, dest.z - v.z) > 500, avoid = (this.vavoid || []).filter(p => clock - p.t < 90), path = (far ? roadRoute(v.x, v.z, dest.x, dest.z, avoid) : null) || vehiclePath(v.x, v.z, dest.x, dest.z, 3500, avoid); if (!path) this.vfail = (this.vfail || 0) + 1; this.vroute = { pts: path || [dest], i: 0, t: clock, tx: dest.x, tz: dest.z }; }
     }
     // steer for a point a little way along the route (further ahead the faster we go), and look further still for bends
     const R = this.vroute, spd = Math.abs(v.speed);
@@ -596,10 +596,28 @@ export class Brain {
     const l = localOf(v, wp.x, wp.z), ang = Math.atan2(l.x, -l.z);
     // stuck against something: back up and turn the other way
     this.vstuck = Math.abs(v.speed) < 1 && inp.throttle > 0.3 ? (this.vstuck || 0) + dt : 0;
-    if (this.vstuck > 2.5) { this.vrev = 1.8; this.vstuck = 0; this.vroute = null; this.vfail = (this.vfail || 0) + 1; }
+    if (this.vstuck > 2.5) {
+      // ran into something: remember where, back off, and find a way round it rather than trying the same line again
+      const fx0 = -Math.sin(v.yaw), fz0 = -Math.cos(v.yaw);
+      this.vavoid = (this.vavoid || []).filter(p => clock - p.t < 90); this.vavoid.push({ x: v.x + fx0 * 4, z: v.z + fz0 * 4, r: 5, t: clock });
+      this.vrev = 1.8; this.vstuck = 0; this.vfail = (this.vfail || 0) + 1;
+      this.vdetour = true;
+    }
     // no way through: everyone out, the gunner stays on the gun
     if (this.vfail >= 4) { this.vfail = 0; this.dest = null; v.aiCd = clock + 90; return park(); }
     if (this.vrev > 0) { this.vrev -= dt; inp.throttle = -1; inp.steer = ang > 0 ? -1 : 1; inp.brake = false; return; }
+    if (this.vdetour && pathBudget > 0) {
+      this.vdetour = false; pathBudget--;
+      // a short searched path round the obstacle to a point further along the old route, then carry on with the rest of it
+      const old = this.vroute, ahead = old ? alongRoute(old, v, 70) : dest;
+      const avoid = (this.vavoid || []).filter(p => clock - p.t < 90);
+      const path = vehiclePath(v.x, v.z, ahead.x, ahead.z, 2500, avoid);
+      if (path) {
+        let rest = [];
+        if (old) { let k = old.i, best = 1e9; for (let i = old.i; i < old.pts.length; i++) { const d = Math.hypot(old.pts[i].x - ahead.x, old.pts[i].z - ahead.z); if (d < best) { best = d; k = i; } } rest = old.pts.slice(k + 1); }
+        this.vroute = { pts: [...path, ...rest], i: 0, t: clock, tx: dest.x, tz: dest.z };
+      } else this.vroute = null;
+    }
     inp.steer = Math.max(-1, Math.min(1, ang * 1.6));
     // pick a sensible speed: fast on a straight road, slower off it, slow for bends, slower still near the destination or
     // when there's shooting, and ease off for anyone (or anything) right in front

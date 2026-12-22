@@ -5,7 +5,7 @@ import { disposeTree } from './bake.js';
 import * as THREE from 'three';
 import { scene } from './world.js';
 import { heightAt, roadDist, PLAYX, PLAYZ, WATER } from './terrain.js';
-import { isFree, groundAt, segment } from './collide.js';
+import { isFree, groundAt, segment, near } from './collide.js';
 import { actors, damage, NETF, setLoadout } from './actors.js';
 import { makeGun } from './gunmodel.js';
 import { build, TEAMS } from './data.js';
@@ -255,7 +255,7 @@ export function drive(v, inp, dt) {
   v.pitch += (Math.atan2(front - rear, WB * 2) - v.pitch) * Math.min(1, dt * 8);
   v.roll += (Math.atan2(right - left, TRACK * 2) - v.roll) * Math.min(1, dt * 8);
   // engine, brakes and the slope
-  const onRoad = roadDist(v.x, v.z) < 4, deep = heightAt(v.x, v.z) < WATER - 0.7;
+  const onRoad = roadDist(v.x, v.z) < 4, deep = heightAt(v.x, v.z) < WATER - 0.7 && v.y < WATER + 0.3; // on a bridge deck is not in the water
   const maxF = deep ? 3 : onRoad ? 31 : 22, maxR = 8;
   const th = air ? 0 : inp.throttle;
   if (th > 0) v.speed += (v.speed < -0.3 ? 14 : 7.5 * Math.max(0, 1 - v.speed / maxF)) * th * dt;
@@ -279,7 +279,8 @@ export function drive(v, inp, dt) {
   v.rpm += (Math.min(1, 0.15 + Math.abs(v.speed) / 26 + v.load * 0.25) - v.rpm) * Math.min(1, dt * 4);
 }
 function blocked(v, x, z) {
-  const fx = -Math.sin(v.yaw), fz = -Math.cos(v.yaw), g = Math.min(heightAt(x, z), v.y);
+  // the ground here counts bridge decks and ramps, so they aren't mistaken for a wall
+  const fx = -Math.sin(v.yaw), fz = -Math.cos(v.yaw), g = Math.min(groundAt(x, z, v.y + 0.8, 0.5), v.y);
   for (const d of [1.8, 0, -1.8]) if (!isFree(x + fx * d, z + fz * d, 0.92, g + 0.55, g + 1.9)) return true;
   return false;
 }
@@ -448,14 +449,21 @@ function pushPeople(v, dt) {
 
 // ------------------------------------------------------------------ spawning
 // a clear, flat spot near (cx, cz) facing yaw
+// clear of buildings, rocks and tree trunks, and far enough from trees that the 4x4 isn't parked in a crown
 export function vehicleSpot(cx, cz, spread = 30) {
-  for (let k = 0; k < 80; k++) {
-    const r = k < 1 ? 0 : spread * Math.sqrt(k / 80), a = k * 2.4, x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r, g = heightAt(x, z);
-    if (g < WATER + 0.4) continue;
-    if (Math.abs(heightAt(x + 3, z) - heightAt(x - 3, z)) > 1.2 || Math.abs(heightAt(x, z + 3) - heightAt(x, z - 3)) > 1.2) continue;
-    if (!isFree(x, z, 2.7, g + 0.3, g + 2.2)) continue;
-    if (vehicles.some(v => Math.hypot(v.x - x, v.z - z) < 7)) continue;
-    return { x, z };
+  const ok = (x, z) => {
+    const g = heightAt(x, z);
+    if (g < WATER + 0.4) return false;
+    if (Math.abs(heightAt(x + 3, z) - heightAt(x - 3, z)) > 1.2 || Math.abs(heightAt(x, z + 3) - heightAt(x, z - 3)) > 1.2) return false;
+    if (!isFree(x, z, 2.9, g - 0.2, g + 2.4)) return false;
+    for (const o of near(x - 5, z - 5, x + 5, z + 5)) if (o.kind === 'cyl' && (o.tree || o.mat === 'rock') && Math.hypot(o.x - x, o.z - z) < o.r + (o.tree ? 3.6 : 3)) return false;
+    if (vehicles.some(v => Math.hypot(v.x - x, v.z - z) < 7)) return false;
+    return true;
+  };
+  // widen the search until somewhere fits; roadside first
+  for (const R of [spread, spread * 2.5, 150]) for (let k = 0; k < 120; k++) {
+    const r = k < 1 && R === spread ? 0 : R * Math.sqrt(k / 120), a = k * 2.4, x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
+    if (ok(x, z)) return { x, z };
   }
   return { x: cx, z: cz };
 }

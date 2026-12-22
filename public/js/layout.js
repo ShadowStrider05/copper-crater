@@ -518,12 +518,19 @@ function buildBridges() {
     const half = Math.round(18 * (MAPID === 'delta' ? ch.w * 1.15 : 1)), w = MAPID === 'delta' && ci === 0 ? 3 : 2;
     for (const x of xs) {
       const zr = ch.z(x); if (Math.abs(zr) > PLAYZ || inSea(x, zr) || !inCh(x)) continue;
-      for (let dz = -half; dz < half; dz += 1) {
-        const z = zr + dz + 0.5, top = Math.max(2.3, Math.max(heightAt(x - w, z), heightAt(x + w, z)) + 0.08);
-        box(x - w, x + w, top - 0.3, top, z - 0.5, z + 0.5, MAPID === 'delta' && ci === 0 ? 'concrete' : 'wood', MAPID === 'delta' && ci === 0 ? CONC : WOOD);
+      // the deck sits level above the water; past each bank it ramps down 12 cm a metre until it meets the ground, so
+      // a 4x4 can drive straight on (each step is lower than a wheel can climb)
+      const cm = MAPID === 'delta' && ci === 0, mat = cm ? 'concrete' : 'wood', col = cm ? CONC : WOOD;
+      const gnd = z => Math.max(heightAt(x - w, z), heightAt(x + w, z), heightAt(x, z));
+      const deckH = Math.max(2.3, gnd(zr - half), gnd(zr + half)) + 0.08;
+      for (let dz = -half; dz < half; dz += 1) { const z = zr + dz + 0.5; box(x - w, x + w, deckH - 0.3, deckH, z - 0.5, z + 0.5, mat, col); }
+      for (const sgn of [-1, 1]) for (let k = 0; k < 40; k++) {
+        const z = zr + sgn * (half + k + 0.5), g = gnd(z), top = deckH - (k + 1) * 0.12;
+        if (top <= g + 0.04) break;
+        box(x - w, x + w, Math.min(g - 0.4, top - 0.3), top, z - 0.5, z + 0.5, mat, col);
       }
-      for (const s of [-1, 1]) box(x + s * (w - 0.05) - 0.08, x + s * (w - 0.05) + 0.08, 2.3, 3.3, zr - half + 6, zr + half - 6, 'wood', DWOOD, { noClimb: true });
-      if (MAPID === 'delta') for (const dz of [-half * 0.5, 0, half * 0.5]) box(x - w + 0.3, x + w - 0.3, -6, 2.0, zr + dz - 0.6, zr + dz + 0.6, 'concrete', CONC, { noClimb: true });
+      for (const s of [-1, 1]) box(x + s * (w - 0.05) - 0.08, x + s * (w - 0.05) + 0.08, deckH, deckH + 1, zr - half + 6, zr + half - 6, 'wood', DWOOD, { noClimb: true });
+      if (MAPID === 'delta') for (const dz of [-half * 0.5, 0, half * 0.5]) box(x - w + 0.3, x + w - 0.3, -6, deckH - 0.3, zr + dz - 0.6, zr + dz + 0.6, 'concrete', CONC, { noClimb: true });
       roads.push({ ax: x, az: zr - half - 42, bx: x, bz: zr + half + 42, w, bridge: true });
       BRIDGES.push({ x, z: zr, half, w });
       spot('bridge', x, zr, 'Bridge');

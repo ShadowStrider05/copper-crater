@@ -2,7 +2,11 @@
 // steep, not deep water). Roads cost less, so drivers keep to them when they can. Cells are tested as they're needed
 // and remembered for the rest of the match.
 import { heightAt, roadDist, WATER, PLAYX, PLAYZ, roads } from './terrain.js';
-import { isFree } from './collide.js';
+import { isFree, groundAt } from './collide.js';
+// the ground a 4x4 drives on: terrain, or a bridge deck / ramp above it
+import { BRIDGES } from './layout.js';
+const onBridge = (x, z) => BRIDGES.some(b => Math.abs(x - b.x) < b.w - 0.3 && Math.abs(z - b.z) < b.half + 30);
+const gnd = (x, z) => groundAt(x, z, Math.max(heightAt(x, z), WATER) + 3, 0.6);
 
 const G = 4;
 let cache = new Map();
@@ -12,16 +16,17 @@ const ci = k => Math.floor(k / 100000) - 50000, cj = k => (k % 100000) - 50000;
 function open(i, j) {
   const k = key(i, j); let v = cache.get(k);
   if (v !== undefined) return v;
-  const x = i * G, z = j * G, g = heightAt(x, z);
+  const x = i * G, z = j * G, g = gnd(x, z);
+  if (onBridge(x, z) || onBridge(x - G / 2, z) || onBridge(x + G / 2, z)) { cache.set(k, true); return true; } // decks and their ramps are clear
   v = Math.abs(x) < PLAYX - 15 && Math.abs(z) < PLAYZ - 15 && g > WATER - 0.6
-    && Math.abs(heightAt(x + 2.5, z) - heightAt(x - 2.5, z)) < 1.9 && Math.abs(heightAt(x, z + 2.5) - heightAt(x, z - 2.5)) < 1.9
+    && Math.abs(gnd(x + 2.5, z) - gnd(x - 2.5, z)) < 1.9 && Math.abs(gnd(x, z + 2.5) - gnd(x, z - 2.5)) < 1.9
     && isFree(x, z, 1.5, g + 0.55, g + 1.9);
   cache.set(k, v); return v;
 }
 // clear all the way along a straight line?
 function clearLine(ax, az, bx, bz) {
   const d = Math.hypot(bx - ax, bz - az), n = Math.ceil(d / 2);
-  for (let s = 1; s < n; s++) { const t = s / n, x = ax + (bx - ax) * t, z = az + (bz - az) * t, g = heightAt(x, z); if (g < WATER - 0.6 || !isFree(x, z, 1.4, g + 0.55, g + 1.9)) return false; }
+  for (let s = 1; s < n; s++) { const t = s / n, x = ax + (bx - ax) * t, z = az + (bz - az) * t, g = gnd(x, z); if (g < WATER - 0.6 || !isFree(x, z, 1.4, g + 0.55, g + 1.9)) return false; }
   return true;
 }
 // nearest open cell to a point (start and goal often sit beside a tree or a wall)
@@ -34,11 +39,11 @@ function nearestOpen(x, z) {
   return null;
 }
 const N8 = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 1.414], [1, -1, 1.414], [-1, 1, 1.414], [-1, -1, 1.414]];
-export function vehiclePath(sx, sz, tx, tz, maxNodes = 3500) {
+export function vehiclePath(sx, sz, tx, tz, maxNodes = 6000, avoid = null) {
   const s = nearestOpen(sx, sz), t = nearestOpen(tx, tz); if (!s || !t) return null;
   const tk = key(t[0], t[1]);
   const gS = new Map(), from = new Map(), heap = [];
-  const h = (i, j) => Math.hypot(i - t[0], j - t[1]) * 0.6;
+  const h = (i, j) => Math.hypot(i - t[0], j - t[1]) * 0.85; // a little greedy: fewer cells searched on long detours
   const push = (f, k, i, j) => { heap.push([f, k, i, j]); let c = heap.length - 1; while (c > 0) { const p = (c - 1) >> 1; if (heap[p][0] <= heap[c][0]) break; [heap[p], heap[c]] = [heap[c], heap[p]]; c = p; } };
   const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let c = 0; for (;;) { const l = 2 * c + 1, r = l + 1; let m = c; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === c) break; [heap[m], heap[c]] = [heap[c], heap[m]]; c = m; } } return top; };
   const sk = key(s[0], s[1]); gS.set(sk, 0); push(h(s[0], s[1]), sk, s[0], s[1]);
@@ -49,6 +54,7 @@ export function vehiclePath(sx, sz, tx, tz, maxNodes = 3500) {
     const g0 = gS.get(k);
     for (const [di, dj, c] of N8) {
       const ni = i + di, nj = j + dj; if (!open(ni, nj)) continue;
+      if (avoid && avoid.some(p => Math.hypot(ni * G - p.x, nj * G - p.z) < p.r)) continue;
       if (di && dj && (!open(i + di, j) || !open(i, j + dj))) continue;
       const nk = key(ni, nj), road = roadDist(ni * G, nj * G) < 4 ? 0.35 : 1; // roads are much quicker: keep to them
       const ng = g0 + c * road;
@@ -98,7 +104,7 @@ function roadGraph() {
   return (RG = { n: roads.length, nodes, adj });
 }
 function nearestNodes(G, x, z, k) { return G.nodes.map((p, i) => [i, Math.hypot(p.x - x, p.z - z)]).sort((a, b) => a[1] - b[1]).slice(0, k); }
-export function roadRoute(sx, sz, tx, tz) {
+export function roadRoute(sx, sz, tx, tz, avoid = null) {
   const G = roadGraph(); if (!G.nodes.length) return null;
   const S = nearestNodes(G, sx, sz, 4), T = new Map(nearestNodes(G, tx, tz, 4));
   // Dijkstra; the start nodes begin with their off-road distance (counted double), the goal adds its own
@@ -110,13 +116,13 @@ export function roadRoute(sx, sz, tx, tz) {
   while (heap.length) {
     const [d, n] = pop(); if (d > dist[n]) continue; if (d >= bestD) break;
     if (T.has(n) && d + T.get(n) * 2 < bestD) { bestD = d + T.get(n) * 2; best = n; }
-    for (const [m, w] of G.adj[n]) if (d + w < dist[m]) { dist[m] = d + w; from[m] = n; push(d + w, m); }
+    for (const [m, w0] of G.adj[n]) { const w = avoid && avoid.some(p => Math.hypot(G.nodes[m].x - p.x, G.nodes[m].z - p.z) < 12) ? w0 + 2000 : w0; if (d + w < dist[m]) { dist[m] = d + w; from[m] = n; push(d + w, m); } }
   }
   if (best < 0) return null;
   const chain = []; for (let n = best; n >= 0; n = from[n]) chain.push(G.nodes[n]);
   chain.reverse();
   // the legs on and off the road, searched properly when they're short
-  const on = Math.hypot(chain[0].x - sx, chain[0].z - sz) < 450 ? vehiclePath(sx, sz, chain[0].x, chain[0].z) : null;
-  const off = Math.hypot(chain.at(-1).x - tx, chain.at(-1).z - tz) < 450 ? vehiclePath(chain.at(-1).x, chain.at(-1).z, tx, tz) : null;
+  const on = Math.hypot(chain[0].x - sx, chain[0].z - sz) < 450 ? vehiclePath(sx, sz, chain[0].x, chain[0].z, 3500, avoid) : null;
+  const off = Math.hypot(chain.at(-1).x - tx, chain.at(-1).z - tz) < 450 ? vehiclePath(chain.at(-1).x, chain.at(-1).z, tx, tz, 3500, avoid) : null;
   return [...(on || [{ x: sx, z: sz }]), ...chain.map(p => ({ x: p.x, z: p.z })), ...(off ? off.slice(1) : [{ x: tx, z: tz }])];
 }
