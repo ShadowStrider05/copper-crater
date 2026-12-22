@@ -1,21 +1,23 @@
-// Terrain height data: 7 x 7 km to play in, with mountains round the edge. Pure JS, no three.js.
-export const SX = 7900, SZ = 7900;            // generated area, metres
-export const X0 = -SX / 2, Z0 = -SZ / 2;
-export const STEP = 5;
-export const NX = SX / STEP + 1, NZ = SZ / STEP + 1;
-export const PLAYX = 3500, PLAYZ = 3500;      // playable half-extents (7 x 7 km)
-export const PLAY = PLAYZ;                    // kept for older callers
-export const WATER = 0;
-
-// ---------------- maps. The map is picked from the page address (#pass, #coast) before anything is built.
+// Terrain height data: 7 x 7 km maps (10 x 10 km for Korvan Delta), with mountains round the edge. Pure JS, no three.js.
+// ---------------- maps. The map is picked from the page address (#pass, #coast, #delta) before anything is built.
 export const MAPS = {
   valley: { name: 'Kessel Valley', blurb: 'Rolling farmland, woods and a river, with a terraced copper mine.' },
   pass: { name: 'Highland Pass', blurb: 'A mountain road climbing through pine forest to a dam, with snow on the peaks.' },
   coast: { name: 'Saltmarsh Coast', blurb: 'Flat hedged fields, canals and a marsh running down to the sea and a harbour.' },
+  delta: { name: 'Korvan Delta', blurb: '10 x 10 km border region: a port city where the river fans out into the sea, farmland and towns, and hills with an airfield. Built for Operations.' },
 };
 const pickId = () => { try { const h = location.hash.slice(1); return MAPS[h] ? h : 'valley'; } catch { return 'valley'; } };
 export const MAPID = pickId();
 export const MAP = MAPS[MAPID];
+export const BIG = MAPID === 'delta';
+export const SX = BIG ? 10900 : 7900, SZ = SX;  // generated area, metres
+export const X0 = -SX / 2, Z0 = -SZ / 2;
+export const STEP = 5;
+export const NX = SX / STEP + 1, NZ = SZ / STEP + 1;
+export const PLAYX = BIG ? 5000 : 3500, PLAYZ = PLAYX; // playable half-extents
+export const PLAY = PLAYZ;                    // kept for older callers
+export const WATER = 0;
+
 export const SITES = {};
 export const RANGE = { x0: -2960, x1: -2080, z: 640, h: 0, half: 18, blend: 40 };
 export const CRATER = { x: 1660, z: 250, r: 170 };
@@ -38,6 +40,31 @@ if (MAPID === 'valley') {
     ],
     dspawn: [{ x: -2180, z: 200 }, { x: -1230, z: 380 }, { x: -230, z: 160 }, { x: 760, z: 320 }, { x: 1680, z: 420 }, { x: 2790, z: 40 }],
     tdm: { zone: { x0: -700, x1: -170, z0: -140, z1: 330 }, A: { x: -660, z: 260 }, B: { x: -210, z: -90 } },
+  });
+} else if (MAPID === 'delta') {
+  CRATER.x = 99999; CRATER.r = 0;
+  Object.assign(RANGE, { x0: 560, x1: 1440, z: 4300 });
+  const points = [
+    { x: -3930, z: 700, n: 'Korvan Port', r: 300, kind: 'port' },
+    { x: -2300, z: 1050, n: 'Delta Village', r: 230, kind: 'village' },
+    { x: -620, z: 950, n: 'Riverside Town', r: 200, kind: 'town' },
+    { x: 1150, z: 900, n: 'Fuel Depot', r: 170, kind: 'depot' },
+    { x: 2650, z: 120, n: 'Radar Ridge', r: 90, kind: 'radio' },
+    { x: 3800, z: -1600, n: 'Korvan Airfield', r: 320, kind: 'airfield' },
+  ];
+  const dspawn = points.map((q, i) => { const nx = points[Math.min(i + 1, 5)], pv = points[Math.max(i - 1, 0)]; const dx = i < 5 ? nx.x - q.x : q.x - pv.x, dz = i < 5 ? nx.z - q.z : q.z - pv.z, l = Math.hypot(dx, dz); return { x: q.x + dx / l * (q.r + 60), z: q.z + dz / l * (q.r + 60) }; });
+  // places that only Operations uses for its objectives (the Frontline points, towns, bridges and warehouses are used too)
+  const ops = [
+    { x: 1850, z: -2650, n: 'Hollow Battery', r: 90, kind: 'artillery' }, { x: -1150, z: -2900, n: 'Marsh Battery', r: 90, kind: 'artillery' },
+    { x: 2850, z: -3550, n: 'North AA Site', r: 80, kind: 'aa' }, { x: 350, z: 2950, n: 'South AA Site', r: 80, kind: 'aa' },
+    { x: -2650, z: -2350, n: 'Reedmoor Mast', r: 60, kind: 'comms' }, { x: 2250, z: 3250, n: 'Kestrel Hill Mast', r: 60, kind: 'comms' },
+    { x: -450, z: -1750, n: 'Crash Site Alpha', r: 70, kind: 'crash' }, { x: 4100, z: 2450, n: 'Crash Site Bravo', r: 70, kind: 'crash' },
+    { x: -1550, z: 3350, n: 'Governor\'s Villa', r: 80, kind: 'villa' }, { x: 3350, z: 1550, n: 'Colonel\'s Villa', r: 80, kind: 'villa' },
+    { x: 550, z: -3350, n: 'Motor Pool', r: 90, kind: 'motorpool' }, { x: -3300, z: -3550, n: 'Ordnance Bunker', r: 70, kind: 'cache' },
+  ];
+  Object.assign(SITES, {
+    start: { x: -3750, z: 3800 }, points, dspawn, ops, defHQ: { x: 4300, z: -3900 },
+    tdm: { zone: { x0: points[2].x - 260, x1: points[2].x + 260, z0: points[2].z - 230, z1: points[2].z + 230 }, A: { x: points[2].x - 240, z: points[2].z }, B: { x: points[2].x + 240, z: points[2].z } },
   });
 } else {
   CRATER.x = 99999; CRATER.r = 0;
@@ -87,14 +114,33 @@ const lerp = (a, b, t) => a + (b - a) * t;
 export function riverZ(x) {
   if (MAPID === 'pass') return 1e6; // no river in the mountains
   if (MAPID === 'coast') return -170 + 140 * Math.sin(x * 0.0012) + 60 * Math.sin(x * 0.0035 + 2);
+  if (MAPID === 'delta') return 220 + 260 * Math.sin(x * 0.0006) + 90 * Math.sin(x * 0.0021 + 1);
   return -300 + 180 * Math.sin(x * 0.0011) + 90 * Math.sin(x * 0.0031 + 1);
 }
-export const RIVER_W = MAPID === 'pass' ? 0.6 : 1; // the mountain stream is narrower
-export function riverDist(x, z) { const z0 = riverZ(x), dz = (riverZ(x + 1) - riverZ(x - 1)) / 2; return Math.abs(z - z0) / Math.sqrt(1 + dz * dz); }
+export const RIVER_W = MAPID === 'pass' ? 0.6 : MAPID === 'delta' ? 1.5 : 1; // the mountain stream is narrower, the delta river wider
+// the delta: west of SPLIT the river fans out into three channels down to the sea
+export const SPLIT = -1600;
+const brOff = x => 1300 * smooth(SPLIT, -4300, x);
+export const CHANNELS = MAPID === 'pass' ? [] : MAPID !== 'delta' ? [{ z: riverZ, w: 1 }] : [
+  { z: riverZ, w: 1.5 },
+  { z: x => riverZ(x) - brOff(x) + 70 * Math.sin(x * 0.003) * smooth(SPLIT, SPLIT - 600, x), w: 1.0, x1: SPLIT },
+  { z: x => riverZ(x) + brOff(x) * 0.9 + 60 * Math.sin(x * 0.0037 + 2) * smooth(SPLIT, SPLIT - 600, x), w: 1.0, x1: SPLIT },
+];
+function chDist(c, x, z) { const z0 = c.z(x), dz = (c.z(x + 1) - c.z(x - 1)) / 2; return Math.abs(z - z0) / Math.sqrt(1 + dz * dz); }
+// distance to the river; a narrower channel counts as farther away, so it's carved narrower
+export function riverDist(x, z) {
+  if (MAPID !== 'delta') { const z0 = riverZ(x), dz = (riverZ(x + 1) - riverZ(x - 1)) / 2; return Math.abs(z - z0) / Math.sqrt(1 + dz * dz); }
+  let best = chDist(CHANNELS[0], x, z);
+  if (x < SPLIT + 20) for (let i = 1; i < 3; i++) { const c = CHANNELS[i]; best = Math.min(best, chDist(c, x, z) * RIVER_W / c.w); }
+  return best;
+}
+export const seaX = z => -4350 + 150 * Math.sin(z * 0.0012) + 60 * Math.sin(z * 0.004 + 1); // the delta's sea: the west of the map
+export const AIRSTRIP = { x0: 2950, x1: 4650, z: -1720, half: 32, blend: 130, h: 0 };
 
 function baseHeight(x, z) {
   if (MAPID === 'pass') return passHeight(x, z);
   if (MAPID === 'coast') return coastHeight(x, z);
+  if (MAPID === 'delta') return deltaHeight(x, z);
   let h = 14 + fbm(x * 0.0032, z * 0.0032, 5) * 30 + fbm(x * 0.0009 + 9, z * 0.0009 - 4, 3) * 34;
   h += Math.pow(1 - Math.abs(fbm(x * 0.0018 - 3, z * 0.0018 + 7, 3)), 3) * 20;
   const ex = Math.abs(x) - (PLAYX + 60), ez = Math.abs(z) - (PLAYZ + 60);
@@ -127,11 +173,28 @@ function coastHeight(x, z) {
   h += edge(x, z) * (60 + fbm(x * 0.005, z * 0.005, 3) * 30) * (ds > 0 ? 1 : 0.2);
   return h;
 }
-export function inSea(x, z) { return MAPID === 'coast' && z < seaZ(x) + 20; }
+function deltaHeight(x, z) {
+  // flat wet delta in the west, farmland in the middle, hills rising in the east
+  const east = smooth(700, 4300, x);
+  let h = 7 + fbm(x * 0.003, z * 0.003, 4) * 5 + fbm(x * 0.0009 + 4, z * 0.0009 - 7, 3) * 9;
+  h += east * (38 + fbm(x * 0.0018 + 2, z * 0.0018, 4) * 34 + Math.pow(1 - Math.abs(fbm(x * 0.0025 - 6, z * 0.0025 + 1, 4)), 2.5) * 42);
+  const low = 1 - smooth(-2300, -900, x);
+  h = lerp(h, 3.4 + fbm(x * 0.004, z * 0.004, 3) * 2.2, low * 0.85);
+  const pond = fbm(x * 0.0035 + 11, z * 0.0035 - 3, 3);
+  if (low > 0.3 && pond > 0.36) h = lerp(h, -1.6, smooth(0.36, 0.5, pond) * low);
+  const p = SITES.points[4], rr = Math.hypot(x - p.x, z - p.z); h += 30 * Math.exp(-Math.pow(rr / 320, 2));
+  const ds = x - seaX(z);
+  h += Math.max(0, 1 - Math.abs(ds - 90) / 55) * (3 + fbm(x * 0.02, z * 0.02, 2) * 3); // dunes
+  if (ds < 40) h = lerp(-8, h, smooth(-120, 40, ds));
+  h += edge(x, z) * (90 + fbm(x * 0.005, z * 0.005, 3) * 50) * (ds > 250 ? 1 : 0.15);
+  return h;
+}
+export function inSea(x, z) { return MAPID === 'coast' ? z < seaZ(x) + 20 : MAPID === 'delta' ? x < seaX(z) + 20 : false; }
 const flatTargets = [];
 function flatten() {
   flatTargets.length = 0;
-  for (const s of SITES.points) flatTargets.push({ x: s.x, z: s.z, r: s.r, h: baseHeight(s.x, s.z) });
+  for (const s of [...SITES.points, ...(SITES.ops || [])]) flatTargets.push({ x: s.x, z: s.z, r: s.r, h: Math.max(baseHeight(s.x, s.z), 2.5) });
+  if (MAPID === 'delta') { let t = 0; for (let k = 0; k <= 8; k++) t += baseHeight(AIRSTRIP.x0 + (AIRSTRIP.x1 - AIRSTRIP.x0) * k / 8, AIRSTRIP.z); AIRSTRIP.h = t / 9; }
   RANGE.h = baseHeight(RANGE.x0 + 10, RANGE.z);
 }
 function rawHeight(x, z) {
@@ -140,6 +203,10 @@ function rawHeight(x, z) {
     const d = Math.hypot(x - f.x, z - f.z); if (d > f.r + 80) continue;
     h = lerp(h, f.h + (h - f.h) * 0.25, 1 - smooth(f.r * 0.7, f.r + 80, d));
   }
+  if (MAPID === 'delta' && x > AIRSTRIP.x0 - 300 && x < AIRSTRIP.x1 + 300 && Math.abs(z - AIRSTRIP.z) < 400) {
+    const dz = Math.abs(z - AIRSTRIP.z), ex = Math.max(AIRSTRIP.x0 - x, x - AIRSTRIP.x1, 0);
+    h = lerp(h, AIRSTRIP.h, (1 - smooth(AIRSTRIP.half + 60, AIRSTRIP.half + 60 + AIRSTRIP.blend, dz)) * (1 - smooth(60, 260, ex)));
+  }
   const rd = riverDist(x, z);
   if (!inSea(x, z)) {
     const w = RIVER_W, bed = 2.2;
@@ -147,6 +214,7 @@ function rawHeight(x, z) {
     h = lerp(h, Math.min(h, bed + rd * 0.1), valley);
     h = lerp(h, bed - 3.9, 1 - smooth(6 * w, 15 * w, rd));
   }
+  if (MAPID === 'delta') { const ds = x - seaX(z); if (ds < 40) h = lerp(Math.min(h, -8), h, smooth(-120, 40, ds)); } // the sea wins over flattened sites
   const cr = Math.hypot(x - CRATER.x, z - CRATER.z);
   if (cr < CRATER.r + 30) {
     const t = cr / CRATER.r, L = Math.floor(t * 6), fr = t * 6 - L;
@@ -207,6 +275,22 @@ export function roadDist(x, z) {
     best = Math.min(best, Math.hypot(x - r.ax - dx * t, z - r.az - dz * t) - r.w);
   }
   return best;
+}
+// low causeways where a road runs through a pond or marsh (never across the river or into the sea)
+export function raiseRoads() {
+  for (const r of roads) {
+    if (r.bridge) continue;
+    const L = Math.hypot(r.bx - r.ax, r.bz - r.az), n = Math.ceil(L / 2.5);
+    for (let k = 0; k <= n; k++) {
+      const x = r.ax + (r.bx - r.ax) * k / n, z = r.az + (r.bz - r.az) * k / n;
+      if (heightAt(x, z) > WATER + 1 || riverDist(x, z) < 40 * RIVER_W || inSea(x, z)) continue;
+      const rad = r.w + 8, i0 = Math.floor((x - rad - X0) / STEP), i1 = Math.ceil((x + rad - X0) / STEP), j0 = Math.floor((z - rad - Z0) / STEP), j1 = Math.ceil((z + rad - Z0) / STEP);
+      for (let j = Math.max(0, j0); j <= Math.min(NZ - 1, j1); j++) for (let i = Math.max(0, i0); i <= Math.min(NX - 1, i1); i++) {
+        const d = Math.hypot(X0 + i * STEP - x, Z0 + j * STEP - z), t = 1.3 - Math.max(0, d - r.w - 1.5) * 0.35;
+        if (H[i + j * NX] < t) H[i + j * NX] = t;
+      }
+    }
+  }
 }
 export function surfaceAt(x, z) {
   const h = heightAt(x, z);

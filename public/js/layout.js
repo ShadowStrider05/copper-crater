@@ -1,9 +1,12 @@
 // Map layout: settlements at each objective, scattered farms, roads, forests, hedgerows, the firing range. Pure JS.
-import { heightAt, normalAt, fbm, rng, riverDist, riverZ, inCrater, onLane, RANGE, CRATER, PLAYX, PLAYZ, WATER, SITES, roads, roadDist, MAPID, inSea, VALLEYS } from './terrain.js';
+import { heightAt, normalAt, fbm, rng, riverDist, riverZ, inCrater, onLane, RANGE, CRATER, PLAYX, PLAYZ, WATER, SITES, roads, roadDist, MAPID, inSea, VALLEYS, CHANNELS, SPLIT, seaX, AIRSTRIP, BIG, raiseRoads } from './terrain.js';
 import { addBox, addCyl } from './collide.js';
 
 export const SPAWN = { x: RANGE.x0 + 12, z: RANGE.z, yaw: -Math.PI / 2 };
 export const trees = [], bushes = [], rocks = [], props = [], targets = [], signs = [];
+// places Operations can choose objectives from: roofed houses, warehouses, bridges, and the special sites by type
+export const HOUSES = [], WAREHOUSES = [], BRIDGES = [], OBJ_SPOTS = {};
+const spot = (type, x, z, n, extra) => (OBJ_SPOTS[type] ||= []).push({ x, z, n, ...extra });
 export const FRONT = {
   zone: { x0: -PLAYX, x1: PLAYX, z0: -PLAYZ, z1: PLAYZ },
   start: SITES.start, points: SITES.points, dspawn: SITES.dspawn,
@@ -44,14 +47,19 @@ export function buildLayout(progress) {
   addClear({ x: TDM.spawn.A.x, z: TDM.spawn.A.z, r: 20 }, { x: TDM.spawn.B.x, z: TDM.spawn.B.z, r: 20 });
   // roads joining the start and the objectives
   const chain = [SITES.start, ...SITES.points];
-  for (let i = 0; i < chain.length - 1; i++) roads.push({ ax: chain[i].x, az: chain[i].z, bx: chain[i + 1].x, bz: chain[i + 1].z, w: 2.5 });
+  for (let i = 0; i < chain.length - 1; i++) { if (BIG) windingRoad(chain[i], chain[i + 1], rng(91 + i), 2.6); else roads.push({ ax: chain[i].x, az: chain[i].z, bx: chain[i + 1].x, bz: chain[i + 1].z, w: 2.5 }); }
   buildRange(); buildCourse();
   SITES.points.forEach((s, i) => site(s, i, r));
+  for (const s of SITES.ops || []) { site(s, 10 + SITES.ops.indexOf(s), r); }
+  if (SITES.defHQ) addClear({ x: SITES.defHQ.x, z: SITES.defHQ.z, r: 30 });
   progress?.(0.2);
   buildTowns(r);
   buildFarms(r);
   buildBridges();
-  for (const s of SITES.points) addClear({ x: s.x, z: s.z, r: 14 });
+  if (BIG) raiseRoads();
+  for (const s of [...SITES.points, ...(SITES.ops || [])]) addClear({ x: s.x, z: s.z, r: 14 });
+  for (const s of SITES.points) { spot('hold', s.x, s.z, s.n); }
+  for (const t of TOWNS) spot('vip', t.x, t.z, t.n);
   progress?.(0.35);
   growForests(r);
   progress?.(0.7);
@@ -85,21 +93,30 @@ function siteGoals(s, rad) { return [{ x: s.x, z: s.z }, { x: s.x + rad * 0.5, z
 export const TOWNS = [];
 const TOWN_NAMES = { valley: ['Oakridge', 'Hollin', 'Brackwater', 'Sedge Cross', 'Westmere', 'Larkfield', 'Stonebury', 'Elm Hollow', 'Ashby', 'Fennick', 'Redmill', 'Coldharbour'],
   pass: ['Tannenhof', 'Grauwald', 'Steinbach', 'Kaltbrunn', 'Eisental', 'Lärchenau', 'Felsheim', 'Bergstadt', 'Moorhaus', 'Hohenfurt', 'Wolfsgrund', 'Schneeberg'],
+  delta: ['Varna Mill', 'Ostrel', 'Kalvik', 'Brenmoor', 'Tessa', 'Duvno', 'Lissy Ford', 'Morava', 'Peln', 'Zarek', 'Holmgard', 'Velka', 'Ruskan', 'Otrava', 'Brod', 'Selo Nova'],
   coast: ['Saltby', 'Gullhaven', 'Marram', 'Reedham', 'Tidewell', 'Ebbston', 'Shingle End', 'Dykeside', 'Wrackford', 'Sandling', 'Brinehurst', 'Ferrymead'] };
 function flatEnough(x, z, rad) { const h0 = heightAt(x, z); for (let a = 0; a < 6.28; a += 0.8) { const h = heightAt(x + Math.cos(a) * rad, z + Math.sin(a) * rad); if (Math.abs(h - h0) > rad * 0.12) return false; } return normalAt(x, z).y > 0.93; }
 function inValley(x, z) { if (MAPID !== 'pass') return true; return Math.min(...Object.values(VALLEYS).map(f => Math.abs(z - f(x)))) < 230; }
 function buildTowns(r) {
   const names = TOWN_NAMES[MAPID] || TOWN_NAMES.valley;
-  for (let k = 0; k < 6000 && TOWNS.length < 11; k++) {
+  const OPS = SITES.ops || [];
+  for (let k = 0; k < (BIG ? 12000 : 6000) && TOWNS.length < (BIG ? 16 : 11); k++) {
     const x = (r() * 2 - 1) * (PLAYX - 350), z = (r() * 2 - 1) * (PLAYZ - 350);
-    if (SITES.points.some(s => Math.hypot(s.x - x, s.z - z) < 650) || TOWNS.some(t => Math.hypot(t.x - x, t.z - z) < 1000)) continue;
+    if (SITES.points.some(s => Math.hypot(s.x - x, s.z - z) < 650) || OPS.some(s => Math.hypot(s.x - x, s.z - z) < 450) || TOWNS.some(t => Math.hypot(t.x - x, t.z - z) < 1000)) continue;
+    if (SITES.defHQ && Math.hypot(x - SITES.defHQ.x, z - SITES.defHQ.z) < 500) continue;
     if (Math.hypot(x - SITES.start.x, z - SITES.start.z) < 500 || onLane(x, z, 300) || inCrater(x, z) || riverDist(x, z) < 90) continue;
     if (inSea(x, z) || heightAt(x, z) < WATER + 2 || !inValley(x, z) || !flatEnough(x, z, 60)) continue;
+    if (BIG && [70, 140, 200].some(rad => { for (let a = 0; a < 6.28; a += 0.5) if (heightAt(x + Math.cos(a) * rad, z + Math.sin(a) * rad) < WATER + 1) return true; return false; })) continue;
     const t = { x, z, n: names[TOWNS.length % names.length], r: 110, kind: 'town' };
     TOWNS.push(t); town(t, r);
   }
   // a road network: every town joins its two nearest neighbours (towns, objectives or HQ), winding a little
-  const nodes = [SITES.start, ...SITES.points, ...TOWNS], done = new Set();
+  const nodes = [SITES.start, ...SITES.points, ...TOWNS, ...(SITES.defHQ ? [SITES.defHQ] : [])], done = new Set();
+  // the Operations sites and the defenders' HQ each get a road to the nearest town or objective
+  for (const o of [...OPS, ...(SITES.defHQ ? [SITES.defHQ] : [])]) {
+    const near = [...SITES.points, ...TOWNS].sort((a, b) => Math.hypot(a.x - o.x, a.z - o.z) - Math.hypot(b.x - o.x, b.z - o.z))[0];
+    windingRoad(o, near, r, 2);
+  }
   for (const t of TOWNS) {
     const near = nodes.filter(o => o !== t).sort((a, b) => Math.hypot(a.x - t.x, a.z - t.z) - Math.hypot(b.x - t.x, b.z - t.z)).slice(0, 2);
     for (const o of near) {
@@ -109,7 +126,7 @@ function buildTowns(r) {
   }
   // and a ring road joining the farthest towns, so there's always another way round
   const ring = [...TOWNS].sort((a, b) => Math.atan2(a.z, a.x) - Math.atan2(b.z, b.x));
-  for (let i = 0; i < ring.length; i++) { const a = ring[i], b = ring[(i + 1) % ring.length]; const key = [nodes.indexOf(a), nodes.indexOf(b)].sort().join('-'); if (!done.has(key) && Math.hypot(a.x - b.x, a.z - b.z) < 2600) { done.add(key); windingRoad(a, b, r, 2); } }
+  for (let i = 0; i < ring.length; i++) { const a = ring[i], b = ring[(i + 1) % ring.length]; const key = [nodes.indexOf(a), nodes.indexOf(b)].sort().join('-'); if (!done.has(key) && Math.hypot(a.x - b.x, a.z - b.z) < (BIG ? 3400 : 2600)) { done.add(key); windingRoad(a, b, r, 2); } }
 }
 // a road in a few bends from a to b; it bends towards flatter ground and (on the pass) keeps to the valleys
 function windingRoad(a, b, r, w) {
@@ -184,6 +201,7 @@ function house(cx, cz, W, D, seed, roof = false) {
   wallZ(cx - W / 2, gapsFor(D - T, doorSide === 2), D - T); wallZ(cx + W / 2, gapsFor(D - T, doorSide === 3), D - T);
   if (W > 9) seg(cx + 1.2, cx + 1.2 + T, cz - D / 2, cz - 0.9, fl, fl + 2.2);
   if (roof) {
+    HOUSES.push({ x: cx, z: cz, W, D, fl });
     // solid ceiling slab (hidden) under a pitched tiled roof with eaves and a chimney
     box(cx - W / 2, cx + W / 2, fl + H, fl + H + 0.2, cz - D / 2, cz + D / 2, 'concrete', wc, { noClimb: true }); props[props.length - 1].hide = true;
     const along = W >= D, rc = ROOFS[seed % ROOFS.length];
@@ -200,6 +218,7 @@ function house(cx, cz, W, D, seed, roof = false) {
 function warehouse(cx, cz, W, D, seed) {
   const g = Math.max(heightAt(cx - W / 2, cz - D / 2), heightAt(cx + W / 2, cz + D / 2), heightAt(cx - W / 2, cz + D / 2), heightAt(cx + W / 2, cz - D / 2));
   const fl = g + 0.2, H = 5.5, T = 0.3, c = [0x6e7270, 0x7a6e5e, 0x5e6a6e][seed % 3];
+  WAREHOUSES.push({ x: cx, z: cz, W, D, fl });
   addClear({ x: cx, z: cz, r: Math.hypot(W, D) / 2 + 4 });
   box(cx - W / 2, cx + W / 2, g - 1.5, fl, cz - D / 2, cz + D / 2, 'concrete', CONC);
   // long walls with big doors in the middle, end walls with a door
@@ -231,7 +250,7 @@ function car(x, z, along, i) {
 }
 function fence(x0, z0, x1, z1) {
   const L = Math.hypot(x1 - x0, z1 - z0), n = Math.floor(L / 3);
-  for (let i = 0; i < n; i++) { if (i % 6 === 3) continue; const t = (i + 0.5) / n, x = x0 + (x1 - x0) * t, z = z0 + (z1 - z0) * t; Math.abs(x1 - x0) > Math.abs(z1 - z0) ? gbox(x, z, 3.0, 0.1, 1.1, 'wood', DWOOD) : gbox(x, z, 0.1, 3.0, 1.1, 'wood', DWOOD); }
+  for (let i = 0; i < n; i++) { if (i % 6 === 3) continue; const t = (i + 0.5) / n, x = x0 + (x1 - x0) * t, z = z0 + (z1 - z0) * t; if (roadDist(x, z) < 2.5) continue; Math.abs(x1 - x0) > Math.abs(z1 - z0) ? gbox(x, z, 3.0, 0.1, 1.1, 'wood', DWOOD) : gbox(x, z, 0.1, 3.0, 1.1, 'wood', DWOOD); }
 }
 function hayRow(x, z, n) { for (let i = 0; i < n; i++) gbox(x, z + i * 1.3, 1.2, 1.2, 1.1, 'hay', 0xc8a85a); }
 
@@ -255,6 +274,7 @@ function site(s, idx, r) {
     wall(s.x - 25, s.z, 12, 1.2, false); wall(s.x + 28, s.z - 2, 10, 1.2, false);
     container(s.x + 4, s.z - 22, true, RUST);
     goals.push(at(14, -8), at(-14, 10), at(-10, -18));
+    spot('radar', s.x, s.z, s.n);
   } else if (s.kind === 'village' || s.kind === 'town') {
     // a main street with houses either side, a cross street, walls and gardens
     const n = s.kind === 'village' ? 9 : 7;
@@ -302,6 +322,146 @@ function site(s, idx, r) {
     box(cx - 4, cx + 4, cg + 14, cg + 16, cz - 22, cz + 6, 'steel', 0xc8a030, { noClimb: true });
     wall(s.x, s.z + 75, 90, 2.2, true, CONC); nest(s.x + 5, s.z + 20, 0); car(s.x - 5, s.z + 25, true, 1);
     goals.push(at(-40, 40), at(30, 50), at(-45, 0), at(50, -25));
+  } else if (s.kind === 'port') {
+    // Korvan Port: quay and piers on the sea to the west, cranes and containers, warehouses, then a grid of city blocks
+    const qx = z => seaX(z) + 34;
+    for (let z = s.z - 260; z < s.z + 260; z += 4) { const x = qx(z), g = Math.max(2.6, heightAt(x + 6, z)); box(x - 6, x + 4, -6, g + 0.1, z - 2, z + 2, 'concrete', CONC, { noClimb: true }); }
+    for (const pz of [s.z - 150, s.z - 20, s.z + 120]) {
+      const x0 = qx(pz) - 6;
+      for (let dx = 0; dx < 110; dx += 2) box(x0 - dx - 2, x0 - dx, 1.0, 1.4, pz - 3, pz + 3, 'wood', WOOD);
+      for (let dx = 0; dx < 110; dx += 6) for (const sz of [-2.8, 2.8]) box(x0 - dx - 1.2, x0 - dx - 0.8, -7, 1.0, pz + sz - 0.2, pz + sz + 0.2, 'wood', DWOOD, { noClimb: true });
+      spot('boat', x0 - 90, pz, s.n + ' pier');
+    }
+    for (const cz of [s.z - 90, s.z + 60]) { const cx = qx(cz) + 8, cg = heightAt(cx, cz);
+      for (const [dx, dz] of [[-3, -3], [3, -3], [-3, 3], [3, 3]]) box(cx + dx - 0.3, cx + dx + 0.3, cg - 0.3, cg + 16, cz + dz - 0.3, cz + dz + 0.3, 'steel', 0xc8a030, { noClimb: true });
+      box(cx - 26, cx + 8, cg + 16, cg + 18, cz - 4, cz + 4, 'steel', 0xc8a030, { noClimb: true }); }
+    for (let i = 0; i < 24; i++) { const z = s.z - 200 + (i % 8) * 7, x = qx(z) + 22 + Math.floor(i / 8) * 8; container(x, z, false, [RUST, 0x3e5a6e, 0x5a6a3e, 0x7a6a3a][i % 4]); if (i % 3 === 0) box(x - 1.2, x + 1.2, heightAt(x, z) + 2.6, heightAt(x, z) + 5.2, z - 3, z + 3, 'steel', [0x6a2e26, 0x2e4a5e][i % 2]); }
+    for (let i = 0; i < 4; i++) { const z = s.z - 30 + i * 60, x = qx(z) + 62; warehouse(x, z, 30, 16, 20 + i); }
+    const ox = qx(s.z + 200) + 40; house(ox, s.z + 200, 16, 11, 501, true); spot('intel', ox, s.z + 200, 'Harbour Office');
+    // city blocks: streets every 70 m, houses round each block
+    const cx0 = qx(s.z) + 110, cx1 = s.x + 300;
+    for (let x = cx0; x <= cx1; x += 70) roads.push({ ax: x, az: s.z - 300, bx: x, bz: s.z + 300, w: 3.5 });
+    for (let z = s.z - 280; z <= s.z + 280; z += 70) roads.push({ ax: cx0 - 60, az: z, bx: cx1, bz: z, w: 3.5 });
+    let seed = 600;
+    for (let bx = cx0 + 35; bx < cx1; bx += 70) for (let bz = s.z - 245; bz < s.z + 280; bz += 70) {
+      for (const [dx, dz] of [[-17, -17], [5, -17], [-17, 5], [5, 5], [-17, 22], [22, -17]]) {
+        if (r() < 0.2) continue;
+        const x = bx + dx + 6, z = bz + dz + 4; if (heightAt(x, z) < WATER + 1.2) continue;
+        if (house(x, z, 9 + r() * 4, 8 + r() * 3, seed++, r() < 0.8) && r() < 0.12) goals.push({ x, z });
+      }
+      if (r() < 0.35) car(bx - 30, bz + 30, true, seed);
+    }
+    goals.push(at(-150, 0), at(0, 150), at(0, -150), at(150, 0));
+  } else if (s.kind === 'depot') {
+    // fuel depot: big tanks behind a wall, a pump house, tanker trucks
+    const tanks = [[-40, -30, 9], [-10, -30, 9], [20, -30, 9], [-40, 5, 7], [-14, 5, 7], [30, 20, 6]];
+    for (const [dx, dz, rr] of tanks) { const x = s.x + dx, z = s.z + dz, g = heightAt(x, z); addCyl({ x, z, r: rr, y0: g - 1, y1: g + 9, mat: 'steel' }); props.push({ cyl: { x, z, r: rr, y: g, h: 9 }, color: 0xb8bcb4, mat: 'steel' }); }
+    for (let i = 0; i < 5; i++) { const x = s.x - 50 + i * 20, z = s.z - 12; box(x - 9, x + 9, heightAt(x, z) + 0.8, heightAt(x, z) + 1.3, z - 0.3, z + 0.3, 'steel', 0x7a6a40, { noClimb: true }); }
+    warehouse(s.x + 55, s.z - 30, 18, 12, 30); house(s.x + 55, s.z + 25, 10, 8, 510, true);
+    for (let k = 0; k < 3; k++) { car(s.x + 10 + k * 12, s.z + 45, true, 1); container(s.x + 10 + k * 12, s.z + 49, true, 0xb8a040); }
+    wall(s.x, s.z - 75, 160, 2.4, true, CONC); wall(s.x, s.z + 75, 160, 2.4, true, CONC); wall(s.x - 80, s.z, 150, 2.4, false, CONC); wall(s.x + 80, s.z - 40, 70, 2.4, false, CONC); wall(s.x + 80, s.z + 48, 54, 2.4, false, CONC);
+    nest(s.x - 70, s.z - 65, 0); nest(s.x + 70, s.z + 65, 3);
+    spot('fuel', s.x - 15, s.z - 12, s.n);
+    goals.push(at(-25, -30), at(55, -30), at(55, 25), at(-27, 5));
+  } else if (s.kind === 'airfield') {
+    // runway and taxiway (drawn on the flattened strip), hangars, tower, fuel, revetments
+    const A = AIRSTRIP, ay = A.h + 0.04;
+    vbox(A.x0, A.x1, ay - 0.3, ay, A.z - 22, A.z + 22, 0x4a4a48, 'concrete');
+    for (let x = A.x0 + 30; x < A.x1 - 30; x += 50) vbox(x, x + 24, ay, ay + 0.02, A.z - 0.6, A.z + 0.6, 0xd8d4c8, 'concrete');
+    vbox(A.x0 + 300, A.x1 - 300, ay - 0.3, ay, A.z + 50, A.z + 62, 0x55554f, 'concrete');
+    for (const x of [A.x0 + 300, (A.x0 + A.x1) / 2, A.x1 - 300]) vbox(x - 6, x + 6, ay - 0.3, ay, A.z + 22, A.z + 56, 0x55554f, 'concrete');
+    for (let i = 0; i < 3; i++) { const x = s.x - 260 + i * 130, z = A.z + 110; warehouse(x, z, 40, 28, 40 + i); spot('hangar', x, z, 'Hangar ' + (i + 1)); }
+    const tx = s.x + 200, tz = A.z + 100, tg = heightAt(tx, tz);
+    for (const [dx, dz] of [[-3, -3], [3, -3], [-3, 3], [3, 3]]) box(tx + dx - 0.4, tx + dx + 0.4, tg - 0.3, tg + 12, tz + dz - 0.4, tz + dz + 0.4, 'concrete', CONC);
+    box(tx - 3.5, tx + 3.5, tg + 12, tg + 12.3, tz - 3.5, tz + 3.5, 'concrete', CONC);
+    box(tx - 4, tx + 4, tg + 15, tg + 15.4, tz - 4, tz + 4, 'concrete', 0x5e5a52, { noClimb: true });
+    for (const [dx, dz] of [[-3.8, -3.8], [3.8, -3.8], [-3.8, 3.8], [3.8, 3.8]]) box(tx + dx - 0.15, tx + dx + 0.15, tg + 12.3, tg + 15, tz + dz - 0.15, tz + dz + 0.15, 'steel', STEEL, { noClimb: true });
+    house(tx + 16, tz + 4, 12, 9, 520, true); spot('intel', tx, tz, 'Control Tower');
+    for (let k = 0; k < 3; k++) { const x = s.x + 300 + k * 18, z = A.z + 150, g = heightAt(x, z); addCyl({ x, z, r: 5, y0: g - 1, y1: g + 6, mat: 'steel' }); props.push({ cyl: { x, z, r: 5, y: g, h: 6 }, color: 0xa8aca4, mat: 'steel' }); }
+    spot('fuel', s.x + 318, A.z + 150, 'Airfield fuel');
+    for (let k = 0; k < 4; k++) { const x = s.x - 420 + k * 60, z = A.z - 90; for (const [dx, dz, w, d] of [[0, -14, 22, 2], [-11, 0, 2, 28], [11, 0, 2, 28]]) box(x + dx - w / 2, x + dx + w / 2, heightAt(x + dx, z + dz) - 0.3, heightAt(x + dx, z + dz) + 3.2, z + dz - d / 2, z + dz + d / 2, 'sand', SAND); spot('aircraft', x, z, 'Revetment ' + (k + 1)); }
+    nest(s.x - 60, A.z + 70, 0); nest(s.x + 120, A.z - 50, 2); nest(s.x + 400, A.z + 80, 1);
+    for (const [dx, dz] of [[-80, 80], [380, 120]]) { const x = s.x + dx, z = A.z + dz; addCyl({ x, z, r: 2.2, y0: heightAt(x, z) - 1, y1: heightAt(x, z) + 1.4, mat: 'sand' }); props.push({ cyl: { x, z, r: 2.2, y: heightAt(x, z), h: 1.4 }, color: SAND, mat: 'sand' }); }
+    roads.push({ ax: s.x - 300, az: A.z + 140, bx: s.x + 380, bz: A.z + 140, w: 3 });
+    goals.push({ x: s.x - 260, z: A.z + 110 }, { x: s.x - 130, z: A.z + 110 }, { x: tx, z: tz }, { x: s.x + 318, z: A.z + 150 }, { x: s.x - 330, z: A.z - 90 });
+  } else if (s.kind === 'artillery') {
+    // four guns in sandbag pits, an ammo dump and a command bunker
+    for (let k = 0; k < 4; k++) {
+      const x = s.x - 45 + k * 30, z = s.z + (k % 2 ? 10 : -10), g = heightAt(x, z);
+      for (const [dx, dz, w, d] of [[0, -4.5, 9, 1], [0, 4.5, 9, 1], [-4.5, 0, 1, 9]]) box(x + dx - w / 2, x + dx + w / 2, g - 0.3, g + 1.3, z + dz - d / 2, z + dz + d / 2, 'sand', SAND);
+      box(x - 1.2, x + 1.2, g, g + 1.1, z - 1, z + 1, 'steel', OLIVE); box(x + 1, x + 5.5, g + 1.0, g + 1.35, z - 0.18, z + 0.18, 'steel', 0x3e4232, { noClimb: true });
+      for (const sz of [-1.2, 1.2]) box(x - 3.5, x - 0.5, g, g + 0.3, z + sz - 0.15, z + sz + 0.15, 'steel', 0x3e4232, { noClimb: true });
+      gbox(x - 3, z + 3, 1.2, 0.8, 0.6, 'wood', OLIVE);
+      spot('artillery', x, z, `${s.n} gun ${k + 1}`, { site: s.n });
+    }
+    for (let i = 0; i < 6; i++) gbox(s.x - 20 + (i % 3) * 1.6, s.z + 35 + Math.floor(i / 3) * 1.2, 1.4, 1.0, 0.9, 'wood', OLIVE);
+    gbox(s.x + 30, s.z + 35, 9, 7, 2.4, 'concrete', CONC); nest(s.x - 55, s.z + 30, 1); nest(s.x + 60, s.z - 25, 3);
+    goals.push(at(-45, -10), at(15, 10), at(30, 35));
+  } else if (s.kind === 'aa') {
+    // two anti-air guns and a radar trailer
+    for (const [dx, dz] of [[-22, 0], [22, 6]]) {
+      const x = s.x + dx, z = s.z + dz, g = heightAt(x, z);
+      addCyl({ x, z, r: 4, y0: g - 1, y1: g + 1.2, mat: 'sand' }); props.push({ cyl: { x, z, r: 4, y: g, h: 1.2 }, color: SAND, mat: 'sand' });
+      box(x - 1, x + 1, g + 1.2, g + 2.2, z - 1, z + 1, 'steel', OLIVE, { noClimb: true });
+      for (const sz of [-0.45, 0.45]) box(x - 0.1, x + 3.6, g + 2.0, g + 2.25, z + sz - 0.1, z + sz + 0.1, 'steel', 0x3e4232, { noClimb: true });
+      spot('aa', x, z, `${s.n} gun`, { site: s.n });
+    }
+    const x = s.x, z = s.z - 22, g = heightAt(x, z);
+    box(x - 4, x + 4, g, g + 1.6, z - 1.5, z + 1.5, 'steel', OLIVE); box(x - 0.2, x + 0.2, g + 1.6, g + 4, z - 0.2, z + 0.2, 'steel', STEEL, { noClimb: true });
+    box(x - 2.4, x + 2.4, g + 4, g + 5.6, z - 0.15, z + 0.15, 'steel', 0x9aa0a0, { noClimb: true });
+    spot('radar', x, z, `${s.n} radar`);
+    container(s.x + 5, s.z + 28, true, 0x5a6a3e); nest(s.x - 40, s.z + 25, 0); nest(s.x + 40, s.z - 25, 2);
+    goals.push(at(-22, 0), at(22, 6), at(0, -22));
+  } else if (s.kind === 'comms') {
+    // a tall lattice mast with a hut and a fence
+    const g = heightAt(s.x, s.z);
+    for (const [dx, dz] of [[-2.5, -2.5], [2.5, -2.5], [-2.5, 2.5], [2.5, 2.5]]) box(s.x + dx - 0.18, s.x + dx + 0.18, g - 0.5, g + 38, s.z + dz - 0.18, s.z + dz + 0.18, 'steel', 0xa04030, { noClimb: true });
+    for (let k = 1; k < 10; k++) box(s.x - 2.7, s.x + 2.7, g + k * 4, g + k * 4 + 0.15, s.z - 2.7, s.z + 2.7, 'steel', k % 2 ? 0xd8d4c8 : 0xa04030, { noClimb: true });
+    box(s.x - 0.2, s.x + 0.2, g + 38, g + 44, s.z - 0.2, s.z + 0.2, 'steel', 0x8a8e90, { noClimb: true });
+    house(s.x + 14, s.z + 8, 7, 6, 530, true); container(s.x - 14, s.z + 10, true, 0x3e5a6e);
+    fence(s.x - 30, s.z - 30, s.x + 30, s.z - 30); fence(s.x - 30, s.z + 30, s.x + 30, s.z + 30); fence(s.x - 30, s.z - 30, s.x - 30, s.z + 30);
+    spot('comms', s.x, s.z, s.n);
+    goals.push(at(14, 8), at(-14, 10));
+  } else if (s.kind === 'crash') {
+    // a downed transport: broken fuselage, a wing, the tail, debris
+    const g = heightAt(s.x, s.z), c = 0x6a7068;
+    box(s.x - 12, s.x + 4, g - 0.5, g + 3.2, s.z - 1.8, s.z + 1.8, 'steel', c); box(s.x + 7, s.x + 15, g - 0.8, g + 2.6, s.z + 1, s.z + 4.2, 'steel', c);
+    box(s.x - 4, s.x + 2, g - 0.3, g + 0.4, s.z + 2, s.z + 16, 'steel', 0x5a605a); box(s.x - 30, s.x - 22, g - 0.3, g + 3.5, s.z - 8, s.z - 7.4, 'steel', c);
+    for (let k = 0; k < 10; k++) { const a = r() * 6.28, d = 8 + r() * 30; gbox(s.x + Math.cos(a) * d, s.z + Math.sin(a) * d, 0.6 + r() * 1.5, 0.6 + r() * 1.5, 0.2 + r() * 0.6, 'steel', 0x3a3a36); }
+    spot('crash', s.x - 4, s.z, s.n); spot('blackbox', s.x - 26, s.z - 6, s.n); spot('pilot', s.x + 18, s.z - 14, s.n);
+    nest(s.x + 30, s.z + 20, 2);
+    goals.push(at(0, 0), at(-26, -6));
+  } else if (s.kind === 'villa') {
+    // a walled compound: big house, guest house, garage, guard posts
+    house(s.x, s.z - 5, 17, 12, 540, true); house(s.x + 26, s.z + 18, 9, 8, 541, true); warehouse(s.x - 24, s.z + 20, 12, 9, 50);
+    wall(s.x, s.z - 40, 80, 2.6, true, 0xc2b8a0); wall(s.x - 25, s.z + 40, 30, 2.6, true, 0xc2b8a0); wall(s.x + 25, s.z + 40, 30, 2.6, true, 0xc2b8a0);
+    wall(s.x - 40, s.z, 80, 2.6, false, 0xc2b8a0); wall(s.x + 40, s.z, 80, 2.6, false, 0xc2b8a0);
+    car(s.x + 4, s.z + 22, true, 3); car(s.x - 6, s.z + 28, true, 2); nest(s.x - 34, s.z - 34, 0); nest(s.x + 34, s.z + 34, 3);
+    roads.push({ ax: s.x, az: s.z + 40, bx: s.x, bz: s.z + 90, w: 2.5 });
+    spot('officer', s.x, s.z - 5, s.n); spot('intel', s.x, s.z - 5, s.n); spot('hostage', s.x + 26, s.z + 18, s.n);
+    goals.push(at(0, -5), at(26, 18), at(-24, 20));
+  } else if (s.kind === 'motorpool') {
+    // a fenced vehicle yard with garages
+    warehouse(s.x - 30, s.z - 20, 24, 14, 60); warehouse(s.x + 10, s.z - 20, 24, 14, 61);
+    for (let k = 0; k < 4; k++) { car(s.x - 40 + k * 14, s.z + 20, false, k); }
+    for (let k = 0; k < 3; k++) container(s.x + 45, s.z - 20 + k * 3, true, k % 2 ? RUST : 0x5a6a3e);
+    const x = s.x + 50, z = s.z + 25, g = heightAt(x, z); addCyl({ x, z, r: 3.5, y0: g - 1, y1: g + 5, mat: 'steel' }); props.push({ cyl: { x, z, r: 3.5, y: g, h: 5 }, color: 0xa8aca4, mat: 'steel' });
+    fence(s.x - 70, s.z - 50, s.x + 70, s.z - 50); fence(s.x - 70, s.z + 50, s.x + 70, s.z + 50); fence(s.x - 70, s.z - 50, s.x - 70, s.z + 50); fence(s.x + 70, s.z - 50, s.x + 70, s.z + 50);
+    nest(s.x, s.z + 45, 3);
+    spot('vehicle', s.x - 20, s.z + 20, s.n);
+    goals.push(at(-30, -20), at(10, -20), at(-20, 20));
+  } else if (s.kind === 'cache') {
+    // an earth-covered ordnance bunker and crates
+    const g = heightAt(s.x, s.z);
+    box(s.x - 10, s.x + 10, g - 0.5, g + 0.4, s.z - 7, s.z + 7, 'concrete', CONC);
+    for (const sz of [-1, 1]) box(s.x - 10, s.x + 10, g, g + 3.2, s.z + sz * 6.6 - 0.4, s.z + sz * 6.6 + 0.4, 'concrete', CONC);
+    box(s.x + 9.6, s.x + 10.4, g, g + 3.2, s.z - 7, s.z + 7, 'concrete', CONC);
+    box(s.x - 10.4, s.x - 9.6, g, g + 3.2, s.z - 7, s.z - 1.5, 'concrete', CONC); box(s.x - 10.4, s.x - 9.6, g, g + 3.2, s.z + 1.5, s.z + 7, 'concrete', CONC);
+    box(s.x - 11, s.x + 11, g + 3.2, g + 4.2, s.z - 8, s.z + 8, 'sand', 0x7a6a4a, { noClimb: true });
+    for (let i = 0; i < 8; i++) gbox(s.x - 6 + (i % 4) * 3, s.z - 3 + Math.floor(i / 4) * 5, 1.4, 1.0, 0.9, 'wood', OLIVE, { y: g + 0.4 });
+    nest(s.x - 30, s.z, 1); nest(s.x + 26, s.z + 22, 0);
+    spot('bomb', s.x, s.z, s.n);
+    goals.push(at(0, 0), at(-30, 0));
   } else if (s.kind === 'works') {
     warehouse(s.x - 25, s.z + 10, 26, 14, 6); warehouse(s.x + 25, s.z + 30, 20, 12, 7); warehouse(s.x + 10, s.z - 40, 18, 10, 8);
     for (let i = 0; i < 8; i++) container(s.x - 70 + (i % 4) * 7, s.z - 30 + Math.floor(i / 4) * 3, false, [RUST, 0x3e5a6e, 0x5a6a3e, 0x7a6a3a][i % 4]);
@@ -317,10 +477,10 @@ function site(s, idx, r) {
 function buildFarms(r) {
   // farms dotted across the valley, away from objectives
   let made = 0;
-  for (let k = 0; k < 2400 && made < 150; k++) {
+  for (let k = 0; k < (BIG ? 4000 : 2400) && made < (BIG ? 210 : 150); k++) {
     const x = (r() * 2 - 1) * (PLAYX - 100), z = (r() * 2 - 1) * (PLAYZ - 100);
-    if (SITES.points.some(s => Math.hypot(s.x - x, s.z - z) < s.r + 120) || TOWNS.some(t => Math.hypot(t.x - x, t.z - z) < 260) || isClear(x, z, 40) || riverDist(x, z) < 50 || onLane(x, z, 60) || inSea(x, z) || heightAt(x, z) < WATER + 1.5) continue;
-    if (normalAt(x, z).y < 0.9) continue;
+    if ([...SITES.points, ...(SITES.ops || [])].some(s => Math.hypot(s.x - x, s.z - z) < s.r + 120) || TOWNS.some(t => Math.hypot(t.x - x, t.z - z) < 260) || isClear(x, z, 40) || riverDist(x, z) < 50 || onLane(x, z, 60) || inSea(x, z) || heightAt(x, z) < WATER + 1.5) continue;
+    if (normalAt(x, z).y < 0.9 || (BIG && roadDist(x, z) < 30)) continue;
     const seed = 200 + k;
     if (!house(x, z, 9 + r() * 4, 7 + r() * 3, seed, r() < 0.6)) continue;
     made++;
@@ -332,24 +492,42 @@ function buildFarms(r) {
   }
 }
 function buildBridges() {
-  // the old crossings, plus one wherever a new road meets the river
-  const xs = [-1800, -300, 1100, 2300];
-  if (MAPID !== 'pass') for (const rd of [...roads]) {
-    const f = x => 0;
-    const s0 = Math.sign(rd.az - riverZ(rd.ax)), s1 = Math.sign(rd.bz - riverZ(rd.bx));
-    if (s0 === s1 || Math.abs(rd.bx - rd.ax) > Math.abs(rd.bz - rd.az) * 1.5) continue;
-    let lo = 0, hi = 1; for (let k = 0; k < 20; k++) { const m = (lo + hi) / 2, x = rd.ax + (rd.bx - rd.ax) * m, z = rd.az + (rd.bz - rd.az) * m; if (Math.sign(z - riverZ(x)) === s0) lo = m; else hi = m; }
-    const x = Math.round(rd.ax + (rd.bx - rd.ax) * lo);
-    if (xs.every(o => Math.abs(o - x) > 150)) xs.push(x);
-  }
-  for (const x of xs) {
-    const zr = riverZ(x); if (Math.abs(zr) > PLAYZ) continue;
-    for (let dz = -18; dz < 18; dz += 1) {
-      const z = zr + dz + 0.5, top = Math.max(2.3, Math.max(heightAt(x - 2, z), heightAt(x + 2, z)) + 0.08);
-      box(x - 2, x + 2, top - 0.3, top, z - 0.5, z + 0.5, 'wood', WOOD);
+  // the old crossings, plus one wherever a road meets a river channel
+  for (const [ci, ch] of CHANNELS.entries()) {
+    const xs = ci === 0 && MAPID !== 'delta' ? [-1800, -300, 1100, 2300] : [];
+    if (ci === 0 && MAPID === 'delta') {
+      // fixed crossings on the main river, each joined to the nearest town or objective on both banks
+      const nodes = [...SITES.points, ...TOWNS];
+      for (const x of [-900, 700, 3400, 4500]) {
+        const zr = ch.z(x); xs.push(x);
+        for (const sgn of [-1, 1]) {
+          const end = { x, z: zr + sgn * 70 }, near = nodes.filter(n => Math.sign(n.z - ch.z(n.x)) === sgn).sort((a, b) => Math.hypot(a.x - x, a.z - end.z) - Math.hypot(b.x - x, b.z - end.z))[0];
+          if (near) windingRoad(end, near, rng(x * 7 + sgn), 2.2);
+        }
+      }
     }
-    for (const s of [-1, 1]) box(x + s * 1.95 - 0.08, x + s * 1.95 + 0.08, 2.3, 3.3, zr - 12, zr + 12, 'wood', DWOOD, { noClimb: true });
-    roads.push({ ax: x, az: zr - 60, bx: x, bz: zr + 60, w: 2 });
+    const inCh = x => ch.x1 === undefined || x < ch.x1 - 60;
+    for (const rd of [...roads]) {
+      if (rd.bridge) continue;
+      const s0 = Math.sign(rd.az - ch.z(rd.ax)), s1 = Math.sign(rd.bz - ch.z(rd.bx));
+      if (s0 === s1 || Math.abs(rd.bx - rd.ax) > Math.abs(rd.bz - rd.az) * (BIG ? 4 : 1.5)) continue;
+      let lo = 0, hi = 1; for (let k = 0; k < 20; k++) { const m = (lo + hi) / 2, x = rd.ax + (rd.bx - rd.ax) * m, z = rd.az + (rd.bz - rd.az) * m; if (Math.sign(z - ch.z(x)) === s0) lo = m; else hi = m; }
+      const x = Math.round(rd.ax + (rd.bx - rd.ax) * lo);
+      if (inCh(x) && xs.every(o => Math.abs(o - x) > 150)) xs.push(x);
+    }
+    const half = Math.round(18 * (MAPID === 'delta' ? ch.w * 1.15 : 1)), w = MAPID === 'delta' && ci === 0 ? 3 : 2;
+    for (const x of xs) {
+      const zr = ch.z(x); if (Math.abs(zr) > PLAYZ || inSea(x, zr) || !inCh(x)) continue;
+      for (let dz = -half; dz < half; dz += 1) {
+        const z = zr + dz + 0.5, top = Math.max(2.3, Math.max(heightAt(x - w, z), heightAt(x + w, z)) + 0.08);
+        box(x - w, x + w, top - 0.3, top, z - 0.5, z + 0.5, MAPID === 'delta' && ci === 0 ? 'concrete' : 'wood', MAPID === 'delta' && ci === 0 ? CONC : WOOD);
+      }
+      for (const s of [-1, 1]) box(x + s * (w - 0.05) - 0.08, x + s * (w - 0.05) + 0.08, 2.3, 3.3, zr - half + 6, zr + half - 6, 'wood', DWOOD, { noClimb: true });
+      if (MAPID === 'delta') for (const dz of [-half * 0.5, 0, half * 0.5]) box(x - w + 0.3, x + w - 0.3, -6, 2.0, zr + dz - 0.6, zr + dz + 0.6, 'concrete', CONC, { noClimb: true });
+      roads.push({ ax: x, az: zr - half - 42, bx: x, bz: zr + half + 42, w, bridge: true });
+      BRIDGES.push({ x, z: zr, half, w });
+      spot('bridge', x, zr, 'Bridge');
+    }
   }
 }
 
@@ -360,8 +538,8 @@ function treeOk(x, z, h) {
 }
 function growForests(r) {
   const LX = PLAYX + 220, LZ = PLAYZ + 220;
-  const conifer = MAPID === 'pass' ? 0.6 : MAPID === 'coast' ? -0.45 : 0;
-  for (let k = 0; k < 2600000 && trees.length < 190000; k++) {
+  const conifer = MAPID === 'pass' ? 0.6 : MAPID === 'coast' ? -0.45 : MAPID === 'delta' ? -0.25 : 0;
+  for (let k = 0; k < (BIG ? 4200000 : 2600000) && trees.length < (BIG ? 230000 : 190000); k++) {
     const x = (r() * 2 - 1) * LX, z = (r() * 2 - 1) * LZ, f = forest(x, z);
     const edge = Math.abs(x) > PLAYX - 20 || Math.abs(z) > PLAYZ - 20;
     const dens = edge ? 0.5 : f > 0.2 ? 0.95 : f > 0.12 ? 0.45 : f > 0.05 ? 0.08 : 0.006;
@@ -375,7 +553,7 @@ function growForests(r) {
     if (Math.abs(x) < PLAYX + 30 && Math.abs(z) < PLAYZ + 30) addCyl({ x, z, r: 0.26 * s + 0.06, y0: h - 1, y1: h + (pine ? 3.2 : 3.6) * s, mat: 'wood', tree: true });
   }
   // undergrowth: thick at forest edges, scattered in fields
-  for (let k = 0; k < 1500000 && bushes.length < 120000; k++) {
+  for (let k = 0; k < (BIG ? 2600000 : 1500000) && bushes.length < (BIG ? 130000 : 120000); k++) {
     const x = (r() * 2 - 1) * (PLAYX + 100), z = (r() * 2 - 1) * (PLAYZ + 100), f = forest(x, z);
     const dens = f > 0.05 && f < 0.24 ? 0.75 : f >= 0.24 ? 0.25 : riverDist(x, z) < 45 ? 0.35 : 0.03;
     if (r() > dens) continue;
@@ -385,7 +563,7 @@ function growForests(r) {
   }
 }
 function hedgerows(r) {
-  for (let k = 0; k < (MAPID === 'coast' ? 1600 : MAPID === 'pass' ? 200 : 750); k++) {
+  for (let k = 0; k < (MAPID === 'coast' ? 1600 : MAPID === 'pass' ? 200 : MAPID === 'delta' ? 1300 : 750); k++) {
     let x = (r() * 2 - 1) * (PLAYX - 50), z = (r() * 2 - 1) * (PLAYZ - 50);
     const a = r() < 0.5 ? 0 : Math.PI / 2 + (r() - .5) * 0.3, L = 60 + r() * 220, dx = Math.cos(a), dz = Math.sin(a);
     for (let d = 0; d < L; d += 1.4 + r()) {
@@ -397,7 +575,7 @@ function hedgerows(r) {
   }
 }
 function scatterRocks(r) {
-  for (let k = 0; k < 400000 && rocks.length < 14000; k++) {
+  for (let k = 0; k < (BIG ? 700000 : 400000) && rocks.length < (BIG ? 16000 : 14000); k++) {
     const x = (r() * 2 - 1) * (PLAYX + 150), z = (r() * 2 - 1) * (PLAYZ + 150), h = heightAt(x, z), n = normalAt(x, z);
     const want = inCrater(x, z) ? 0.4 : n.y < 0.85 ? 0.5 : 0.02;
     if (r() > want || h < WATER + 0.3 || onLane(x, z, 8) || isClear(x, z, 2) || roadDist(x, z) < 2) continue;

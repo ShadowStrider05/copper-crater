@@ -36,7 +36,7 @@ export const sky = new THREE.Mesh(new THREE.SphereGeometry(5200, 32, 16), skyMat
 sky.frustumCulled = false; sky.renderOrder = -1; scene.add(sky);
 
 // ---------- terrain colours
-const COL = { grass: C(0x6d7d3a), grass2: C(0x8a8a45), dry: C(0x9a8f58), dirt: C(0x806a4a), mud: C(0x5f4f3a), sand: C(0xb4a273), rock: C(0x857d70), rock2: C(0x6b665e), copper: C(0xa8603a), copper2: C(0x7a5a46), gravel: C(0xa49c88), road: C(0x8c7c62), snow: C(0xb9b4a6) };
+const COL = { grass: C(0x6d7d3a), grass2: C(0x8a8a45), dry: C(0x9a8f58), dirt: C(0x806a4a), mud: C(0x5f4f3a), sand: C(0xb4a273), rock: C(0x857d70), rock2: C(0x6b665e), copper: C(0xa8603a), copper2: C(0x7a5a46), gravel: C(0xa49c88), road: C(0x8c7c62), snow: C(0xb9b4a6), reed: C(0x6f7440), asph: C(0x4a4a48) };
 const _c2 = new THREE.Color();
 function groundColor(x, z, h, ny, out) {
   const n1 = fbm(x * 0.02, z * 0.02, 2), n2 = fbm(x * 0.004 + 30, z * 0.004, 2);
@@ -50,7 +50,8 @@ function groundColor(x, z, h, ny, out) {
   if (cr < CRATER.r + 15) out.lerp(_c2.copy(COL.copper).lerp(COL.copper2, 0.5 + 0.5 * Math.sin(h * 0.9 + n1 * 2)), Math.min(1, (CRATER.r + 15 - cr) / 25) * 0.9);
   const road = roadDist(x, z); if (road < 2) out.lerp(COL.road, Math.min(1, (2 - road) / 2.5) * 0.85);
   if (onLane(x, z, 3)) out.copy(COL.gravel);
-  const snow = MAPID === 'pass' ? 150 : 110; if (h > snow) out.lerp(COL.snow, Math.min(1, (h - snow) / 40) * 0.85);
+  if (MAPID === 'delta' && h < 5.5 && h > WATER + 0.3) out.lerp(COL.reed, Math.min(1, (5.5 - h) / 3) * 0.55 * (0.6 + 0.4 * n1));
+  const snow = MAPID === 'pass' ? 150 : MAPID === 'delta' ? 999 : 110; if (h > snow) out.lerp(COL.snow, Math.min(1, (h - snow) / 40) * 0.85);
   return out;
 }
 

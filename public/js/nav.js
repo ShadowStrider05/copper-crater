@@ -4,7 +4,8 @@ import { heightAt, normalAt, WATER, PLAYX, PLAYZ } from './terrain.js';
 import { boxes, cyls } from './collide.js';
 
 function makeGrid(x0, z0, w, h, cs) { return { x0, z0, w, h, cs, cost: new Uint8Array(w * h) }; }
-export const COARSE = makeGrid(-PLAYX - 40, -PLAYZ - 40, Math.ceil((PLAYX + 40) * 2 / 4), Math.ceil((PLAYZ + 40) * 2 / 4), 4);
+const CS = PLAYX > 4000 ? 6 : 4; // the 10 km map uses 6 m cells to keep the grid (and the search buffers) the same size
+export const COARSE = makeGrid(-PLAYX - 40, -PLAYZ - 40, Math.ceil((PLAYX + 40) * 2 / CS), Math.ceil((PLAYZ + 40) * 2 / CS), CS);
 export let FINE = null;
 const MAXN = Math.max(COARSE.w * COARSE.h, 900 * 900);
 const AG = 0.22;
@@ -18,7 +19,7 @@ function terrainCost(x, z) {
 }
 export function buildNav() {
   const G = COARSE;
-  for (let j = 0; j < G.h; j++) for (let i = 0; i < G.w; i++) G.cost[i + j * G.w] = terrainCost(G.x0 + (i + 0.5) * 4, G.z0 + (j + 0.5) * 4);
+  for (let j = 0; j < G.h; j++) for (let i = 0; i < G.w; i++) G.cost[i + j * G.w] = terrainCost(G.x0 + (i + 0.5) * G.cs, G.z0 + (j + 0.5) * G.cs);
   // big things (buildings, rocks, tanks) block coarse cells whose centre they cover
   for (const b of boxes) { const deck = b.y1 - b.y0 <= 0.5 && !b.noClimb; if (!deck && (b.y1 - b.y0 < 1.4 || b.x1 - b.x0 < 3 && b.z1 - b.z0 < 3)) continue; rasterBox(G, b, 0); }
 }

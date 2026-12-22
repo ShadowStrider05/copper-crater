@@ -12,7 +12,7 @@ import { inSmoke, puff } from './fx.js';
 import { throwNade, throwPower, fireRocket, projAim } from './throwables.js';
 import { vehicles, aimGun, fireGun, muzzleOf, enterSeat, leaveSeat, freeSeat, nearestVehicle, localOf } from './vehicles.js';
 import { findPath, vaultAt, inFine } from './nav.js';
-import { vehiclePath } from './vnav.js';
+import { vehiclePath, roadRoute } from './vnav.js';
 import { sfx } from './audio.js';
 import { chooseTactic, tacticResult, watched, threatNear, danger, hotSpot, learnTick, wclass, band } from './learn.js';
 
@@ -575,15 +575,16 @@ export class Brain {
     if (d < dest.stop) return park();
     // follow a route, looking well ahead
     const r = this.vroute;
-    if ((!r || clock - r.t > 20 || Math.hypot(r.tx - dest.x, r.tz - dest.z) > 25) && clock - (this.vpathT || -9) > 4) {
+    if ((!r || clock - r.t > (r.pts.length > 40 ? 60 : 20) || Math.hypot(r.tx - dest.x, r.tz - dest.z) > 25) && clock - (this.vpathT || -9) > 4) {
       this.vpathT = clock;
-      if (pathBudget > 0) { pathBudget--; const path = vehiclePath(v.x, v.z, dest.x, dest.z); if (!path) this.vfail = (this.vfail || 0) + 1; this.vroute = { pts: path || [dest], i: 0, t: clock, tx: dest.x, tz: dest.z }; }
+      if (pathBudget > 0) { pathBudget--; const far = Math.hypot(dest.x - v.x, dest.z - v.z) > 500, path = (far ? roadRoute(v.x, v.z, dest.x, dest.z) : null) || vehiclePath(v.x, v.z, dest.x, dest.z); if (!path) this.vfail = (this.vfail || 0) + 1; this.vroute = { pts: path || [dest], i: 0, t: clock, tx: dest.x, tz: dest.z }; }
     }
     // steer for a point a little way along the route (further ahead the faster we go), and look further still for bends
     const R = this.vroute, spd = Math.abs(v.speed);
     let wp = dest, bend = 0;
     if (R) {
-      while (R.i < R.pts.length - 1 && Math.hypot(R.pts[R.i].x - v.x, R.pts[R.i].z - v.z) < 6) R.i++;
+      // move on past points we've reached, or already driven past (along the next leg)
+      while (R.i < R.pts.length - 1) { const p = R.pts[R.i], q = R.pts[R.i + 1]; if (Math.hypot(p.x - v.x, p.z - v.z) < 6 || (v.x - p.x) * (q.x - p.x) + (v.z - p.z) * (q.z - p.z) > 0) R.i++; else break; }
       wp = alongRoute(R, v, 6 + spd * 0.7);
       const far = alongRoute(R, v, 18 + spd * 1.6);
       const a1 = Math.atan2(wp.x - v.x, wp.z - v.z), a2 = Math.atan2(far.x - wp.x, far.z - wp.z);
@@ -601,7 +602,7 @@ export class Brain {
     // when there's shooting, and ease off for anyone (or anything) right in front
     const onRoad = roadDist(v.x, v.z) < 4;
     let limit = onRoad ? 18 : 11;
-    limit = Math.min(limit, 18 - bend * 9, 18 - Math.abs(ang) * 12);
+    limit = Math.min(limit, Math.max(3, 18 - bend * 9), Math.max(3, 18 - Math.abs(ang) * 12)); // tight turns are slow, never a stop
     if (d < 90) limit = Math.min(limit, 4 + (d - dest.stop) * 0.2);
     if (td < 160) limit = Math.min(limit, 8);
     const fx = -Math.sin(v.yaw), fz = -Math.cos(v.yaw);
