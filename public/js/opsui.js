@@ -6,7 +6,7 @@ import { WEAPONS, TEAMS, PRIMARIES, LAUNCHERS, PISTOLS } from './data.js';
 import { actors } from './actors.js';
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-let C = null, root = null, cv = null, open = false, mode = 'command', tool = 'none', note = '', drawT = 0;
+let C = null, root = null, cv = null, open = false, mode = 'command', tool = 'none', note = '', drawT = 0, artyN = 4;
 const order = { guns: { ...STD_DROP.guns }, ammo: STD_DROP.ammo, gear: { ...STD_DROP.gear } };
 // ctx from main.js: me, view(), act(m) -> answer (host) or sends it (joiner), myId(), hostId(a), respawn(i), close(), game, kn(id), msg(t)
 export function initOpsUI(ctx) { C = ctx; }
@@ -65,6 +65,7 @@ function click(x, z) {
   if (tool === 'spawn') act({ a: 'spawn', x, z });
   else if (tool === 'jeep') act({ a: 'jeep', x, z });
   else if (tool === 'drop') act({ a: 'drop', x, z, o: cleanOrder(order) });
+  else if (tool === 'arty') act({ a: 'arty', x, z, n: artyN });
   else if (tool === 'remove') {
     let best = null, bd = 120; for (const p of V.sp) if (p.team === me().team) { const d = Math.hypot(p.x - x, p.z - z); if (d < bd) { bd = d; best = p; } }
     if (best) act({ a: 'rmspawn', id: best.id }); else answer('Click one of your spawn points');
@@ -98,8 +99,13 @@ function render() {
   if (canSpawn || isCmd) {
     h += `<h4>Orders</h4><div class="tools">
       ${canSpawn ? `<button data-t="spawn" class="${tool === 'spawn' ? 'on' : ''}">Spawn point · ${COST.spawn}</button><button data-t="remove" class="${tool === 'remove' ? 'on' : ''}">Remove a spawn point</button>` : ''}
-      ${isCmd ? `<button data-t="jeep" class="${tool === 'jeep' ? 'on' : ''}">Call a 4x4 · ${COST.jeep}</button><button data-t="drop" class="${tool === 'drop' ? 'on' : ''}">Supply drop · ${cost}</button>` : ''}
-    </div><div class="note">${tool === 'none' ? 'Pick an order, then click the map.' : tool === 'spawn' ? 'Click anywhere on land. The enemy can shoot, blow up or take apart spawn points they find.' : tool === 'remove' ? 'Click one of your spawn points (no refund).' : tool === 'jeep' ? `Click a place your team controls: HQ, a spawn point${amAtt ? ' or a finished objective' : ' or one of your sites'}. It leaves HQ after 30 s with a driver.` : `Click a place your team controls. It lands after 20 s.`}</div>`;
+      ${isCmd ? `<button data-t="jeep" class="${tool === 'jeep' ? 'on' : ''}">Call a 4x4 · ${COST.jeep}</button><button data-t="drop" class="${tool === 'drop' ? 'on' : ''}">Supply drop · ${cost}</button><button data-t="arty" class="${tool === 'arty' ? 'on' : ''}" ${V.arty?.left ? '' : 'disabled'}>Artillery · ${V.arty?.left ?? 0} rounds left</button>` : ''}
+    </div><div class="note">${tool === 'none' ? 'Pick an order, then click the map.' : tool === 'spawn' ? 'Click anywhere on land. The enemy can shoot, blow up or take apart spawn points they find.' : tool === 'remove' ? 'Click one of your spawn points (no refund).' : tool === 'arty' ? `Click anywhere on the map. The ${V.arty?.guns?.length || 5} guns at HQ fire ${artyN} round${artyN > 1 ? 's' : ''}; they land 12 s plus about 3 s per kilometre later, spread round the spot. Keep your own men clear.` : tool === 'jeep' ? `Click a place your team controls: HQ, a spawn point${amAtt ? ' or a finished objective' : ' or one of your sites'}. It leaves HQ after 30 s with a driver.` : `Click a place your team controls. It lands after 20 s.`}</div>`;
+  }
+  if (isCmd && tool === 'arty') {
+    const left = V.arty?.left || 0; artyN = Math.max(1, Math.min(artyN, left || 1));
+    h += `<h4>Fire mission</h4><div class="row"><span>Rounds to fire</span><button data-an="-1">−</button><b>${artyN}</b><button data-an="1">+</button></div>
+      <div class="note">Guns: ${(V.arty?.guns || []).map((n, i) => `#${i + 1} ${n}`).join(' · ')}${V.fm?.length ? ` · mission under way: ${V.fm[0].left} to land${V.fm[0].t ? `, first in ${V.fm[0].t} s` : ''}` : ''}</div>`;
   }
   if (isCmd && tool === 'drop') {
     const row = (label, val, key, sub) => `<div class="row"><span>${esc(label)}</span><button data-d="${key}" data-s="${sub}" data-v="-1">−</button><b>${val}</b><button data-d="${key}" data-s="${sub}" data-v="1">+</button></div>`;
@@ -120,6 +126,7 @@ function render() {
   side.innerHTML = h;
   side.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { tool = tool === b.dataset.t ? 'none' : b.dataset.t; note = ''; render(); });
   side.querySelectorAll('[data-sp]').forEach(b => b.onclick = () => C.respawn(+b.dataset.sp));
+  side.querySelectorAll('[data-an]').forEach(b => b.onclick = () => { artyN = Math.max(1, Math.min(V.arty?.left || 1, artyN + +b.dataset.an)); render(); });
   side.querySelectorAll('[data-rd]').forEach(b => b.onclick = () => { const r = C.act({ a: 'redeploy', i: +b.dataset.rd }); if (r) answer(r); else { C.msg?.(r === null ? 'Redeploying in 10 s: stay still' : 'Asking to redeploy…'); C.close(); } });
   side.querySelectorAll('[data-o]').forEach(b => b.onclick = () => act({ a: 'off', id: +b.dataset.o }));
   side.querySelectorAll('[data-d]').forEach(b => b.onclick = () => {
@@ -138,8 +145,8 @@ export function updateOpsScreen(dt) {
   const V = C.view(); if (!V) return;
   drawMap(cv.getContext('2d'), me(), C.game, V, { pick: mode === 'respawn', spec: C.spec?.() });
   const tip = document.getElementById('cmdTip');
-  tip.textContent = hover ? `${Math.round(hover.x)}, ${Math.round(hover.z)}` + (tool !== 'none' ? ` · click to ${({ spawn: 'set a spawn point', jeep: 'send a 4x4', drop: 'drop supplies', remove: 'remove a spawn point' })[tool]}` : mode === 'respawn' ? ' · click a spawn point' : '') : '';
-  if ((renT -= dt * 6.6) <= 0) { renT = 1; const k = JSON.stringify([V.budget, V.off, V.sp.length, V.sites.map(s => s.st + s.fuse + s.held), V.time >> 2, me().lives]); if (k !== lastK) { lastK = k; render(); } }
+  tip.textContent = hover ? `${Math.round(hover.x)}, ${Math.round(hover.z)}` + (tool !== 'none' ? ` · click to ${({ spawn: 'set a spawn point', jeep: 'send a 4x4', drop: 'drop supplies', remove: 'remove a spawn point', arty: `fire ${artyN} rounds (splash in ~${Math.round(12 + Math.hypot(hover.x - V.hq[me().team].x, hover.z - V.hq[me().team].z) / 330)} s)` })[tool]}` : mode === 'respawn' ? ' · click a spawn point' : '') : '';
+  if ((renT -= dt * 6.6) <= 0) { renT = 1; const k = JSON.stringify([V.budget, V.off, V.sp.length, V.arty?.left, V.fm?.map(m => m.left + ':' + m.t), V.sites.map(s => s.st + s.fuse + s.held), V.time >> 2, me().lives]); if (k !== lastK) { lastK = k; render(); } }
 }
 let renT = 0, lastK = '';
 export function opsAnswer(text) { if (open) { note = esc(text); render(); } }

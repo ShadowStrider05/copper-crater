@@ -42,6 +42,8 @@ function indoors(x, y, z) {
   let w = 0; for (let k = 0; k < 4; k++) { const a = k * Math.PI / 2; if (segment(x, y + 1, z, x + Math.cos(a) * 9, y + 1, z + Math.sin(a) * 9)) w++; }
   return w >= 2 ? roof.obj : null;
 }
+// an artillery shell landing (Operations)
+export function shellBlast(x, y, z, owner) { blast({ x, y, z, r: 20, dmg: 380, kind: 'rocket', owner, wname: 'Artillery', hitMat: 'ground' }); }
 // a demolition charge going off (Operations)
 export function bigBlast(x, y, z, owner) { blast({ x, y, z, r: 16, dmg: 420, kind: 'rocket', owner, wname: 'Demolition charge', hitMat: 'concrete' }); }
 function blast(n) {

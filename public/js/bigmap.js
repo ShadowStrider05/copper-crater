@@ -127,5 +127,8 @@ function drawOps(g, me, V, col, extra) {
   // this side's spawn points, calls on their way, and supply crates
   for (const p of V.sp) if (p.team === me.team) { const [x, y] = toC(p.x, p.z); g.fillStyle = col; g.fillRect(x - 7, y - 7, 14, 14); g.strokeStyle = extra.pick && !p.blocked ? '#fff' : '#111'; g.lineWidth = extra.pick ? 2.5 : 1.5; g.strokeRect(x - 7, y - 7, 14, 14); g.fillStyle = '#111'; g.font = 'bold 10px Barlow, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(p.n), x, y + 0.5); }
   for (const c of V.calls) { const [x, y] = toC(c.x, c.z); g.strokeStyle = col; g.lineWidth = 2; g.beginPath(); g.moveTo(x - 7, y - 7); g.lineTo(x + 7, y + 7); g.moveTo(x + 7, y - 7); g.lineTo(x - 7, y + 7); g.stroke(); label(g, `${c.kind === 'jeep' ? '4x4' : 'Drop'} ${c.t}s`, x, y + 9, col); }
+  // artillery: the guns at HQ, and fire missions on their way (a ring with the seconds to splash)
+  for (const [x0, z0] of V.arty?.pos || []) { const [x, y] = toC(x0, z0); g.fillStyle = col; g.beginPath(); g.moveTo(x, y - 5); g.lineTo(x + 5, y + 4); g.lineTo(x - 5, y + 4); g.closePath(); g.fill(); g.strokeStyle = '#111'; g.lineWidth = 1; g.stroke(); }
+  for (const m of V.fm || []) { const [x, y] = toC(m.x, m.z); g.strokeStyle = '#ff6030'; g.lineWidth = 2; g.setLineDash([4, 3]); g.beginPath(); g.arc(x, y, 9, 0, 7); g.stroke(); g.setLineDash([]); label(g, m.t ? `Arty ${m.left} · ${m.t}s` : `Arty ${m.left}`, x, y + 11, '#ff9060'); }
   for (const c of crates) if (c.team === me.team) { const [x, y] = toC(c.x, c.z); g.fillStyle = '#c8b070'; g.fillRect(x - 5, y - 4, 10, 8); g.strokeStyle = '#111'; g.lineWidth = 1; g.strokeRect(x - 5, y - 4, 10, 8); }
 }

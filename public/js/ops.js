@@ -9,7 +9,7 @@ import { spawnVehicle, vehicles, vehicleSpot, spawnCrate, crates, removeCrate, e
 import { FRONT, OBJ_SPOTS, HOUSES, WAREHOUSES, BRIDGES, TOWNS } from './layout.js';
 import { SITES, heightAt, normalAt, WATER, PLAYX, PLAYZ, inSea } from './terrain.js';
 import { addBox, isFree } from './collide.js';
-import { bigBlast } from './throwables.js';
+import { bigBlast, shellBlast } from './throwables.js';
 import { walkable } from './nav.js';
 import { burn, explosionFx, puff } from './fx.js';
 import { scene } from './world.js';
@@ -149,9 +149,10 @@ export function startOps(cfg) {
     att, def, hq, diff: cfg.diff || 'normal', livesCfg: cfg.lives ?? diff.lives, time: (cfg.minutes || 45) * 60, size: cfg.teamSize || 8,
     budget: { A: cfg.budget ?? 2000, B: cfg.budget ?? 2000 }, cmd: { A: null, B: null }, off: { A: new Set(), B: new Set() },
     sites: pool.map((c, i) => ({ id: i + 1, type: c.type, m: OTYPES[c.type].m, x: c.x, z: c.z, n: c.n, target: tg.includes(c), st: 'idle', prog: 0, user: null, ix: c.x, iz: c.z, held: 0, alert: false })),
-    spawns: [], calls: [], using: new Map(), redeploys: new Map(), spN: 0, callN: 0, cmdT: { A: 4, B: 8 }, done: 0,
+    spawns: [], calls: [], using: new Map(), redeploys: new Map(), missions: [], arty: { A: [], B: [] }, artyT: { A: 60, B: 90 }, spN: 0, callN: 0, cmdT: { A: 4, B: 8 }, done: 0,
   };
   for (const s of O.sites) setupSite(s);
+  for (const t of ['A', 'B']) placeGuns(t);
   return O;
 }
 // the spot you interact with has to be somewhere people (and bots) can walk to: just outside a building, not inside a wall
@@ -177,6 +178,7 @@ function spawnOfficer(s) {
 }
 export function clearOps() {
   if (!O) return;
+  for (const t of ['A', 'B']) for (const g of O.arty[t]) rmMesh(g.mesh);
   for (const s of O.sites) { rmMesh(s.fig?.g); rmMesh(s.charge); for (const f of s.fires || []) f.life = 0; }
   for (const p of O.spawns) { rmMesh(p.mesh); if (p.box) p.box.y1 = p.box.y0 = -100; }
   O = null;
@@ -507,6 +509,64 @@ function botRedeploys(dt) {
     if (best >= 0) redeploy(a, best);
   }
 }
+// ---------- artillery: five guns at each HQ, ten rounds each; the commander picks a spot and how many rounds
+export const ARTY_GUNS = 5, ARTY_ROUNDS = 10;
+const artyMats = { green: new THREE.MeshStandardMaterial({ color: 0x4d5236, roughness: 0.8 }), dark: new THREE.MeshStandardMaterial({ color: 0x2e3026, roughness: 0.7, metalness: 0.3 }) };
+export function makeGunMesh(x, z, yaw) {
+  const g = new THREE.Group(), y = heightAt(x, z); g.position.set(x, y, z); g.rotation.y = yaw;
+  const add = (geo, m, px, py, pz, rx = 0) => { const o = new THREE.Mesh(geo, m); o.position.set(px, py, pz); o.rotation.x = rx; o.castShadow = true; g.add(o); return o; };
+  add(new THREE.BoxGeometry(1.6, 0.5, 1.4), artyMats.green, 0, 0.75, 0);
+  add(new THREE.CylinderGeometry(0.55, 0.55, 0.25, 12), artyMats.dark, -1.0, 0.55, 0.3, 0).rotation.z = Math.PI / 2;
+  add(new THREE.CylinderGeometry(0.55, 0.55, 0.25, 12), artyMats.dark, 1.0, 0.55, 0.3, 0).rotation.z = Math.PI / 2;
+  add(new THREE.CylinderGeometry(0.09, 0.12, 4.6, 10), artyMats.dark, 0, 1.7, -1.6, -1.1);
+  add(new THREE.BoxGeometry(0.14, 0.14, 3.4), artyMats.green, -0.5, 0.25, 1.9); add(new THREE.BoxGeometry(0.14, 0.14, 3.4), artyMats.green, 0.5, 0.25, 1.9);
+  const shield = add(new THREE.BoxGeometry(1.9, 1.0, 0.08), artyMats.green, 0, 1.4, -0.75); shield.rotation.x = -0.15;
+  scene.add(g); return g;
+}
+function placeGuns(t) {
+  const hq = O.hq[t], other_ = O.hq[other(t)], face = Math.atan2(-(other_.x - hq.x), -(other_.z - hq.z));
+  for (let i = 0; i < ARTY_GUNS; i++) {
+    // a battery line behind the HQ, guns 14 m apart, pointing at the enemy
+    const d = Math.hypot(other_.x - hq.x, other_.z - hq.z) || 1, bx = hq.x - (other_.x - hq.x) / d * 70, bz = hq.z - (other_.z - hq.z) / d * 70;
+    const side = (i - (ARTY_GUNS - 1) / 2) * 14, px = -(other_.z - hq.z) / d, pz = (other_.x - hq.x) / d;
+    let x = bx + px * side, z = bz + pz * side;
+    for (let k = 0; k < 20 && !landOK(x, z); k++) { x = bx + px * side + (Math.random() - .5) * 40; z = bz + pz * side + (Math.random() - .5) * 40; }
+    O.arty[t].push({ x, z, rounds: ARTY_ROUNDS, mesh: makeGunMesh(x, z, face) });
+  }
+}
+export const artyLeft = t => O ? O.arty[t].reduce((n, g) => n + g.rounds, 0) : 0;
+// flight time: about 12 s to lay the guns plus the shell's time in the air
+export const artyDelay = (t, x, z) => { const h = O.hq[t]; return Math.round(12 + Math.hypot(x - h.x, z - h.z) / 330); };
+export function callArty(by, x, z, n) {
+  if (!O || O.cmd[by.team] !== by) return 'Only the commander can call artillery';
+  const t = by.team; n = Math.max(1, Math.min(ARTY_ROUNDS * ARTY_GUNS, n | 0));
+  const left = artyLeft(t); if (!left) return 'The guns are out of rounds';
+  if (Math.abs(x) > PLAYX || Math.abs(z) > PLAYZ) return 'That is off the map';
+  if (O.missions.some(m => m.team === t && m.left > 0)) return 'A fire mission is already under way: wait for it to finish';
+  n = Math.min(n, left);
+  // take the rounds from the guns with most left
+  for (let k = 0; k < n; k++) O.arty[t].sort((a, b) => b.rounds - a.rounds)[0].rounds--;
+  const delay = artyDelay(t, x, z), d = Math.hypot(x - O.hq[t].x, z - O.hq[t].z);
+  O.missions.push({ team: t, x, z, left: n, n, t: delay, gap: 0, spread: 18 + d * 0.004, by, fireT: 0, fired: 0 });
+  H.feed({ info: `Fire mission: ${n} round${n > 1 ? 's' : ''}, splash in ${delay} s`, t: 8 }, t);
+  return null;
+}
+function updateArty(dt) {
+  for (const t of ['A', 'B']) for (const g of O.arty[t]) if (g.recoil > 0) { g.recoil -= dt; g.mesh.position.y = heightAt(g.x, g.z) - Math.max(0, g.recoil) * 0.4; }
+  for (const m of [...O.missions]) {
+    // the guns fire one after another (sound and flash at the HQ), then the rounds land the same way
+    if (m.fired < m.n && (m.fireT -= dt) <= 0) { m.fireT = 1.2; m.fired++; const g = O.arty[m.team][m.fired % ARTY_GUNS]; explosionFx(g.x, heightAt(g.x, g.z) + 2.4, g.z, 0.5); g.recoil = 0.4; H.fx?.('gun', g.x, heightAt(g.x, g.z) + 2.4, g.z); }
+    m.t -= dt;
+    if (m.t <= 3 && !m.warned) { m.warned = true; H.incoming?.(other(m.team), m.x, m.z); }
+    if (m.t > 0) continue;
+    if ((m.gap -= dt) > 0) continue;
+    m.gap = 1.2; m.left--;
+    const r = m.spread * Math.sqrt(-2 * Math.log(Math.random() + 1e-9)) * 0.6, a = Math.random() * 6.28;
+    const x = m.x + Math.cos(a) * r, z = m.z + Math.sin(a) * r, y = heightAt(x, z) + 0.3;
+    shellBlast(x, y, z, m.by); H.fx?.('shell', x, y, z);
+    if (m.left <= 0) { O.missions.splice(O.missions.indexOf(m), 1); H.feed({ info: 'Fire mission complete', t: 5 }, m.team); }
+  }
+}
 // ---------- the AI commander (when the team's commander is a bot)
 function botCommander(t, dt) {
   const c = O.cmd[t]; if (!c || c.isPlayer || c.remote) return;
@@ -525,6 +585,16 @@ function botCommander(t, dt) {
         if (!placeSpawn(c, x, z)) return;
       }
     }
+  }
+  if ((O.artyT[t] -= 15) <= 0 && artyLeft(t) && !O.missions.some(m => m.team === t)) {
+    const seen = [...(H.intel?.(t) || [])].filter(o => o.exact && o.age < 12);
+    let best = null, bn = 3;
+    for (const o of seen) {
+      const n = seen.filter(q => Math.hypot(q.x - o.x, q.z - o.z) < 50).length;
+      if (n > bn && !actors.some(f => f.alive && f.team === t && Math.hypot(f.p.x - o.x, f.p.z - o.z) < 130)) { bn = n; best = o; }
+    }
+    if (best) { O.artyT[t] = 120; callArty(c, best.x, best.z, Math.min(8, 2 + bn)); return; }
+    O.artyT[t] = 0;
   }
   // someone is bringing something home on foot: a spawn point next to them, and a 4x4 sent to it
   if (t === O.att) for (const st of O.sites.filter(x => x.st === 'taken' && x.carrier && !x.carrier.veh)) {
@@ -552,7 +622,7 @@ export function updateOps(dt) {
   if (!O) return null;
   O.time -= dt;
   for (const s of O.sites) updateSite(s, dt);
-  updateSpawns(dt); updateCalls(dt); updateRedeploys(dt); botRedeploys(dt);
+  updateSpawns(dt); updateCalls(dt); updateRedeploys(dt); botRedeploys(dt); updateArty(dt);
   for (const t of ['A', 'B']) botCommander(t, dt);
   const targets = O.sites.filter(s => s.target);
   if (targets.every(s => s.st === 'done')) return O.att;
@@ -583,7 +653,11 @@ function localSite(s) {
   if (s.st === 'done' && !L.burnt && s.m === 'destroy') { L.burnt = true; const g = heightAt(s.x, s.z); for (let k = 0; k < 3; k++) explosionFx(s.x + (Math.random() - .5) * 8, g + 2, s.z + (Math.random() - .5) * 8, 2.2); L.fires = [burn(s.x, g + 1, s.z, 2.6, 600)]; }
   return L;
 }
+const localGuns = [];
 export function syncClientWorld(view) {
+  // our own battery at HQ
+  const gp = view?.arty?.pos || [];
+  if (gp.length && !localGuns.length) { const t = view.att, h = view.hq; const me = gp[0]; const mine = Math.hypot(me[0] - h.A.x, me[1] - h.A.z) < Math.hypot(me[0] - h.B.x, me[1] - h.B.z) ? 'A' : 'B', en = h[mine === 'A' ? 'B' : 'A']; for (const [x, z] of gp) localGuns.push(makeGunMesh(x, z, Math.atan2(-(en.x - x), -(en.z - z)))); void t; }
   const seen = new Set();
   for (const p of view?.sp || []) { seen.add(p.id); if (!localSp.has(p.id)) localSp.set(p.id, makeSpawnMesh(p.team, p.x, p.z)); }
   for (const [id, m] of localSp) if (!seen.has(id)) { rmMesh(m); localSp.delete(id); }
@@ -595,6 +669,7 @@ export function syncClientWorld(view) {
   for (const k of [...crates]) if (!cs.has(k.id)) removeCrate(k);
 }
 export function clearClientOps() {
+  for (const m of localGuns.splice(0)) rmMesh(m);
   for (const [, L] of local) { rmMesh(L.fig?.g); rmMesh(L.charge); for (const f of L.fires || []) f.life = 0; }
   local.clear(); for (const [, m] of localSp) rmMesh(m); localSp.clear();
 }
@@ -612,6 +687,8 @@ export function opsView(team) {
       car: s.carrier?.id || 0, al: s.alert ? 1 : 0, ex: mine && (s.m === 'retrieve' || s.m === 'rescue') && s.st !== 'done' ? extractions(team, s).map(e => ({ x: r1(e.x), z: r1(e.z), n: e.name })) : null })),
     sp: O.spawns.map(p => ({ id: p.id, team: p.team, x: r1(p.x), z: r1(p.z), n: p.n, hp: p.team === team ? Math.round(p.hp / SP_HP * 100) : 0, dis: p.team === team ? 0 : Math.round((p.dis || 0) / T.dismantle * 100) })),
     calls: O.calls.filter(c => c.team === team).map(c => ({ kind: c.kind, x: r1(c.x), z: r1(c.z), t: Math.ceil(c.t) })),
+    arty: { left: artyLeft(team), guns: O.arty[team].map(g => g.rounds), max: ARTY_GUNS * ARTY_ROUNDS, pos: O.arty[team].map(g => [r1(g.x), r1(g.z)]) },
+    fm: O.missions.filter(m => m.team === team).map(m => ({ x: r1(m.x), z: r1(m.z), n: m.n, left: m.left, t: Math.max(0, Math.ceil(m.t)) })),
     cr: crates.map(c => ({ id: c.id, team: c.team, x: r1(c.x), z: r1(c.z), l: c.landed ? 1 : 0 })),
     done: O.sites.filter(s => s.target && s.st === 'done').length, of: O.sites.filter(s => s.target).length,
   };

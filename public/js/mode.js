@@ -53,7 +53,10 @@ export function initModes(pl) {
   bhooks.onShot = (s, o, w) => { if (!s) return; for (const a of actors) if (a.ai && a.alive && a.team !== s.team) a.ai.heard(s, o.x, o.z, w.loud); };
   thooks.onBlast = (x, y, z, r, owner) => { for (const a of actors) if (a.ai && a.alive) a.ai.alert = 1; if (isOps() && x !== undefined) blastObjects(x, y, z, Math.max(6, r || 8), owner); };
   bhooks.onObjHit = (obj, b) => { if (isOps()) hitObject(obj, b); };
-  opsHelpers({ feed, spawnAI: (a, x, z, yaw) => spawnAI(a, x, z, yaw), respawnPlayerAt: (x, z, yaw) => { respawnAt(x, z, yaw); GAME.afterSpawn?.(); }, tell: (a, text) => { if (a === player) GAME.msg = text; else if (a.remote) GAME.opsTell?.(a, text); }, alert: (team, text) => { if (player.team === team) GAME.msg = text; GAME.opsAlert?.(team, text); }, big: (team, text) => { if (player.team === team) GAME.msg = text; GAME.opsAlert?.(team, text); } });
+  opsHelpers({ feed,
+    intel: t => [...intel[t].values()].map(o => ({ x: o.x, z: o.z, exact: o.exact, age: aiClock() - o.t, e: o.e })),
+    fx: (k, x, y, z) => { GAME.opsFx?.(k, x, y, z); if (k === 'gun') { const L = aiCfg.listener; if (L) { const d = Math.hypot(L.x - x, L.z - z); sfx('boom', { x, y, z, big: 0.9, dist: d, delay: d / 343 }); } } },
+    incoming: (team, x, z) => { if (player.team === team && Math.hypot(player.p.x - x, player.p.z - z) < 250) GAME.msg = 'Incoming artillery! Take cover'; GAME.opsIncoming?.(team, x, z); }, spawnAI: (a, x, z, yaw) => spawnAI(a, x, z, yaw), respawnPlayerAt: (x, z, yaw) => { respawnAt(x, z, yaw); GAME.afterSpawn?.(); }, tell: (a, text) => { if (a === player) GAME.msg = text; else if (a.remote) GAME.opsTell?.(a, text); }, alert: (team, text) => { if (player.team === team) GAME.msg = text; GAME.opsAlert?.(team, text); }, big: (team, text) => { if (player.team === team) GAME.msg = text; GAME.opsAlert?.(team, text); } });
 }
 
 function freeSpot(c, spread = 30) {

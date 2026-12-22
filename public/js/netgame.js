@@ -7,14 +7,14 @@ import { actors, makeActor, spawnActor, setLoadout, hooks, NETF, defaultLoadout,
 import { bhooks, fireBullet } from './bullets.js';
 import { thooks, throwNade, fireRocket } from './throwables.js';
 import { GAME, startNetClient, spawnRemote, placeRally, refreshLeader as frontLeader, castVote, startRange, ATT_LIVES, DEF_LIVES, HOLD, respawnAt, refreshCommanders } from './mode.js';
-import { opsView, setUsing, placeSpawn, removeSpawn, callJeep, callDrop, toggleOfficer, syncClientWorld, clearClientOps, redeploy } from './ops.js';
+import { opsView, setUsing, placeSpawn, removeSpawn, callJeep, callDrop, toggleOfficer, syncClientWorld, clearClientOps, redeploy, callArty } from './ops.js';
 import { setPointState, makeRallyMesh, removeMesh } from './objviz.js';
 import { MAPID, MAP } from './terrain.js';
 import { aiCfg, panOf } from './ai.js';
 import { build } from './data.js';
 import { KIT_SLOTS } from './supplies.js';
 import { sfx } from './audio.js';
-import { puff } from './fx.js';
+import { puff, explosionFx } from './fx.js';
 import { openHost, joinHost, PROTO } from './net.js';
 import { vehicles, packVehicle, vehicleById, spawnVehicle, forceId, enterSeat, leaveSeat, switchSeat, destroy, removeVehicle, useCargo } from './vehicles.js';
 
@@ -31,7 +31,10 @@ const pitchOf = a => a.ai ? a.ai.aimPitch : a.isPlayer ? a.p.pitch || 0 : a.netP
 const send = (rec, m, rel = true) => rec.peer.send(m, rel);
 const toAll = (m, rel = true, except = null) => { for (const r of NET.peers) if (r !== except && r.actor) send(r, m, rel); };
 
-export function initNet(me, ui) { ME = me; UI = ui; installHooks(); GAME.opsTell = (a, text) => send(a.remote, { t: 'msg', text, big: 1 }); GAME.opsAlert = (team, text) => { for (const r of NET.peers) if (r.actor?.team === team) send(r, { t: 'msg', text, big: 1 }); }; }
+export function initNet(me, ui) { ME = me; UI = ui; installHooks(); GAME.opsTell = (a, text) => send(a.remote, { t: 'msg', text, big: 1 });
+  // effects every computer should see: the guns firing, shells landing
+  GAME.opsFx = (k, x, y, z) => { if (NET.role === 'host') toAll({ t: 'ofx', k, x: r2(x), y: r2(y), z: r2(z) }); };
+  GAME.opsIncoming = (team, x, z) => { for (const r of NET.peers) { const a = r.actor; if (a?.team === team && Math.hypot(a.p.x - x, a.p.z - z) < 250) send(r, { t: 'msg', text: 'Incoming artillery! Take cover', big: 1 }); } }; GAME.opsAlert = (team, text) => { for (const r of NET.peers) if (r.actor?.team === team) send(r, { t: 'msg', text, big: 1 }); }; }
 const refreshLeader = () => { if (GAME.mode === 'ops') refreshCommanders(); else frontLeader(); };
 // Operations requests from a joiner (or the host's own screens): what to do, and the answer to show
 export function opsAct(a, m) {
@@ -45,6 +48,7 @@ export function opsAct(a, m) {
     case 'drop': return callDrop(a, x, z, m.o);
     case 'off': return toggleOfficer(a, m.id | 0);
     case 'redeploy': return redeploy(a, m.i | 0);
+    case 'arty': return callArty(a, x, z, m.n | 0);
   }
   return 'Unknown order';
 }
@@ -192,7 +196,7 @@ function hostMsg(rec, m) {
       send(rec, { t: 'msg', text: error || 'Vote recorded' }); return;
     }
     case 'rally': { const r = placeRally(a); send(rec, { t: 'msg', text: r || 'Spawn point placed' }); return; }
-    case 'ops': { const r = opsAct(a, m); if (m.a !== 'use') send(rec, { t: 'msg', text: r || ({ spawn: 'Spawn point set up', rmspawn: 'Spawn point removed', jeep: '4x4 ordered', drop: 'Supply drop ordered', off: 'Done', redeploy: 'Redeploying in 10 s: stay still' }[m.a] || 'Done') }); return; }
+    case 'ops': { const r = opsAct(a, m); if (m.a !== 'use') send(rec, { t: 'msg', text: r || ({ spawn: 'Spawn point set up', rmspawn: 'Spawn point removed', jeep: '4x4 ordered', drop: 'Supply drop ordered', off: 'Done', redeploy: 'Redeploying in 10 s: stay still', arty: 'Fire mission sent' }[m.a] || 'Done') }); return; }
     case 'veh': {
       if (m.a === 'cargo' || m.a === 'supply') {
         const v = vehicleById(m.id);
@@ -370,6 +374,7 @@ function clientMsg(m) {
       else throwNade(a, m.k === 'smoke' ? 'smoke' : 'frag', o, d, num(m.p, 1));
       return;
     }
+    case 'ofx': { const x = num(m.x), y = num(m.y), z = num(m.z); explosionFx(x, y, z, m.k === 'shell' ? 2.6 : 0.5); const L = aiCfg.listener; const d = L ? Math.hypot(L.x - x, L.z - z) : 100; sfx('boom', { x, y, z, big: m.k === 'shell' ? 2.4 : 0.9, dist: d, delay: d / 343 }); return; }
     case 'dp': if (ME.alive && ME.downed > 0) { ME.p.x = num(m.x, ME.p.x); ME.p.z = num(m.z, ME.p.z); ME.draggedT = performance.now(); } return;
     case 'ops': GAME.opsView = m.v || null; syncClientWorld(GAME.opsView); return;
     case 'b': for (const [id, k, d, s, li] of m.r || []) { const a = id === NET.myId ? ME : puppets.get(id); if (a) { a.kills = k; a.deaths = d; a.score = s; a.lives = li === -1 ? Infinity : li; } } return;
