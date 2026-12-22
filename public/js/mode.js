@@ -73,19 +73,19 @@ function resetWorld() {
   GAME.feed.length = 0; GAME.state = 'play'; clearIntel();
 }
 const ROLES = ['rifleman', 'medic', 'gunner', 'marksman', 'at', 'rifleman', 'smg', 'breacher', 'rifleman', 'medic'];
-function roster(teamSize, skill) {
+function roster(teamSize, skill, hostTeam = 'A') {
   aiCfg.skill = skill || 1;
   learnStart(aiCfg.skill, GAME.mode);
   const roles = { A: roleMix(ROLES), B: roleMix(ROLES) };
   const names = [...NAMES].sort(() => Math.random() - 0.5); let ni = 0;
   for (const team of ['A', 'B']) {
-    const n = team === 'A' ? teamSize - 1 : teamSize;
+    const n = team === hostTeam ? teamSize - 1 : teamSize;
     for (let i = 0; i < n; i++) {
       const a = makeActor({ team, role: roles[team][i % ROLES.length], name: `${RANKS[(ni * 3) % RANKS.length]} ${names[ni % names.length]}` }); ni++;
       new Brain(a);
     }
   }
-  player.team = 'A'; player.kills = player.deaths = player.score = 0;
+  player.team = hostTeam; player.kills = player.deaths = player.score = 0;
 }
 function spawnAI(a, x, z, yaw) { if (a.remote) { spawnActor(a, x, z, yaw); return; } spawnActor(a, x, z, yaw); a.ammo.forEach(m => m.reserve *= 2); a.ai.reset(); }
 
@@ -138,7 +138,7 @@ export function startTDM(opts = {}) {
   GAME.mode = 'tdm'; GAME.score = { A: 0, B: 0 }; GAME.time = opts.time || 600; GAME.limit = opts.limit || 40; GAME.teamSize = opts.teamSize || 8;
   aiCfg.zone = TDM.zone; aiCfg.goals = TDM.goals;
   buildFine((TDM.zone.x0 + TDM.zone.x1) / 2, (TDM.zone.z0 + TDM.zone.z1) / 2);
-  roster(GAME.teamSize, opts.skill);
+  roster(GAME.teamSize, opts.skill, opts.hostTeam);
   const c = zoneCenter();
   teamVehicles(TDM.spawn, c);
   for (const a of actors) if (a !== player) { const s = freeSpot(TDM.spawn[a.team]); spawnAI(a, s.x, s.z, yawTo(s.x, s.z, c.x, c.z)); }
@@ -151,8 +151,8 @@ export function startFront(opts = {}) {
   resetWorld();
   GAME.mode = 'front'; GAME.clock = 0; GAME.teamSize = opts.teamSize || 8;
   aiCfg.zone = FRONT.zone; aiCfg.goals = FRONT.points;
-  roster(GAME.teamSize, opts.skill);
-  const attTeam = opts.side === 'def' ? 'B' : 'A';
+  roster(GAME.teamSize, opts.skill, opts.hostTeam);
+  const attTeam = opts.attTeam || (opts.side === 'def' ? 'B' : 'A');
   GAME.front = {
     attTeam, defTeam: attTeam === 'A' ? 'B' : 'A', active: 0, rallies: [], leader: null, election: null, rallyCd: 0,
     points: FRONT.points.map(q => ({ ...q, held: 0, status: 'idle', att: 0, def: 0 })),
@@ -182,6 +182,13 @@ function setLeader(a) {
     a.leader = true;
     feed({ info: `${a === player ? 'You are' : a.name + ' is'} squad leader`, t: 8 });
   }
+}
+// the leader the players voted for in the lobby (no second vote once the match starts)
+export function lobbyLeader(a) {
+  const F = GAME.front; if (!F || !a) return;
+  setLeader(a);
+  F.election = null;
+  F.electionKey = actors.filter(x => x.team === F.attTeam && (x.isPlayer || x.remote)).map(x => x.id).join(',');
 }
 export function refreshLeader() {
   const F = GAME.front; if (!F || GAME.state !== 'play') return;

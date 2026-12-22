@@ -17,7 +17,7 @@ import { puff } from './fx.js';
 import { openHost, joinHost, PROTO } from './net.js';
 import { vehicles, packVehicle, vehicleById, spawnVehicle, forceId, enterSeat, leaveSeat, switchSeat, destroy, removeVehicle, useCargo } from './vehicles.js';
 
-export const NET = { stats: { fire: 0, hit: 0, sp: 0, died: 0 }, role: null, hostId: null, status: '', peers: [], peer: null, myId: 0, ss: 0, matchName: '', name: 'Player' };
+export const NET = { lobby: null, lobbyView: null, stats: { fire: 0, hit: 0, sp: 0, died: 0 }, role: null, hostId: null, status: '', peers: [], peer: null, myId: 0, ss: 0, matchName: '', name: 'Player' };
 let ME = null, UI = {};
 const STANCES = ['stand', 'crouch', 'prone'];
 const num = (v, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
@@ -39,7 +39,7 @@ export function startHosting(matchName, name) {
   if (NET.role === 'client') leave();
   NET.role = 'host'; NET.peers = []; setStatus('Listing your match…');
   NET.hostConn = openHost({
-    onPeer: peer => { const rec = { peer, actor: null, name: '', lo: null, sentSeq: 0, lastFire: 0 }; peer.onmsg = m => hostMsg(rec, m); peer.onclose = () => dropPeer(rec, 'left'); setTimeout(() => { if (!rec.actor && peer.open) peer.close(); }, 10000); },
+    onPeer: peer => { const rec = { peer, actor: null, name: '', lo: null, sentSeq: 0, lastFire: 0 }; peer.onmsg = m => hostMsg(rec, m); peer.onclose = () => dropPeer(rec, 'left'); setTimeout(() => { if (!rec.actor && !rec.lob && peer.open) peer.close(); }, 10000); },
     onStatus: s => setStatus(s === 'listed' ? 'Your match is listed' : 'Lost the server list, reconnecting…'),
   });
   updateInfo();
@@ -58,10 +58,11 @@ export function rehost() {
   sendRoster(); updateInfo();
 }
 function setStatus(s) { NET.status = s; UI.status?.(s); }
-function humans() { return 1 + NET.peers.filter(r => r.actor).length; }
+function humans() { return 1 + NET.peers.filter(r => r.actor || r.lob).length; }
 function updateInfo() {
   if (NET.role !== 'host' || !NET.hostConn) return;
-  NET.hostConn.setInfo({ name: NET.matchName, host: NET.name, map: MAPID, mapName: MAP.name, mode: GAME.mode, n: humans(), max: GAME.teamSize * 2, v: PROTO, st: GAME.state === 'end' ? 'end' : 'on' });
+  const L = NET.lobby;
+  NET.hostConn.setInfo({ name: NET.matchName, host: NET.name, map: MAPID, mapName: MAP.name, mode: L ? L.s.mode : GAME.mode, n: humans(), max: (L ? L.s.size : GAME.teamSize) * 2, v: PROTO, st: L ? 'lobby' : GAME.state === 'end' ? 'end' : 'on' });
 }
 function cleanLoadout(lo) {
   const L = defaultLoadout('rifleman');
@@ -78,10 +79,10 @@ function removeActor(a) {
   a.body.root.parent?.remove(a.body.root); actors.splice(i, 1);
 }
 // a joining player takes the place of an AI soldier on the side with fewer people
-function addRemote(rec) {
+function addRemote(rec, want) {
   if (GAME.mode !== 'tdm' && GAME.mode !== 'front') return false;
   const count = t => (ME.team === t ? 1 : 0) + NET.peers.filter(r => r.actor && r.actor.team === t).length;
-  const order = count('A') <= count('B') ? ['A', 'B'] : ['B', 'A'];
+  const order = want === 'A' || want === 'B' ? [want, want === 'A' ? 'B' : 'A'] : count('A') <= count('B') ? ['A', 'B'] : ['B', 'A'];
   let team = null, swap = null;
   for (const t of order) { const ai = actors.filter(a => a.ai && a.team === t); if (ai.length) { team = t; swap = ai.find(a => !a.alive) || ai[ai.length - 1]; break; } }
   if (!swap) return false;
@@ -101,18 +102,26 @@ function sendRoster() { toAll({ t: 'roster', r: roster() }); }
 function dropPeer(rec, why) {
   const i = NET.peers.indexOf(rec); if (i < 0) return;
   NET.peers.splice(i, 1);
+  if (NET.lobby) { lobbySend(); updateInfo(); return; }
   if (rec.actor) { GAME.feed.unshift({ info: `${rec.name} ${why === 'left' ? 'left the match' : why}`, t: 5 }); removeActor(rec.actor); rec.actor = null; refreshLeader(); sendRoster(); }
   updateInfo();
 }
 function hostMsg(rec, m) {
   if (!m || typeof m.t !== 'string') return;
+  if (NET.lobby && m.t !== 'hello') return lobbyMsg(rec, m);
   if (m.t === 'hello') {
     if (rec.actor) return;
     if (m.v !== PROTO) { send(rec, { t: 'bye', why: 'Your game is a different version from the host\'s. Reload the page.' }); return setTimeout(() => rec.peer.close(), 300); }
     if (m.map !== MAPID) { send(rec, { t: 'bye', why: 'The host changed map' }); return setTimeout(() => rec.peer.close(), 300); }
     rec.name = cleanName(m.name); rec.lo = cleanLoadout(m.lo);
-    if (actors.some(a => a.name === rec.name)) rec.name = (rec.name + ' ' + ((Math.random() * 90 + 10) | 0)).slice(0, 18);
+    if (actors.some(a => a.name === rec.name) || NET.peers.some(r => r.name === rec.name) || rec.name === NET.name) rec.name = (rec.name + ' ' + ((Math.random() * 90 + 10) | 0)).slice(0, 18);
     NET.peers.push(rec);
+    if (NET.lobby) {
+      // the match hasn't started: wait in the lobby
+      if (NET.peers.filter(r => r.lob).length + 1 >= NET.lobby.s.size * 2) { NET.peers.pop(); send(rec, { t: 'bye', why: 'The lobby is full' }); return setTimeout(() => rec.peer.close(), 300); }
+      rec.lob = { team: 'auto', ready: false, vote: null, id: 'p' + (++lobbyN) }; rec.lobId = rec.lob.id;
+      lobbySend(); updateInfo(); return;
+    }
     if (!addRemote(rec)) { NET.peers.pop(); send(rec, { t: 'bye', why: GAME.mode === 'tdm' || GAME.mode === 'front' ? 'The match is full' : 'The host isn\'t in a match' }); return setTimeout(() => rec.peer.close(), 300); }
     GAME.feed.unshift({ info: `${rec.name} joined`, t: 5 });
     sendRoster(); updateInfo();
@@ -185,6 +194,17 @@ function hostMsg(rec, m) {
     }
     case 'bye': rec.peer.close(); return;
   }
+}
+function lobbyMsg(rec, m) {
+  if (m.t === 'lset' && rec.lob) {
+    const L = NET.lobby, o = rec.lob;
+    if (['A', 'B', 'auto'].includes(m.team) && L.s.teams === 'choose') o.team = m.team;
+    if (typeof m.ready === 'boolean') o.ready = m.ready;
+    if (m.vote === null || typeof m.vote === 'string') o.vote = m.vote;
+    if (m.lo) rec.lo = cleanLoadout(m.lo);
+    lobbySend();
+  }
+  if (m.t === 'bye') rec.peer.close();
 }
 
 // ---- what the host sends: positions 15 times a second, events as they happen
@@ -290,6 +310,12 @@ function clientMsg(m) {
     }
     case 'bye': { const w = m.why || 'The host closed the match'; if (helloWait) { clearTimeout(helloWait.t); helloWait.reject(new Error(w)); helloWait = null; leave(); } else leave(w); return; }
     case 'roster': syncRoster(m.r || []); return;
+    case 'lobby': {
+      NET.lobbyView = m;
+      if (helloWait) { clearTimeout(helloWait.t); helloWait.resolve(m); helloWait = null; }
+      UI.lobby?.(m); return;
+    }
+    case 'remap': UI.remap?.(String(m.map || ''), String(m.host || '')); return;
     case 's': return snapshot(m);
     case 'sp': { // the host put us in the world
       NET.ss = m.ss; respawnAt(num(m.x), num(m.z), num(m.yaw), m.lo); ME.lives = m.li === -1 ? Infinity : m.li;
@@ -487,3 +513,70 @@ export function netTick(dt) {
 }
 export const isClient = () => NET.role === 'client';
 export const isOnline = () => !!NET.role;
+
+// ======================================================================= the pre-match lobby
+// The host sets the match up (mode, map, team size, lobby type); everyone picks a team (if allowed), sorts out their
+// loadout, readies up and votes for their team's leader. The host starts the match when they're ready.
+let lobbyN = 0;
+export const LOBBY_SIZES = [4, 6, 8, 10, 12, 16, 20, 24, 32];
+export function openLobby(settings, name, matchName) {
+  startHosting(matchName, name);
+  NET.lobby = { s: { mode: 'tdm', size: 8, skill: 1, limit: 40, att: 'A', teams: 'choose', bots: true, ...settings }, me: { id: 'host', team: 'auto', ready: false, vote: null } };
+  for (const r of NET.peers) { r.actor = null; r.lob = { team: 'auto', ready: false, vote: null, id: r.lobId || 'p' + (++lobbyN) }; r.lobId = r.lob.id; }
+  lobbySend(); updateInfo();
+}
+export function closeLobby() { NET.lobby = null; for (const r of NET.peers) r.lob = null; }
+function lobbyMembers() {
+  const L = NET.lobby;
+  return [{ id: 'host', name: NET.name, host: true, ...L.me }, ...NET.peers.filter(r => r.lob).map(r => ({ id: r.lob.id, name: r.name, team: r.lob.team, ready: r.lob.ready, vote: r.lob.vote }))];
+}
+export function lobbyState(you = 'host') { return { t: 'lobby', you, map: MAPID, mapName: MAP.name, s: NET.lobby.s, m: lobbyMembers() }; }
+let lobbyQ = 0;
+function lobbySend() {
+  if (!NET.lobby) return;
+  clearTimeout(lobbyQ);
+  lobbyQ = setTimeout(() => { if (!NET.lobby) return; for (const r of NET.peers) if (r.lob) send(r, lobbyState(r.lob.id)); UI.lobby?.(lobbyState('host')); }, 30);
+}
+// the host changes a setting, or their own team / ready / vote
+export function lobbyHost(patch) {
+  const L = NET.lobby; if (!L) return;
+  for (const k of ['mode', 'size', 'skill', 'limit', 'att', 'teams', 'bots']) if (k in patch) L.s[k] = patch[k];
+  if (L.s.teams !== 'choose') { L.me.team = 'auto'; for (const r of NET.peers) if (r.lob) r.lob.team = 'auto'; }
+  for (const k of ['team', 'ready', 'vote']) if (k in patch) L.me[k] = patch[k];
+  lobbySend(); updateInfo();
+}
+// a joiner changes their own team / ready / vote / loadout
+export function lobbySet(patch) { NET.peer?.send({ t: 'lset', ...patch }); }
+// the host is changing map: everyone reloads into it and comes back to this lobby
+export function lobbyRemap(map) { for (const r of NET.peers) if (r.lob) send(r, { t: 'remap', map, host: NET.name }); }
+// who goes where when the match starts, and who each team's leader is
+export function lobbyPlan() {
+  const L = NET.lobby, mem = lobbyMembers();
+  const team = new Map(), cnt = { A: 0, B: 0 };
+  const pick = () => cnt.A <= cnt.B ? 'A' : 'B';
+  const list = L.s.teams === 'random' ? [...mem].sort(() => Math.random() - 0.5) : [...mem.filter(x => x.team !== 'auto'), ...mem.filter(x => x.team === 'auto')];
+  for (const x of list) { let t = L.s.teams === 'choose' && x.team !== 'auto' ? x.team : pick(); if (cnt[t] >= L.s.size) t = t === 'A' ? 'B' : 'A'; team.set(x.id, t); cnt[t]++; }
+  // leader: most votes among that team's players (votes for someone on the other side don't count)
+  const leader = {};
+  for (const t of ['A', 'B']) {
+    const side = mem.filter(x => team.get(x.id) === t); if (!side.length) continue;
+    const tally = new Map(side.map(x => [x.id, 0]));
+    for (const x of side) if (tally.has(x.vote)) tally.set(x.vote, tally.get(x.vote) + 1);
+    let best = side[Math.floor(Math.random() * side.length)].id;
+    for (const [id, n] of tally) if (n > tally.get(best)) best = id;
+    leader[t] = best;
+  }
+  return { team, leader, hostTeam: team.get('host') };
+}
+// after the host has started the match: bring everyone from the lobby into it on their team, bots out if not wanted
+export function lobbyLaunch(plan) {
+  const L = NET.lobby; NET.lobby = null;
+  for (const r of NET.peers) { if (!r.lob) continue; const want = plan.team.get(r.lob.id); r.actor = null; r.lob = null; if (!addRemote(r, want)) { send(r, { t: 'bye', why: 'No room in the match' }); r.peer.close(); } }
+  NET.peers = NET.peers.filter(r => r.actor);
+  if (!L.s.bots) for (const a of [...actors]) if (a.ai && !a.isPlayer && !a.remote) removeActor(a);
+  sendRoster(); updateInfo();
+  // map lobby ids to the soldiers that now stand for them
+  const byLobby = { host: ME };
+  for (const r of NET.peers) if (r.actor) byLobby[r.lobId] = r.actor;
+  return byLobby;
+}

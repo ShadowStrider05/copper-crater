@@ -15,10 +15,10 @@ import { segment } from './collide.js';
 import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSeat, switchSeat, aimGun, fireGun, SEATS, VSTAT, atVehicleCargo, useCargo } from './vehicles.js';
 import { toggleMap, updateMap } from './bigmap.js';
 import { tickAI, indexFoliage, aiCfg } from './ai.js';
-import { GAME, initModes, startRange, startTDM, startFront, castVote, placeRally, spawnOptions, teamLives, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
+import { GAME, initModes, startRange, startTDM, startFront, lobbyLeader, castVote, placeRally, spawnOptions, teamLives, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
 import { buildNav } from './nav.js';
 import { initAudio, sfx, setVolume, setListener, startAmbience, setMicStyle, setEars } from './audio.js';
-import { NET, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh, netVote } from './netgame.js';
+import { NET, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh, netVote, openLobby, closeLobby, lobbyState, lobbyHost, lobbySet, lobbyRemap, lobbyPlan, lobbyLaunch } from './netgame.js';
 import { onlineAvailable, listMatches, PROTO } from './net.js';
 import { loadBrain, learnInfo } from './learn.js';
 
@@ -194,21 +194,29 @@ let cargoMenu = null, cargoSeq = 0;
 function pause() { cargoMenu = null; playing = false; menu.style.display = 'grid'; keys.clear(); pressed.clear(); firePressed = mouseL = mouseR = false; $('resume').style.display = started ? '' : 'none'; $('mTitle').textContent = started ? 'Paused' : 'Copper Crater'; showTab('play'); }
 let warmed = false;
 function resume() { cargoMenu = null; menu.style.display = 'none'; playing = true; initAudio(); lock(); if (!warmed) { warmed = true; try { renderer.compile(scene, camera); } catch {} } last = performance.now(); $('board').style.display = 'none'; }
-function showTab(t) { document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t)); document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'p-' + t)); if (t === 'loadout') renderLoadout(); if (listening || t === 'settings') { listening = null; renderBinds(); } }
+function showTab(t) { if (t === 'play') lobbyLoadoutSync(); document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t)); document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'p-' + t)); if (t === 'loadout') renderLoadout(); if (listening || t === 'settings') { listening = null; renderBinds(); } }
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { sfx('ui'); showTab(b.dataset.t); });
 $('resume').onclick = resume;
 $('goRange').onclick = () => { netOff(); applyLoadout(); startRange(); started = true; equip(ME); hudMode(); resume(); msg(`${MAP.name} · firing range`, 2.5); };
 $('goTdm').onclick = () => {
   if (isClient()) leave();
+  // listed online: open the pre-match lobby instead of starting straight away
+  if (onlineOK && $('openNet').checked && !NET.lobby && !launching) return hostLobby({ mode: 'tdm', size: +$('tsize').value, skill: +$('diff').value, limit: +$('limit').value });
   applyLoadout(); started = true;
   startTDM({ skill: +$('diff').value, limit: +$('limit').value, teamSize: +$('tsize').value });
   netAfterStart();
   for (const a of actors) if (a !== ME) animate(a, 0.016, 0);
   equip(ME); hudMode(); resume(); msg(`Team Deathmatch · ${TDM.name || MAP.name} · first to ${GAME.limit}`, 3);
 };
-$('again').onclick = () => { if (isClient()) { msg('Waiting for the host to start the next match', 3); return; } (GAME.mode === 'front' ? $('goFront') : $('goTdm')).onclick(); };
+$('again').onclick = () => {
+  if (isClient()) { msg('Waiting for the host to start the next match', 3); return; }
+  // hosting: everyone goes back to the lobby with the same settings
+  if (NET.role === 'host' && lastLobby) { hostLobby(lastLobby); return; }
+  (GAME.mode === 'front' ? $('goFront') : $('goTdm')).onclick();
+};
 $('goFront').onclick = () => {
   if (isClient()) leave();
+  if (onlineOK && $('openNet').checked && !NET.lobby && !launching) return hostLobby({ mode: 'front', size: +$('fsize').value, skill: +$('fdiff').value, att: $('fside').value === 'def' ? 'B' : 'A' });
   applyLoadout(); started = true;
   startFront({ side: $('fside').value, skill: +$('fdiff').value, teamSize: +$('fsize').value });
   netAfterStart();
@@ -800,7 +808,9 @@ let onlineOK = false, listT = null;
 const netUI = {
   status: s => { const e = $('netStatus'); if (e) e.textContent = s; },
   msg: (t, secs) => msg(t, secs),
-  joined: m => { started = true; hudMode(); $('board').style.display = 'none'; resume(); msg(`Joined ${m.mode === 'tdm' ? 'Team Deathmatch' : 'Frontline'} · ${TEAMS[m.team].name}`, 3); },
+  lobby: st => { if (NET.role === 'client') { if (started) { started = false; } pause(); } showLobby(st); },
+  remap: (map, host) => { try { sessionStorage.setItem('cc-rejoin', JSON.stringify({ host, t: Date.now() })); } catch {} msg('The host changed map. Loading it…', 3); setTimeout(() => { location.hash = map; location.reload(); }, 300); },
+  joined: m => { showLobby(null); started = true; hudMode(); $('board').style.display = 'none'; resume(); msg(`Joined ${m.mode === 'tdm' ? 'Team Deathmatch' : 'Frontline'} · ${TEAMS[m.team].name}`, 3); },
   spawned: () => equip(ME, 0),
   vote: renderVote,
   cargo: cargoReply,
@@ -810,7 +820,96 @@ const netUI = {
   exited: () => equip(ME, ME.cur || 0),
   left: why => { started = false; hudMode(); pause(); netUI.status(why); msg(why, 4); refreshList(); },
 };
-function netOff() { if (isClient()) leave(); stopHosting(); }
+function netOff() { if (isClient()) leave(); closeLobby(); showLobby(null); stopHosting(); }
+
+// ---------- the pre-match lobby
+let launching = false, lastLobby = null, lobbyView = null;
+const TN = t => TEAMS[t]?.name || t;
+function hostLobby(s) {
+  S.pname = cleanName($('pname').value); S.mname = $('mname').value.trim().slice(0, 18); saveS();
+  lastLobby = { ...(lastLobby || {}), ...s };
+  openLobby(lastLobby, S.pname, S.mname);
+  started = false; pause(); showLobby(lobbyState('host'));
+}
+function showLobby(st) {
+  lobbyView = st;
+  const box = $('lobbyBox'), inL = !!st;
+  box.style.display = inL ? '' : 'none';
+  for (const id of ['modeCards', 'mapCard', 'online']) { const e = $(id); if (e) e.style.display = inL ? 'none' : id === 'online' ? (onlineOK ? '' : 'none') : ''; }
+  if (!inL) { box.innerHTML = ''; return; }
+  const host = NET.role === 'host', s = st.s, me = st.m.find(x => x.id === st.you) || {};
+  const opt = (v, t, cur) => `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(t)}</option>`;
+  const dis = host ? '' : 'disabled';
+  const sizes = [4, 6, 8, 10, 12, 16, 20, 24, 32];
+  const col = t => {
+    const ps = st.m.filter(x => x.team === t);
+    return `<div class="tcol"><h4>${t === 'auto' ? 'Not picked yet' : esc(TN(t))}${s.mode === 'front' && t !== 'auto' ? ` · ${s.att === t ? 'attacking' : 'defending'}` : ''}</h4>${ps.map(x => `<div class="pl ${x.id === st.you ? 'me' : ''}"><span>${x.host ? '★ ' : ''}${esc(x.name)}</span><span class="${x.ready ? 'rdy' : 'nrdy'}">${x.ready ? 'Ready' : '…'}</span></div>`).join('') || '<div class="pl"><span class="nrdy">' + (t === 'auto' ? '' : s.bots ? 'Bots' : 'Empty') + '</span></div>'}</div>`;
+  };
+  const sameSide = me.team === 'auto' ? st.m : st.m.filter(x => x.team === me.team);
+  const ready = st.m.filter(x => x.ready).length;
+  box.innerHTML = `<h3>Lobby · ${esc(NET.matchName || (host ? '' : 'Match'))}</h3>
+    <p>${host ? 'Set the match up, then start it when everyone is ready.' : 'Waiting for the host to start the match.'} Map: <b>${esc(st.mapName)}</b> · ${st.m.length} of ${s.size * 2} places</p>
+    <div class="lgrid">
+      <label>Mode<select id="lbMode" ${dis}>${opt('tdm', 'Team Deathmatch', s.mode)}${opt('front', 'Frontline', s.mode)}</select></label>
+      <label>Map<select id="lbMap" ${dis}>${Object.entries(MAPS).map(([k, m]) => opt(k, m.name, st.map)).join('')}</select></label>
+      <label>Players<select id="lbSize" ${dis}>${sizes.map(n => opt(n, n + ' v ' + n, s.size)).join('')}</select></label>
+      <label>Difficulty<select id="lbSkill" ${dis}>${opt(0.75, 'Recruit', s.skill)}${opt(1, 'Regular', s.skill)}${opt(1.3, 'Veteran', s.skill)}</select></label>
+      ${s.mode === 'tdm' ? `<label>Kill limit<select id="lbLimit" ${dis}>${[30, 40, 60, 100, 150].map(n => opt(n, n, s.limit)).join('')}</select></label>` : `<label>Attacking team<select id="lbAtt" ${dis}>${opt('A', TN('A'), s.att)}${opt('B', TN('B'), s.att)}</select></label>`}
+      <label>Teams<select id="lbTeams" ${dis}>${opt('choose', 'Players pick their team', s.teams)}${opt('random', 'Random teams', s.teams)}</select></label>
+      <label>Empty places<select id="lbBots" ${dis}>${opt('1', 'Filled with bots', s.bots ? 1 : 0)}${opt('0', 'Left empty (players only)', s.bots ? 1 : 0)}</select></label>
+    </div>
+    <div class="teams">${col('A')}${col('B')}${col('auto')}</div>
+    <div class="row">
+      ${s.teams === 'choose' ? `<button class="ghost" data-team="A">Join ${esc(TN('A'))}</button><button class="ghost" data-team="B">Join ${esc(TN('B'))}</button>` : '<span class="note">Teams are picked at random when the match starts</span>'}
+      <button class="ghost" id="lbLoad">Change loadout</button>
+      <label style="flex-direction:row;align-items:center;gap:6px">Vote for ${s.mode === 'front' ? 'squad leader' : 'leader'}<select id="lbVote"><option value="">No vote</option>${sameSide.map(x => opt(x.id, x.name, me.vote)).join('')}</select></label>
+    </div>
+    <div class="row">
+      <button id="lbReady" class="${me.ready ? '' : 'ghost'}">${me.ready ? 'Ready ✓' : 'Ready up'}</button>
+      ${host ? `<button id="lbStart">Start match (${ready}/${st.m.length} ready)</button><button class="ghost" id="lbClose">Close lobby</button>` : '<button class="ghost" id="lbLeave">Leave</button>'}
+    </div>`;
+  const set = patch => host ? lobbyHost(patch) : lobbySet(patch);
+  const bind = (id, f) => { const e = $(id); if (e) e.onchange = () => f(e.value); };
+  if (host) {
+    bind('lbMode', v => { lastLobby.mode = v; lobbyHost({ mode: v }); });
+    bind('lbSize', v => { lastLobby.size = +v; lobbyHost({ size: +v }); });
+    bind('lbSkill', v => { lastLobby.skill = +v; lobbyHost({ skill: +v }); });
+    bind('lbLimit', v => { lastLobby.limit = +v; lobbyHost({ limit: +v }); });
+    bind('lbAtt', v => { lastLobby.att = v; lobbyHost({ att: v }); });
+    bind('lbTeams', v => { lastLobby.teams = v; lobbyHost({ teams: v }); });
+    bind('lbBots', v => { lastLobby.bots = v === '1'; lobbyHost({ bots: v === '1' }); });
+    bind('lbMap', v => {
+      if (v === MAPID) return;
+      // everyone reloads into the new map; the lobby comes back with the same settings
+      lobbyRemap(v);
+      try { sessionStorage.setItem('cc-lobby', JSON.stringify({ s: lastLobby, t: Date.now() })); } catch {}
+      setTimeout(() => { location.hash = v; location.reload(); }, 400);
+    });
+    $('lbStart').onclick = launchFromLobby;
+    $('lbClose').onclick = () => { closeLobby(); stopHosting(); showLobby(null); };
+  } else $('lbLeave').onclick = () => { leave(); showLobby(null); refreshList(); };
+  box.querySelectorAll('[data-team]').forEach(b => b.onclick = () => set({ team: b.dataset.team }));
+  $('lbReady').onclick = () => set({ ready: !me.ready });
+  bind('lbVote', v => set({ vote: v || null }));
+  $('lbLoad').onclick = () => showTab('loadout');
+}
+// back from the loadout tab: tell the host what we're carrying
+function lobbyLoadoutSync() { if (lobbyView && NET.role === 'client') { applyLoadout(); lobbySet({ lo: { ...LO } }); } }
+function launchFromLobby() {
+  const s = { ...NET.lobby.s }, plan = lobbyPlan();
+  if (!s.bots) { const n = { A: 0, B: 0 }; for (const t of plan.team.values()) n[t]++; if (!n.A || !n.B) { msg('With bots off, each team needs at least one player', 3); return; } }
+  launching = true;
+  try {
+    applyLoadout(); started = true;
+    if (s.mode === 'front') startFront({ attTeam: s.att, skill: s.skill, teamSize: s.size, hostTeam: plan.hostTeam });
+    else startTDM({ skill: s.skill, limit: s.limit, teamSize: s.size, hostTeam: plan.hostTeam });
+    const who = lobbyLaunch(plan);
+    if (s.mode === 'front') { const lid = plan.leader[GAME.front.attTeam]; if (who[lid]) lobbyLeader(who[lid]); }
+    for (const a of actors) if (a !== ME) animate(a, 0.016, 0);
+    showLobby(null); equip(ME); hudMode(); resume();
+    msg(s.mode === 'front' ? `Frontline · ${ME.team === GAME.front.attTeam ? 'attacking' : 'defending'}${ME.leader ? ` · you are squad leader (${kn('rally')} places a spawn point)` : ''}` : `Team Deathmatch · ${TDM.name || MAP.name} · first to ${GAME.limit}`, 4);
+  } finally { launching = false; }
+}
 function netAfterStart() {
   if (!onlineOK || !$('openNet').checked) { stopHosting(); return; }
   S.pname = cleanName($('pname').value); S.mname = $('mname').value.trim().slice(0, 18); saveS();
@@ -823,7 +922,7 @@ async function refreshList() {
   try { list = await listMatches(); } catch { box.innerHTML = '<p class="note">Couldn\'t load the list. Try again in a moment.</p>'; return; }
   list = list.filter(m => m.v === PROTO && m.st !== 'end' && m.id !== NET.hostConn?.id);
   if (!list.length) { box.innerHTML = '<p class="note">No public matches right now. Start one: tick the box above, then deploy.</p>'; return; }
-  box.innerHTML = list.map(m => `<button data-j="${esc(m.id)}" data-map="${esc(m.map)}">${esc(m.name || 'Match')}<span>${esc(m.mode === 'tdm' ? 'Team Deathmatch' : m.mode === 'front' ? 'Frontline' : m.mode)} · ${esc(m.mapName || m.map)} · ${m.n | 0}/${m.max | 0} players</span></button>`).join('');
+  box.innerHTML = list.map(m => `<button data-j="${esc(m.id)}" data-map="${esc(m.map)}">${esc(m.name || 'Match')}<span>${esc(m.mode === 'tdm' ? 'Team Deathmatch' : m.mode === 'front' ? 'Frontline' : m.mode)} · ${esc(m.mapName || m.map)} · ${m.n | 0}/${m.max | 0} players${m.st === 'lobby' ? ' · in the lobby' : ''}</span></button>`).join('');
   box.querySelectorAll('button').forEach(b => b.onclick = () => joinFromList(b.dataset.j, b.dataset.map));
 }
 async function joinFromList(id, map) {
@@ -852,6 +951,15 @@ async function setupOnline() {
   clearInterval(listT); listT = setInterval(() => { if (menu.style.display !== 'none' && $('p-play').classList.contains('on')) refreshList(); }, 20000);
   let pend = null; try { pend = JSON.parse(sessionStorage.getItem('cc-join') || 'null'); sessionStorage.removeItem('cc-join'); } catch {}
   if (pend && Date.now() - pend.t < 120000) joinFromList(pend.id, MAPID);
+  // came back from a map change: the host reopens the lobby; joiners find it again and rejoin
+  let lb = null, rj = null;
+  try { lb = JSON.parse(sessionStorage.getItem('cc-lobby') || 'null'); sessionStorage.removeItem('cc-lobby'); rj = JSON.parse(sessionStorage.getItem('cc-rejoin') || 'null'); sessionStorage.removeItem('cc-rejoin'); } catch {}
+  if (lb && Date.now() - lb.t < 120000) { $('openNet').checked = true; hostLobby(lb.s); }
+  if (rj && Date.now() - rj.t < 120000) {
+    let tries = 0;
+    const look = async () => { let list = []; try { list = await listMatches(); } catch {} const m = list.find(x => x.host === rj.host && x.st === 'lobby' && x.map === MAPID); if (m) joinFromList(m.id, MAPID); else if (++tries < 12) setTimeout(look, 2500); else netUI.status('Couldn\'t find the host\'s lobby again'); };
+    setTimeout(look, 2000);
+  }
 }
 addEventListener('beforeunload', () => netOff());
 
