@@ -1,5 +1,6 @@
 // Operations screens: the command map (commander and officers spend the budget, appoint officers; everyone sees the
 // operation), choosing where to respawn, and the drop builder. Works the same for the host and for joiners.
+import { freeJets, fieldOf } from './aircraft.js';
 import { MapView } from './bigmap.js';
 import { OTYPES, COST, dropCost, cleanOrder, STD_DROP, T } from './ops.js';
 import { WEAPONS, TEAMS, PRIMARIES, LAUNCHERS, PISTOLS } from './data.js';
@@ -83,7 +84,7 @@ function render() {
     <div class="note">You are ${r === 'commander' ? '<b>the commander</b>' : r === 'officer' ? 'an <b>officer</b> (you can set spawn points)' : 'a soldier'} · time left ${fmt(V.time)} · ${amAtt ? `objectives ${V.done} of ${V.of}` : `${V.sites.filter(s => s.st !== 'done').length} sites to defend`} · lives ${me().lives === Infinity ? 'unlimited' : me().lives}</div>`;
   if (mode === 'respawn') {
     const L = spawnList(V);
-    h += `<h4>Spawn at</h4>${L.map((o, i) => `<button data-sp="${i}">${i < 9 ? `<b>${i + 1}</b> · ` : ''}${esc(o.name)}</button>`).join('')}<div class="note">Or click a spawn point on the map. Spawn points with enemies close by can't be used.</div>`;
+    h += `<h4>Spawn at</h4>${L.map((o, i) => `<button data-sp="${i}">${i < 9 ? `<b>${i + 1}</b> · ` : ''}${esc(o.name)}</button>`).join('')}${freeJets(me().team) ? `<button data-sp="99">✈ In a jet at ${esc(fieldOf(me().team)?.name || 'the airfield')} · ${freeJets(me().team)} free</button>` : ''}<div class="note">Or click a spawn point on the map. Spawn points with enemies close by can't be used.</div>`;
   }
   if (mode === 'command' && me().alive) {
     const L = spawnList(V);
@@ -142,7 +143,7 @@ export function updateOpsScreen(dt) {
   if (!open) return;
   if ((drawT -= dt) > 0 && !mv.dirty) return; drawT = 0.15;
   const V = C.view(); if (!V) return;
-  if ((renT -= 0.15 * 6.6) <= 0) { renT = 1; const k = JSON.stringify([V.budget, V.off, V.sp.length, (V.marks || []).filter(m => m.k[0] === 'r').length, V.arty?.left, V.fm?.map(m => m.left + ':' + m.t), V.sites.map(s => s.st + s.fuse + s.held), V.time >> 2, me().lives]); if (k !== lastK) { lastK = k; render(); } }
+  if ((renT -= 0.15 * 6.6) <= 0) { renT = 1; const k = JSON.stringify([freeJets(me().team), V.budget, V.off, V.sp.length, (V.marks || []).filter(m => m.k[0] === 'r').length, V.arty?.left, V.fm?.map(m => m.left + ':' + m.t), V.sites.map(s => s.st + s.fuse + s.held), V.time >> 2, me().lives]); if (k !== lastK) { lastK = k; render(); } }
   mv.render(me(), C.game, V, { pick: mode === 'respawn', spec: C.spec?.(), marks: V.marks || [], myId: C.myId(), from: me().alive ? me().p : V.hq[me().team], tip: (x, z) => { hover = { x, z }; return tipText(V); } });
 }
 function tipText(V) {

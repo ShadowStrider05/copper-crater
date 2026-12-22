@@ -25,7 +25,7 @@ export function fireBullet(shooter, o, dir, w, opts = {}) {
   for (let i = 0; i < n; i++) {
     let dx = dir.x, dy = dir.y, dz = dir.z;
     if (n > 1) { const s = w.cal.spread; dx += (Math.random() - .5) * s * 2; dy += (Math.random() - .5) * s * 2; dz += (Math.random() - .5) * s * 2; const l = Math.hypot(dx, dy, dz); dx /= l; dy /= l; dz /= l; }
-    const b = { x: o.x, y: o.y, z: o.z, vx: dx * w.v0, vy: dy * w.v0, vz: dz * w.v0, ox: o.x, oy: o.y, oz: o.z, t: 0, w, shooter, pens: 0, tracer: null, cracked: new Set(), dmgMul: 1 };
+    const b = { x: o.x, y: o.y, z: o.z, vx: dx * w.v0, vy: dy * w.v0, vz: dz * w.v0, ox: o.x, oy: o.y, oz: o.z, t: 0, w, shooter, pens: 0, tracer: null, cracked: new Set(), dmgMul: 1, he: !!opts.he };
     if (i === 0 && (opts.tracer ?? (++tcount % 3 === 0))) { b.tracer = new THREE.Mesh(tracerGeo, tracerMat(w.cal.tracer)); scene.add(b.tracer); }
     bullets.push(b);
   }
@@ -37,7 +37,7 @@ function actorHit(b, ax, ay, az, bx, by, bz) {
   const dx = bx - ax, dy = by - ay, dz = bz - az, L2 = dx * dx + dy * dy + dz * dz;
   let best = null;
   for (const a of actors) {
-    if (!a.alive || a === b.shooter) continue;
+    if (!a.alive || a === b.shooter || a.jet) continue;
     const p = a.p, cx = p.x, cy = p.y + 0.8, cz = p.z;
     let t = ((cx - ax) * dx + (cy - ay) * dy + (cz - az) * dz) / L2; t = Math.max(0, Math.min(1, t));
     const qx = ax + dx * t - cx, qy = ay + dy * t - cy, qz = az + dz * t - cz, d2 = qx * qx + qy * qy + qz * qz;
@@ -82,10 +82,11 @@ export function updateBullets(dt, camPos) {
       const h = segment(ax, ay, az, b.x, b.y, b.z);
       const ah = actorHit(b, ax, ay, az, b.x, b.y, b.z);
       // vehicles: the steel body stops small arms; the rounds still wear it down
-      const vh = VEH.ray?.(ax, ay, az, b.x, b.y, b.z);
+      const vh = VEH.ray?.(ax, ay, az, b.x, b.y, b.z, b.shooter);
       if (vh && (!h || vh.t < h.t) && (!ah || vh.t < ah.t)) {
         VEH.hit?.(vh.v, b.w.cal, b.shooter);
         impact(b, { x: vh.x, y: vh.y, z: vh.z, nx: vh.nx, ny: vh.ny, nz: vh.nz, obj: { veh: true }, mat: 'steel' }, camPos, false);
+        if (b.he) bhooks.onHE?.(b, vh.x, vh.y, vh.z);
         dead = true; continue;
       }
       if (ah && (!h || ah.t < h.t)) {
@@ -95,6 +96,7 @@ export function updateBullets(dt, camPos) {
         const wasAlive = ah.a.alive, wasDown = ah.a.downed > 0;
         damage(ah.a, { zone: ah.zone, dmg, cal: b.w.cal, attacker: b.shooter, dir: { x: b.vx / sp, y: b.vy / sp, z: b.vz / sp }, weapon: b.w.name, dist, x, y, z });
         bhooks.onHit?.(b.shooter, ah.a, ah.zone, wasAlive && !ah.a.alive, wasDown);
+        if (b.he) bhooks.onHE?.(b, x, y, z);
         { const vd = Math.hypot(camPos.x - x, camPos.y - y, camPos.z - z); if (vd < 80 && !ah.a.isPlayer) sfx('flesh', { dist: vd, delay: vd / 343, at: { x, y, z }, cheap: true }); }
         dead = true; continue;
       }
@@ -113,6 +115,7 @@ export function updateBullets(dt, camPos) {
           continue;
         }
         impact(b, h, camPos, false); dead = true;
+        if (b.he) bhooks.onHE?.(b, h.x, h.y, h.z);
       } else if (b.t > 4 || b.y < -50) dead = true;
     }
     if (b.tracer) {

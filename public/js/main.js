@@ -16,6 +16,8 @@ import { updateBullets, bhooks } from './bullets.js';
 import { updateNades, thooks } from './throwables.js';
 import { updateFx, fxHooks } from './fx.js';
 import { segment } from './collide.js';
+import { jets, updateJets, nearestJet, enterJet, jcfg } from './aircraft.js';
+import { jetControls, jetCamera, renderCockpit, drawJetHud, hideJetHud, leftJet, enteredJet } from './jetview.js';
 import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSeat, switchSeat, aimGun, fireGun, SEATS, VSTAT, atVehicleCargo, useCargo } from './vehicles.js';
 import { toggleMap, updateMap, mapOpen, initMapUI } from './bigmap.js';
 import { tickAI, indexFoliage, aiCfg, clearIntel } from './ai.js';
@@ -431,8 +433,8 @@ function laseRange() {
   return best >= MAX ? null : best;
 }
 function updateBinos(dt, inp) {
-  if (inp.binos) { BINO.on = !BINO.on && ME.alive && ME.downed <= 0 && !(ME.veh && ME.veh.seat <= 1); sfx('ui'); }
-  if (BINO.on && (!ME.alive || ME.downed > 0 || (ME.veh && ME.veh.seat <= 1))) BINO.on = false;
+  if (inp.binos) { BINO.on = !BINO.on && ME.alive && ME.downed <= 0 && !(ME.veh && ME.veh.seat <= 1) && !ME.jet; sfx('ui'); }
+  if (BINO.on && (!ME.alive || ME.downed > 0 || ME.jet || (ME.veh && ME.veh.seat <= 1))) BINO.on = false;
   P.binos = BINO.on;
   if (!BINO.on) return;
   if (wheel) { BINO.zoom = Math.max(3, Math.min(12, BINO.zoom * (wheel > 0 ? 0.85 : 1.18))); }
@@ -606,7 +608,7 @@ function drawOpsHud() {
   // spectating: names over your side
   if (SPEC.on) { let k = 0; for (const a of actors) if (a !== ME && a.alive && a.team === ME.team && k < 40) marker('mk-t' + k++, a.p.x, a.p.y + 2.2, a.p.z, `<span style="color:${TEAMS[ME.team].css}">${esc(a.name)}</span>`); for (; k < 40; k++) { const el = document.getElementById('mk-t' + k); if (el) el.style.display = 'none'; } }
   // what holding Use would do here
-  if (!ME.alive || ME.veh || ME.downed > 0) return '';
+  if (!ME.alive || ME.veh || ME.jet || ME.downed > 0) return '';
   const u = kn('use');
   for (const s of V.sites) {
     if (s.st === 'done') continue;
@@ -661,7 +663,7 @@ function drawBoard() {
 }
 function downedNear(r) { let best = null, bd = r; for (const a of actors) if (a !== ME && a.team === ME.team && a.alive && a.downed > 0) { const d = Math.hypot(a.p.x - P.x, a.p.z - P.z); if (d < bd) { bd = d; best = a; } } return best; }
 function reviveTarget() {
-  if (!ME.alive || ME.downed > 0 || ME.veh) return null;
+  if (!ME.alive || ME.downed > 0 || ME.veh || ME.jet) return null;
   let best = null;
   for (const a of actors) if (a !== ME && a.team === ME.team && a.alive && a.downed > 0 && Math.hypot(a.p.x - P.x, a.p.z - P.z) < 1.8) best = a;
   return best;
@@ -758,6 +760,13 @@ function updateSenses(dt) {
 const fovFor = z => 2 * Math.atan(Math.tan(S.fov * Math.PI / 360) / z) * 180 / Math.PI;
 let bobT = 0, shake = 0, deathCam = 0;
 function placeCamera(dt) {
+  if (ME.jet && ME.alive) {
+    jetCamera(ME.jet, camera, P, dt, fovFor(1));
+    sky.position.copy(camera.position); followSun(ME.jet.x, ME.jet.y, ME.jet.z);
+    camera.getWorldDirection(_cd); const cy = Math.atan2(-_cd.x, -_cd.z);
+    aiCfg.listener = { x: camera.position.x, z: camera.position.z, yaw: cy }; setListener(camera.position.x, camera.position.y, camera.position.z, cy, dt);
+    return;
+  }
   if (ME.veh && ME.alive) return followCam(dt);
   if (SPEC.on && !ME.alive) {
     camera.position.set(SPEC.x, SPEC.y, SPEC.z); camera.rotation.set(P.pitch, P.yaw, 0);
@@ -786,6 +795,14 @@ function placeCamera(dt) {
   setListener(camera.position.x, camera.position.y, camera.position.z, P.yaw, dt);
 }
 
+// ---------- jets: getting in (by F, by respawning into one, or the host putting us there) and out
+let jetWas = null;
+function jetSwitch() {
+  const j = ME.alive ? ME.jet : null;
+  if (j && j !== jetWas) { jetWas = j; enteredJet(P, j); document.body.classList.add('injet'); BINO.on = false; msg(`F-35A · ${kn('use')} again to get out when stopped`, 2.5); }
+  else if (!j && jetWas) { jetWas = null; leftJet(camera); hideJetHud(); document.body.classList.remove('injet'); if (ME.alive) equip(ME, ME.cur || 0); }
+}
+jcfg.me = () => ME; jcfg.msg = (t, s) => msg(t, s); jcfg.key = a => kn(a); jcfg.send = m => NET.peer?.send(m);
 // ---------- vehicles: driving, the roof gun, the follow camera
 const VIN = { throttle: 0, steer: 0, brake: false };
 let vehPressT = -9; // the press that got you in doesn't also get you out
@@ -1053,13 +1070,13 @@ function frameBody(now) {
     } else {
       SPEC.on = false; opsDismissed = false;
       // Operations: hold Use at an objective (plant, defuse, pick up, free, take apart an enemy spawn point)
-      if (GAME.mode === 'ops') { const on = K('use') && ME.downed <= 0 && !ME.veh; if (on !== opsUseOn) { opsUseOn = on; if (isClient()) netOps({ a: 'use', on }); else setUsing(ME, on); } }
+      if (GAME.mode === 'ops') { const on = K('use') && ME.downed <= 0 && !ME.veh && !ME.jet; if (on !== opsUseOn) { opsUseOn = on; if (isClient()) netOps({ a: 'use', on }); else setUsing(ME, on); } }
       if (ME.downed > 0) { inp.downed = true; if (K('use')) { fHold += dt; if (fHold > 1.2) { kill(ME); fHold = 0; } } else fHold = 0; }
       // being dragged: you go where they pull you
       if (ME.downed > 0 && (ME.dragBy || performance.now() - (ME.draggedT || 0) < 400)) inp.f = inp.b = inp.l = inp.r = false;
       // drag a downed teammate to cover (press again to let go)
       if (ME.dragging && (!ME.dragging.alive || ME.dragging.downed <= 0 || Math.hypot(ME.dragging.p.x - P.x, ME.dragging.p.z - P.z) > 4 || ME.downed > 0)) { if (isClient()) { netDrag(null); ME.dragging = null; } else releaseDrag(ME); }
-      if (KP('drag') && ME.downed <= 0 && !ME.veh) {
+      if (KP('drag') && ME.downed <= 0 && !ME.veh && !ME.jet) {
         if (ME.dragging) { if (isClient()) { netDrag(null); ME.dragging = null; } else releaseDrag(ME); msg('Let go', 1); }
         else { const t = downedNear(2.2); if (!t) msg('No downed teammate close enough to drag', 1.4); else if (isClient()) { netDrag(t); ME.dragging = t; msg(`Dragging ${t.name} · ${kn('drag')} to let go`, 2); } else if (startDrag(ME, t)) msg(`Dragging ${t.name} · ${kn('drag')} to let go`, 2); }
       }
@@ -1076,10 +1093,11 @@ function frameBody(now) {
       if (KP('rally') && GAME.mode === 'front') { const r = placeRally(ME); if (r) msg(r, 1.6); }
       // get in a vehicle with F (reviving a teammate comes first)
       if (KP('map')) openMap();
-      const atBack = !ME.veh && ME.downed <= 0 && !rt ? vehicleRear() : null;
+      const atBack = !ME.veh && !ME.jet && ME.downed <= 0 && !rt ? vehicleRear() : null;
       if (atBack && KP('use')) { if (GAME.mode === 'range') refillAtRangeVehicle(); else { openCargo(atBack); return; } }
-      else if (!ME.veh && ME.downed <= 0 && !rt && KP('use')) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); if (i < 0) msg('No free seats', 1); else if (isClient()) netVeh({ a: 'in', id: nv.id, s: i }); else if (enterSeat(ME, nv, i)) msg(`${VSTAT.name} · ${SEATS[i].name}`, 1.4); vehPressT = time; } }
-      const ev = ME.veh ? (vehicleControls(dt), []) : updatePlayer(P, inp, dt);
+      else if (!ME.veh && !ME.jet && ME.downed <= 0 && !rt && KP('use') && nearestJet(ME)) { const nj = nearestJet(ME); if (isClient()) NET.peer?.send({ t: 'jet', a: 'in', id: nj.id }); else enterJet(ME, nj); vehPressT = time; }
+      else if (!ME.veh && !ME.jet && ME.downed <= 0 && !rt && KP('use')) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); if (i < 0) msg('No free seats', 1); else if (isClient()) netVeh({ a: 'in', id: nv.id, s: i }); else if (enterSeat(ME, nv, i)) msg(`${VSTAT.name} · ${SEATS[i].name}`, 1.4); vehPressT = time; } }
+      const ev = ME.jet ? (jetControls(ME.jet, dt, { K, KP, mouseL, mouseR, wheel, P, firePressed, client: isClient(), me: ME, noUse: time - vehPressT < 0.4 }), []) : ME.veh ? (vehicleControls(dt), []) : updatePlayer(P, inp, dt);
       for (const e of ev) {
         if (e.type === 'step') sfx('step', e);
         else if (e.type === 'land') { sfx('land', e); landImpulse(e.speed); }
@@ -1090,20 +1108,22 @@ function frameBody(now) {
         else if (e.type === 'vault' || e.type === 'mantle') sfx('vault');
       }
       // zone limits
-      ME.oobT = outOfZone(ME) ? (ME.oobT || 0) + dt : 0;
+      ME.oobT = outOfZone(ME) && !ME.jet && !P.chute ? (ME.oobT || 0) + dt : 0;
       if (ME.oobT > 6) { ME.oobT = 0; if (GAME.mode === 'tdm') kill(ME, { weapon: 'Left the area' }); else { $('fade').style.opacity = 1; setTimeout(() => { respawnPlayer(); $('fade').style.opacity = 0; }, 350); } }
     }
     placeCamera(dt);
-    if (!ME.veh) updateViewmodel(ME, dt, camera, inp, {});
+    jetSwitch();
+    if (!ME.veh && !ME.jet) updateViewmodel(ME, dt, camera, inp, {});
     updateBullets(dt, camera.position);
     updateNades(dt);
     if (!isClient()) { for (const a of actors) updateVitals(a, dt); for (const a of actors) updateDrag(a); tickAI(dt); updateMode(dt); }
     netTick(dt);
-    updateVehicles(dt, vctl);
+    updateVehicles(dt, vctl); updateJets(dt);
     updateHud(dt); vehicleHud(); updateMap(dt, ME, GAME);
+    if (ME.jet && ME.alive) drawJetHud(ME.jet, camera, dt, ME); else hideJetHud();
     if (GAME.mode === 'ops') { drawOps(opsNow(), dt); updateOpsScreen(dt); }
     pressed.clear(); firePressed = false; wheel = 0;
-  } else { placeCamera(dt); netTick(dt); updateVehicles(dt, vctl); updateMap(dt, ME, GAME); if (GAME.mode === 'ops') { drawOps(opsNow(), dt); updateOpsScreen(dt); } if (GAME.state === 'end') updateHud(dt); }
+  } else { jetSwitch(); placeCamera(dt); netTick(dt); updateVehicles(dt, vctl); updateJets(dt); if (!(ME.jet && ME.alive)) hideJetHud(); updateMap(dt, ME, GAME); if (GAME.mode === 'ops') { drawOps(opsNow(), dt); updateOpsScreen(dt); } if (GAME.state === 'end') updateHud(dt); }
   if (!isClient()) {
     const E = GAME.state === 'play' && GAME.front?.election;
     renderVote(E?.candidates.includes(ME) ? { c: E.candidates.map(p => [p.id, p.name]), voted: E.votes.has(ME) } : null);
@@ -1121,7 +1141,8 @@ function frameBody(now) {
   renderer.info.reset(); renderer.clear();
   renderer.render(scene, camera);
   renderer.clearDepth();
-  if (!scoped(ME) && ME.alive && !ME.veh) renderer.render(gunScene, gunCam);
+  if (!scoped(ME) && ME.alive && !ME.veh && !ME.jet) renderer.render(gunScene, gunCam);
+  if (ME.jet && ME.alive) renderCockpit(renderer, camera, ME.jet);
   if (S.perf) perfTick(dt, t1 - t0, performance.now() - t1);
 }
 

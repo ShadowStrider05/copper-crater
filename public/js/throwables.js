@@ -46,6 +46,8 @@ function indoors(x, y, z) {
 export function shellBlast(x, y, z, owner) { blast({ x, y, z, r: 20, dmg: 380, kind: 'rocket', owner, wname: 'Artillery', hitMat: 'ground' }); }
 // a demolition charge going off (Operations)
 export function bigBlast(x, y, z, owner) { blast({ x, y, z, r: 16, dmg: 420, kind: 'rocket', owner, wname: 'Demolition charge', hitMat: 'concrete' }); }
+// any warhead (jets: bombs, missiles, 25 mm HE rounds)
+export function warheadBlast(x, y, z, wh, owner, wname, hitMat) { blast({ x, y, z, wh, owner, wname, hitMat }); }
 function blast(n) {
   const x = n.x, y = n.y, z = n.z, W = n.wh;
   // the warhead decides the danger zones: deadly inside `lethal`, wounding out to R
@@ -145,7 +147,7 @@ function flyProjectile(n, dt) {
     }
     if (hit) n.hitMat = hit.obj ? (hit.obj.p ? 'flesh' : hit.mat) : surfaceAt(n.x, n.z);
     // vehicles: a direct hit does far more than the blast alone
-    const vh = VEH.ray?.(ax, ay, az, n.x, n.y, n.z);
+    const vh = VEH.ray?.(ax, ay, az, n.x, n.y, n.z, n.owner);
     if (vh && (!hit || Math.hypot(vh.x - ax, vh.y - ay, vh.z - az) < Math.hypot(hit.x - ax, hit.y - ay, hit.z - az))) { hit = { x: vh.x, y: vh.y, z: vh.z }; n.hitVeh = vh.v; n.hitMat = 'vehicle'; }
     if (hit || n.t > 8) {
       // the fuse only arms after some flight (RPG ~10 m, 40 mm ~12 m); a dud still hits hard

@@ -6,6 +6,8 @@ import { boxes, segment } from './collide.js';
 import { actors } from './actors.js';
 import { seenEnemies } from './ai.js';
 import { vehicles } from './vehicles.js';
+import { jets } from './aircraft.js';
+import { FIELDS } from './terrain.js';
 import { TEAMS } from './data.js';
 import { OTYPES } from './ops.js';
 import { crates } from './vehicles.js';
@@ -207,6 +209,12 @@ export function drawMap(g, me, game, view, extra = {}) {
     }
   }
   if (game.mode === 'ops' && view) drawOps(g, me, view, col, { ...extra, tc });
+  // airfields, and your side's jets (enemy jets show while someone has eyes on them: within 4 km of one of yours)
+  for (const f of FIELDS) { const [a, c] = tc((f.x0 + f.x1) / 2, f.z), [a0] = tc(f.x0, f.z), [a1] = tc(f.x1, f.z); g.strokeStyle = f.team ? TEAMS[f.team].css : '#ddd'; g.lineWidth = 3; g.beginPath(); g.moveTo(a0, c); g.lineTo(a1, c); g.stroke(); label(g, `✈ ${f.name}`, a, c + 5, f.team === team ? col : '#fff'); }
+  for (const j of jets) if (j.alive && (j.team === team || (!j.onGround && jets.some(q => q.team === team && q.alive && Math.hypot(q.x - j.x, q.z - j.z) < 4000)) || Math.hypot(me.p.x - j.x, me.p.z - j.z) < 2500)) {
+    const [a, c] = tc(j.x, j.z), f = { x: 2 * (j.q.x * j.q.z + j.q.w * j.q.y), z: 1 - 2 * (j.q.x * j.q.x + j.q.y * j.q.y) }, yaw = Math.atan2(f.x, f.z);
+    g.save(); g.translate(a, c); g.rotate(-yaw); g.beginPath(); g.moveTo(0, -9); g.lineTo(7, 6); g.lineTo(0, 3); g.lineTo(-7, 6); g.closePath(); g.fillStyle = j.team === team ? col : '#e0503c'; g.fill(); g.strokeStyle = '#111'; g.lineWidth = 1.2; g.stroke(); g.restore();
+  }
   // your side's vehicles
   for (const v of vehicles) if (v.alive && v.team === team) {
     const [a, c] = tc(v.x, v.z); g.save(); g.translate(a, c); g.rotate(-v.yaw); g.fillStyle = col; g.fillRect(-3, -5, 6, 10); g.strokeStyle = '#111'; g.strokeRect(-3, -5, 6, 10); g.restore();

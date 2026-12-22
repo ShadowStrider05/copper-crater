@@ -118,6 +118,7 @@ button.ghost{background:transparent;border:1px solid #6b6450}
 #bigmap canvas{width:min(94vw,1400px);height:auto;image-rendering:auto;border:2px solid #4a4334;border-radius:6px;box-shadow:0 8px 40px #000}
 #bigmap .bmTitle{font:700 22px 'Barlow Condensed',sans-serif;letter-spacing:1px;margin-bottom:8px;color:var(--ink)}#bigmap .bmTitle span{opacity:.6;font-weight:500;font-size:16px}
 #bigmap .bmKey{margin-top:8px;font:500 15px Barlow,sans-serif;display:flex;gap:14px;align-items:center;color:var(--ink)}#bigmap .bmKey i{display:inline-block;width:10px;height:10px;border-radius:50%;border:1px solid #111;margin-right:5px;vertical-align:middle}#bigmap .bmKey i.sq{border-radius:1px;background:var(--a)}
+body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.injet #comp,body.injet #vhud{display:none!important}
 #vhud{position:absolute;left:50%;bottom:168px;transform:translateX(-50%);font:600 17px 'Barlow Condensed',sans-serif;letter-spacing:.5px;background:var(--panel);padding:4px 14px;border-radius:6px;display:none;white-space:nowrap}
 #hint{position:absolute;left:50%;bottom:128px;transform:translateX(-50%);font-size:18px;background:var(--panel);padding:4px 12px;border-radius:6px;display:none}
 #act{position:absolute;left:50%;bottom:160px;transform:translateX(-50%);width:220px;text-align:center;display:none;font-size:17px;text-shadow:0 1px 2px #000}
@@ -366,7 +367,7 @@ if (location.hostname === 'coppercrater.pages.dev' || location.hostname.endsWith
 addEventListener('error', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Something failed to load: ' + (e.message || e.target?.src || 'unknown error') + '. Try reloading the page.'; });
 addEventListener('unhandledrejection', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Error: ' + (e.reason?.message || e.reason); });
 </script>
-<script>window.CC_BUILD = '1797971816';</script>
+<script>window.CC_BUILD = '1797974540';</script>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
 </script>

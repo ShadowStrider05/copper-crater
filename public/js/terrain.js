@@ -130,6 +130,10 @@ export function riverDist(x, z) {
 }
 export const seaX = z => -4350 + 150 * Math.sin(z * 0.0012) + 60 * Math.sin(z * 0.004 + 1); // the delta's sea: the west of the map
 export const AIRSTRIP = { x0: 2950, x1: 4650, z: -1720, half: 32, blend: 130, h: 0 };
+// runways jets fly from (Korvan Delta): the attackers' field by their HQ, and Korvan Airfield for the defenders.
+// dir: which way take-offs roll along x (+1 east, -1 west); at: whose HQ it serves
+export const FIELDS = [];
+const inField = (f, x, z, pad) => x > f.x0 - pad && x < f.x1 + pad && Math.abs(z - f.z) < 400;
 
 function baseHeight(x, z) {
   if (MAPID === 'pass') return passHeight(x, z);
@@ -183,12 +187,17 @@ function deltaHeight(x, z) {
   h += edge(x, z) * (90 + fbm(x * 0.005, z * 0.005, 3) * 50) * (ds > 250 ? 1 : 0.15);
   return h;
 }
+export const nearField = (x, z, pad = 120) => FIELDS.some(f => x > f.x0 - pad && x < f.x1 + pad && Math.abs(z - f.z) < f.half + pad);
 export function inSea(x, z) { return MAPID === 'coast' ? z < seaZ(x) + 20 : MAPID === 'delta' ? x < seaX(z) + 20 : false; }
 const flatTargets = [];
 function flatten() {
   flatTargets.length = 0;
   for (const s of [...SITES.points, ...(SITES.ops || [])]) flatTargets.push({ x: s.x, z: s.z, r: s.r, h: Math.max(baseHeight(s.x, s.z), 2.5) });
-  if (MAPID === 'delta') { let t = 0; for (let k = 0; k <= 8; k++) t += baseHeight(AIRSTRIP.x0 + (AIRSTRIP.x1 - AIRSTRIP.x0) * k / 8, AIRSTRIP.z); AIRSTRIP.h = t / 9; }
+  FIELDS.length = 0;
+  if (MAPID === 'delta') {
+    FIELDS.push(Object.assign(AIRSTRIP, { at: 'def', dir: -1, name: 'Korvan Airfield' }), { x0: -3300, x1: -1600, z: 4300, half: 32, blend: 130, h: 0, at: 'start', dir: 1, name: 'Southfield Strip' });
+    for (const f of FIELDS) { let t = 0; for (let k = 0; k <= 8; k++) t += baseHeight(f.x0 + (f.x1 - f.x0) * k / 8, f.z); f.h = Math.max(2.5, t / 9); }
+  }
   RANGE.h = baseHeight(RANGE.x0 + 10, RANGE.z);
 }
 function rawHeight(x, z) {
@@ -197,9 +206,9 @@ function rawHeight(x, z) {
     const d = Math.hypot(x - f.x, z - f.z); if (d > f.r + 80) continue;
     h = lerp(h, f.h + (h - f.h) * 0.25, 1 - smooth(f.r * 0.7, f.r + 80, d));
   }
-  if (MAPID === 'delta' && x > AIRSTRIP.x0 - 300 && x < AIRSTRIP.x1 + 300 && Math.abs(z - AIRSTRIP.z) < 400) {
-    const dz = Math.abs(z - AIRSTRIP.z), ex = Math.max(AIRSTRIP.x0 - x, x - AIRSTRIP.x1, 0);
-    h = lerp(h, AIRSTRIP.h, (1 - smooth(AIRSTRIP.half + 60, AIRSTRIP.half + 60 + AIRSTRIP.blend, dz)) * (1 - smooth(60, 260, ex)));
+  for (const f of FIELDS) if (inField(f, x, z, 300)) {
+    const dz = Math.abs(z - f.z), ex = Math.max(f.x0 - x, x - f.x1, 0);
+    h = lerp(h, f.h, (1 - smooth(f.half + 60, f.half + 60 + f.blend, dz)) * (1 - smooth(60, 260, ex)));
   }
   const rd = riverDist(x, z);
   if (!inSea(x, z)) {

@@ -119,7 +119,7 @@ export class Brain {
     const a = this.a, eye = eyePos(a, _e);
     let best = null, bestScore = -1;
     for (const e of actors) {
-      if (e.team === a.team || !e.alive) continue;
+      if (e.team === a.team || !e.alive || e.jet) continue;
       const dx = e.p.x - eye.x, dz = e.p.z - eye.z, d = Math.hypot(dx, dz);
       if (d > 300) { this.spot.delete(e.id); continue; }
       const ang = Math.abs(angDiff(yawTo(dx, dz), this.aimYaw));
@@ -409,6 +409,7 @@ export class Brain {
   // ---- every frame
   update(dt) {
     const a = this.a, p = a.p;
+    if (a.jet) return; // aircraft.js flies
     if (a.veh) return this.ride(dt);
     this.thinkT -= dt; this.decideT -= dt; this.nadeT -= dt; this.alert = Math.max(0, this.alert - dt * 0.03);
     if (a.fireT > 0) a.fireT -= dt;
@@ -831,7 +832,7 @@ function crewPass(initial, passengers) {
     const dest = vehicleDest(lead, lead.ai);
     if (!initial && (!dest || Math.hypot(dest.x - v.x, dest.z - v.z) < 150)) continue;
     const seats = passengers ? (dest ? [2, 3] : []) : !dest ? [1] : [0, 1];
-    const crew = actors.filter(a => a.ai && a.alive && a.team === v.team && !a.veh && !a.ai.board && !a.ai.tVis && a.downed <= 0 && !a.leader && Math.hypot(a.p.x - v.x, a.p.z - v.z) < (initial ? 70 : 40))
+    const crew = actors.filter(a => a.ai && a.alive && a.team === v.team && !a.veh && !a.jet && !a.ai.board && !a.ai.tVis && a.downed <= 0 && !a.leader && Math.hypot(a.p.x - v.x, a.p.z - v.z) < (initial ? 70 : 40))
       .sort((x, y) => Math.hypot(x.p.x - v.x, x.p.z - v.z) - Math.hypot(y.p.x - v.x, y.p.z - v.z));
     let k = 0;
     for (const s of seats) {

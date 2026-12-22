@@ -200,6 +200,8 @@ export function updatePlayer(p, inp, dt) {
   // vertical
   p.vy -= GRAV * dt;
   if (p.inWater > 0.6) p.vy = Math.max(p.vy, -3);
+  // ejected pilots: free fall, then the parachute opens 300 m up
+  if (p.chute) { const gh = groundAt(p.x, p.z, p.y, R * 0.6); p.vy = Math.max(p.vy, p.y - gh > 300 ? -50 : -7); p.vx *= 1 - dt * 0.5; p.vz *= 1 - dt * 0.5; if (p.onGround) p.chute = false; }
   let ny = p.y + p.vy * dt;
   const g = groundAt(p.x, p.z, p.y, R * 0.6);
   if (ny <= g) {

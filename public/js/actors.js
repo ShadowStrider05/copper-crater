@@ -180,7 +180,7 @@ export const chestPos = (a, v = new THREE.Vector3()) => { const s = hitSpheres(a
 // ---------- damage
 // info: {zone, dmg, cal, attacker, dir:{x,y,z}, explosive, weapon, dist, x,y,z}
 export function damage(a, info) {
-  if (!a.alive || a.spawnProt > 0) return 0;
+  if (!a.alive || a.spawnProt > 0 || (a.jet && !info.jet)) return 0;
   if (NETF.client) { if (info.dir && !info.explosive) bloodHit(info.x ?? a.p.x, info.y ?? a.p.y + 1.2, info.z ?? a.p.z, info.dir.x, info.dir.y, info.dir.z, 1); return 0; }
   let dmg = info.dmg, zone = info.zone, head = false;
   const cal = info.cal || {};

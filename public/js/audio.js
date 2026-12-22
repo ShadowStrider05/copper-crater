@@ -502,6 +502,48 @@ export function engineVoice() {
     stop() { if (dead) return; dead = true; const t = ctx.currentTime; g.gain.setTargetAtTime(0, t, 0.1); rg.gain.setTargetAtTime(0, t, 0.1); setTimeout(() => { for (const o of [o1, o2, o3, rs]) try { o.stop(); } catch {} }, 600); },
   };
 }
+// a jet engine: turbine whine over a broad roar; afterburner adds a deep rumble. Positioned like the 4x4's engine.
+function panned(g) { if (!ctx.createPanner) { g.connect(master); return null; } const pan = ctx.createPanner(); pan.panningModel = 'HRTF'; pan.distanceModel = 'linear'; pan.rolloffFactor = 0; g.connect(pan); pan.connect(master); return pan; }
+function placePan(pan, at, t) { if (!pan || !at) return; const d = localDir(at); if (pan.positionX) { pan.positionX.setTargetAtTime(d.x, t, 0.05); pan.positionY.setTargetAtTime(d.y, t, 0.05); pan.positionZ.setTargetAtTime(d.z, t, 0.05); } else pan.setPosition(d.x, d.y, d.z); }
+export function jetVoice() {
+  if (!ctx) return null;
+  const g = ctx.createGain(); g.gain.value = 0;
+  const wh = ctx.createOscillator(); wh.type = 'sawtooth'; const wf = ctx.createBiquadFilter(); wf.type = 'bandpass'; wf.Q.value = 6; const wg = ctx.createGain(); wg.gain.value = 0.12;
+  wh.connect(wf); wf.connect(wg); wg.connect(g);
+  const rs = ctx.createBufferSource(); rs.buffer = noiseBuf; rs.loop = true; const rf = ctx.createBiquadFilter(); rf.type = 'lowpass'; rf.frequency.value = 600; const rg = ctx.createGain(); rg.gain.value = 0.9;
+  rs.connect(rf); rf.connect(rg); rg.connect(g);
+  const lo = ctx.createOscillator(); lo.type = 'triangle'; lo.frequency.value = 38; const lg = ctx.createGain(); lg.gain.value = 0; lo.connect(lg); lg.connect(g);
+  const pan = panned(g); const send = ctx.createGain(); send.gain.value = 0.2; g.connect(send); send.connect(echoIn);
+  wh.start(); rs.start(); lo.start();
+  let dead = false;
+  return {
+    update(rpm, ab, vol, at, inside) {
+      if (dead) return; const t = ctx.currentTime;
+      wh.frequency.setTargetAtTime(700 + rpm * 2400, t, 0.3); wf.frequency.setTargetAtTime(1400 + rpm * 4200, t, 0.3);
+      rf.frequency.setTargetAtTime(inside ? 300 + rpm * 500 : 500 + rpm * 1600 + ab * 1800, t, 0.3);
+      lg.gain.setTargetAtTime(ab * 0.35, t, 0.3);
+      g.gain.setTargetAtTime(vol * (0.05 + rpm * 0.12 + ab * 0.12), t, 0.2);
+      placePan(pan, inside ? null : at, t);
+    },
+    stop() { if (dead) return; dead = true; const t = ctx.currentTime; g.gain.setTargetAtTime(0, t, 0.3); setTimeout(() => { for (const o of [wh, rs, lo]) try { o.stop(); } catch {} }, 1500); },
+  };
+}
+// a rotary cannon: a 55 Hz buzz-saw with a crackle on top
+export function cannonVoice() {
+  if (!ctx) return null;
+  const g = ctx.createGain(); g.gain.value = 0;
+  const o = ctx.createOscillator(); o.type = 'square'; o.frequency.value = 55; const of = ctx.createBiquadFilter(); of.type = 'lowpass'; of.frequency.value = 900; o.connect(of); of.connect(g);
+  const n = ctx.createBufferSource(); n.buffer = noiseBuf; n.loop = true; const nf = ctx.createBiquadFilter(); nf.type = 'bandpass'; nf.frequency.value = 700; nf.Q.value = 0.8;
+  const am = ctx.createGain(); am.gain.value = 0; const lfo = ctx.createOscillator(); lfo.type = 'square'; lfo.frequency.value = 55; const lg = ctx.createGain(); lg.gain.value = 0.6; lfo.connect(lg); lg.connect(am.gain);
+  n.connect(nf); nf.connect(am); am.connect(g);
+  const pan = panned(g); const send = ctx.createGain(); send.gain.value = 0.35; g.connect(send); send.connect(echoIn);
+  o.start(); n.start(); lfo.start();
+  let dead = false;
+  return {
+    set(on, vol, at) { if (dead) return; const t = ctx.currentTime; g.gain.setTargetAtTime(on ? 0.35 * vol : 0, t, on ? 0.01 : 0.05); placePan(pan, at, t); },
+    stop() { if (dead) return; dead = true; g.gain.setTargetAtTime(0, ctx.currentTime, 0.05); setTimeout(() => { for (const x of [o, n, lfo]) try { x.stop(); } catch {} }, 600); },
+  };
+}
 export const listenerPos = () => LIS;
 
 // ---------------- a distant battle going on around the match (recorded bed, looped, quiet)

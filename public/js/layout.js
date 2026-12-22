@@ -1,5 +1,5 @@
 // Map layout: settlements at each objective, scattered farms, roads, forests, hedgerows, the firing range. Pure JS.
-import { heightAt, normalAt, fbm, rng, riverDist, riverZ, inCrater, onLane, RANGE, CRATER, PLAYX, PLAYZ, WATER, SITES, roads, roadDist, MAPID, inSea, VALLEYS, CHANNELS, SPLIT, seaX, AIRSTRIP, BIG, raiseRoads } from './terrain.js';
+import { heightAt, normalAt, fbm, rng, riverDist, riverZ, inCrater, onLane, RANGE, CRATER, PLAYX, PLAYZ, WATER, SITES, roads, roadDist, MAPID, inSea, VALLEYS, CHANNELS, SPLIT, seaX, AIRSTRIP, BIG, raiseRoads, FIELDS, nearField } from './terrain.js';
 import { addBox, addCyl } from './collide.js';
 
 export const SPAWN = { x: RANGE.x0 + 12, z: RANGE.z, yaw: -Math.PI / 2 };
@@ -59,6 +59,7 @@ export function buildLayout(progress) {
   SITES.points.forEach((s, i) => site(s, i, r));
   for (const s of SITES.ops || []) { site(s, 10 + SITES.ops.indexOf(s), r); }
   if (SITES.defHQ) addClear({ x: SITES.defHQ.x, z: SITES.defHQ.z, r: 30 });
+  for (const f of FIELDS) { for (let x = f.x0 - 250; x <= f.x1 + 250; x += 40) addClear({ x, z: f.z, r: 90 }); if (f.at === 'start') southfield(f); }
   progress?.(0.2);
   buildTowns(r);
   buildFarms(r);
@@ -75,6 +76,19 @@ export function buildLayout(progress) {
   progress?.(0.85);
   TDM.goals.push(...SITES.points[2].goals || [], ...siteGoals(SITES.points[2], 200));
   buildArenas();
+}
+// the attackers' own airstrip (Korvan Delta): runway, apron, two hangars, a small tower, a road from HQ
+function southfield(f) {
+  const ay = f.h + 0.04, CONC = 0x8c8a84;
+  vbox(f.x0, f.x1, ay - 0.3, ay, f.z - 22, f.z + 22, 0x4a4a48, 'concrete');
+  for (let x = f.x0 + 30; x < f.x1 - 30; x += 50) vbox(x, x + 24, ay, ay + 0.02, f.z - 0.6, f.z + 0.6, 0xd8d4c8, 'concrete');
+  for (const e of [f.x0 + 8, f.x1 - 26]) for (let k = -4; k <= 4; k++) if (k) vbox(e, e + 18, ay, ay + 0.02, f.z + k * 4.2 - 1, f.z + k * 4.2 + 1, 0xd8d4c8, 'concrete');
+  vbox(f.x0 + 120, f.x0 + 520, ay - 0.3, ay, f.z - 95, f.z - 40, 0x55554f, 'concrete');
+  vbox(f.x0 + 300, f.x0 + 320, ay - 0.3, ay, f.z - 40, f.z - 22, 0x55554f, 'concrete');
+  warehouse(f.x0 + 200, f.z - 130, 40, 28, 61); warehouse(f.x0 + 330, f.z - 130, 40, 28, 62);
+  const tx = f.x0 + 460, tz = f.z - 125, tg = heightAt(tx, tz);
+  box(tx - 3, tx + 3, tg - 0.3, tg + 9, tz - 3, tz + 3, 'concrete', CONC); box(tx - 4, tx + 4, tg + 9, tg + 11.5, tz - 4, tz + 4, 'concrete', 0x5e5a52, { noClimb: true });
+  roads.push({ ax: SITES.start.x, az: SITES.start.z, bx: f.x0 + 150, bz: f.z - 150, w: 2.5 });
 }
 // Team Deathmatch moves around the map: the original area, plus one around each settlement.
 // Frontline always uses the whole map.
@@ -111,6 +125,7 @@ function buildTowns(r) {
     const x = (r() * 2 - 1) * (PLAYX - 350), z = (r() * 2 - 1) * (PLAYZ - 350);
     if (SITES.points.some(s => Math.hypot(s.x - x, s.z - z) < 650) || OPS.some(s => Math.hypot(s.x - x, s.z - z) < 450) || TOWNS.some(t => Math.hypot(t.x - x, t.z - z) < 1000)) continue;
     if (SITES.defHQ && Math.hypot(x - SITES.defHQ.x, z - SITES.defHQ.z) < 500) continue;
+    if (nearField(x, z, 500)) continue;
     if (Math.hypot(x - SITES.start.x, z - SITES.start.z) < 500 || onLane(x, z, 300) || inCrater(x, z) || riverDist(x, z) < 90) continue;
     if (inSea(x, z) || heightAt(x, z) < WATER + 2 || !inValley(x, z) || !flatEnough(x, z, 60)) continue;
     if (BIG && [70, 140, 200].some(rad => { for (let a = 0; a < 6.28; a += 0.5) if (heightAt(x + Math.cos(a) * rad, z + Math.sin(a) * rad) < WATER + 1) return true; return false; })) continue;
@@ -486,7 +501,7 @@ function buildFarms(r) {
   let made = 0;
   for (let k = 0; k < (BIG ? 4000 : 2400) && made < (BIG ? 210 : 150); k++) {
     const x = (r() * 2 - 1) * (PLAYX - 100), z = (r() * 2 - 1) * (PLAYZ - 100);
-    if ([...SITES.points, ...(SITES.ops || [])].some(s => Math.hypot(s.x - x, s.z - z) < s.r + 120) || TOWNS.some(t => Math.hypot(t.x - x, t.z - z) < 260) || isClear(x, z, 40) || riverDist(x, z) < 50 || onLane(x, z, 60) || inSea(x, z) || heightAt(x, z) < WATER + 1.5) continue;
+    if ([...SITES.points, ...(SITES.ops || [])].some(s => Math.hypot(s.x - x, s.z - z) < s.r + 120) || TOWNS.some(t => Math.hypot(t.x - x, t.z - z) < 260) || isClear(x, z, 40) || riverDist(x, z) < 50 || onLane(x, z, 60) || inSea(x, z) || heightAt(x, z) < WATER + 1.5 || nearField(x, z, 150)) continue;
     if (normalAt(x, z).y < 0.9 || (BIG && roadDist(x, z) < 30)) continue;
     const seed = 200 + k;
     if (!house(x, z, 9 + r() * 4, 7 + r() * 3, seed, r() < 0.6)) continue;

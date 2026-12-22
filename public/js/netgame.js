@@ -15,6 +15,7 @@ import { build } from './data.js';
 import { KIT_SLOTS } from './supplies.js';
 import { sfx } from './audio.js';
 import { puff, explosionFx } from './fx.js';
+import { packJets, packShots, applyJets, jetState, applyJetState, jetMsg, gunWeapon, setFieldTeams } from './aircraft.js';
 import { openHost, joinHost, PROTO } from './net.js';
 import { vehicles, packVehicle, vehicleById, spawnVehicle, forceId, enterSeat, leaveSeat, switchSeat, destroy, removeVehicle, useCargo } from './vehicles.js';
 
@@ -201,6 +202,8 @@ function hostMsg(rec, m) {
     }
     case 'rally': { const r = placeRally(a); send(rec, { t: 'msg', text: r || 'Spawn point placed' }); return; }
     case 'ride': { send(rec, { t: 'msg', text: rideCall(a) }); return; }
+    case 'jet': { const r = jetMsg(a, m); if (typeof r === 'string') send(rec, { t: 'msg', text: r }); return; }
+    case 'js': { if (a.jet && a.jet.pilot === a) applyJetState(a.jet, m.s); return; }
     case 'ops': { const r = opsAct(a, m); if (m.a !== 'use') send(rec, { t: 'msg', text: r || ({ spawn: 'Spawn point set up', rmspawn: 'Spawn point removed', jeep: '4x4 ordered', drop: 'Supply drop ordered', off: 'Done', redeploy: 'Redeploying in 10 s: stay still', arty: 'Fire mission sent', mark: 'Marked', unmark: 'Mark removed', relay: 'Relayed to the commander', approve: 'Sent' }[m.a] || 'Done') }); return; }
     case 'veh': {
       if (m.a === 'cargo' || m.a === 'supply') {
@@ -277,7 +280,8 @@ function hostTick(dt) {
     snapT = 1 / 15;
     const A = actors.filter(a => a.anim || a.alive).map(packActor), g = gameState();
     const VV = vehicles.map(packVehicle);
-    for (const r of NET.peers) if (r.actor) send(r, { t: 's', A, g, V: VV, me: vitals(r.actor), vote: ballot(r.actor), S: shotQ.filter(s => s[0] !== r.actor.id) }, false);
+    const J = packJets(), JS = packShots();
+    for (const r of NET.peers) if (r.actor) send(r, { t: 's', A, g, V: VV, J, JS, me: vitals(r.actor), vote: ballot(r.actor), S: shotQ.filter(s => s[0] !== r.actor.id) }, false);
     shotQ = [];
   }
   if ((boardT -= dt) <= 0) { boardT = 1; toAll({ t: 'b', r: actors.map(a => [a.id, a.kills, a.deaths, a.score, Number.isFinite(a.lives) ? a.lives : -1]) }); }
@@ -379,9 +383,9 @@ function clientMsg(m) {
       else throwNade(a, m.k === 'smoke' ? 'smoke' : 'frag', o, d, num(m.p, 1));
       return;
     }
-    case 'ofx': { const x = num(m.x), y = num(m.y), z = num(m.z); explosionFx(x, y, z, m.k === 'shell' ? 2.6 : 0.5); const L = aiCfg.listener; const d = L ? Math.hypot(L.x - x, L.z - z) : 100; sfx('boom', { x, y, z, big: m.k === 'shell' ? 2.4 : 0.9, dist: d, delay: d / 343 }); return; }
+    case 'ofx': { const x = num(m.x), y = num(m.y), z = num(m.z), big = { shell: 2.6, bomb: 5.5, jet: 4, missile: 1.6 }[m.k] || 0.5; explosionFx(x, y, z, big); if (m.k === 'bomb') for (let k = 0; k < 4; k++) explosionFx(x + (Math.random() - .5) * 16, y + 3 + Math.random() * 5, z + (Math.random() - .5) * 16, 2.4); const L = aiCfg.listener; const d = L ? Math.hypot(L.x - x, L.z - z) : 100; sfx('boom', { x, y, z, big: Math.min(5, big * 0.92), dist: d, delay: d / 343 }); return; }
     case 'dp': if (ME.alive && ME.downed > 0) { ME.p.x = num(m.x, ME.p.x); ME.p.z = num(m.z, ME.p.z); ME.draggedT = performance.now(); } return;
-    case 'ops': GAME.opsView = m.v || null; syncClientWorld(GAME.opsView); return;
+    case 'ops': GAME.opsView = m.v || null; syncClientWorld(GAME.opsView); if (m.v?.att) setFieldTeams(m.v.att, m.v.att === 'A' ? 'B' : 'A'); return;
     case 'b': for (const [id, k, d, s, li] of m.r || []) { const a = id === NET.myId ? ME : puppets.get(id); if (a) { a.kills = k; a.deaths = d; a.score = s; a.lives = li === -1 ? Infinity : li; } } return;
   }
 }
@@ -396,7 +400,8 @@ function snapshot(m) {
   // other people's shots: fly them here too, for tracers, impacts and cracks
   for (const s of m.S || []) {
     const a = puppets.get(s[0]); if (!a) continue;
-    const w = s[7] === 9 ? a.veh?.v.mg.w : a.weps[s[7] | 0]; if (!w || w.launcher) continue;
+    const w = s[7] === 9 ? a.veh?.v.mg.w : s[7] >= 10 ? gunWeapon : a.weps[s[7] | 0]; if (!w || w.launcher) continue;
+    if (s[7] >= 10) { const o = V([s[1], s[2], s[3]]), d = unit([s[4], s[5], s[6]]); if (d) fireBullet(a, o, d, w, { tracer: false, he: s[7] === 11 }); continue; }
     const o = V([s[1], s[2], s[3]]), d = unit([s[4], s[5], s[6]]); if (!d) continue;
     fireBullet(a, o, d, w, { tracer: !!s[8] }); a.fireT = 0.7;
     if (w.flash > 0.2) { const z = o.clone().addScaledVector(d, 0.4); puff(z.x, z.y, z.z, 0xffc070, 0.35 * w.flash, 0.06, 0, 0, 0, true, 0.5); }
@@ -405,6 +410,7 @@ function snapshot(m) {
   if (m.g) applyGame(m.g);
   UI.vote?.(m.vote);
   if (m.V) applyVehicles(m.V);
+  if (m.J) applyJets(m.J, m.JS, ME, id => id === NET.myId ? ME : puppets.get(id) || null);
   if (m.me) applyMe(m.me);
 }
 function applyVehicles(list) {
@@ -505,6 +511,7 @@ function clientTick(dt) {
   if ((sendT -= dt) <= 0 && ME.alive) {
     sendT = 1 / 30;
     const p = ME.p;
+    if (ME.jet && ME.jet.pilot === ME) NET.peer.send({ t: 'js', s: jetState(ME.jet) }, false);
     if (ME.veh && ME.veh.seat <= 1) { const v = ME.veh.v; NET.peer.send({ t: 'vs', s: [r2(v.x), r2(v.y), r2(v.z), r3(v.yaw), r3(v.pitch), r3(v.roll), r2(v.speed), r3(v.steer), r3(v.mg.yaw), r3(v.mg.pitch)] }, false); }
     NET.peer.send({ t: 'st', s: [r2(p.x), r2(p.y), r2(p.z), r3(p.yaw), r3(p.pitch || 0), r2(p.h), r2(p.eye), r2(p.lean || 0), r2(p.vx), r2(p.vz),
       (p.sprinting ? 1 : 0) | (p.onGround ? 2 : 0) | (Math.max(0, STANCES.indexOf(p.stance)) << 3), ME.cur | 0, NET.ss] }, false);
@@ -519,6 +526,11 @@ function installHooks() {
   bhooks.onHit = (...args) => { if (NETF.client) return; origOnHit?.(...args); const [s, , zone, killed] = args; if (NET.role === 'host' && s?.remote) send(s.remote, { t: 'hit', z: zone, k: killed ? 1 : 0 }); };
   bhooks.onFire = (s, o, d, w, opts) => {
     if (!s) return;
+    if (w.id === 'gau22') {
+      if (NET.role === 'client' && s === ME) NET.peer.send({ t: 'jet', a: 'gun', o: arr(o), d: arr(d), he: opts?.he ? 1 : 0 }, false);
+      else if (NET.role === 'host' && NET.peers.length) shotQ.push([s.id, r3(o.x), r3(o.y), r3(o.z), r3(d.x), r3(d.y), r3(d.z), opts?.he ? 11 : 10, 0]);
+      return;
+    }
     const slot = w === s.veh?.v.mg.w ? 9 : s.weps.indexOf(w);
     if (NET.role === 'client' && s === ME) NET.peer.send({ t: 'fire', o: arr(o), d: arr(d), s: slot, tr: opts?.tracer ? 1 : 0 });
     else if (NET.role === 'host' && NET.peers.length) shotQ.push([s.id, r3(o.x), r3(o.y), r3(o.z), r3(d.x), r3(d.y), r3(d.z), slot, opts?.tracer ? 1 : (s.ai ? 1 : 0)]);

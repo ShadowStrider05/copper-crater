@@ -16,6 +16,7 @@ import { clearVnav } from './vnav.js';
 import { learnStart, learnKill, learnEnd, tacticResult, roleMix } from './learn.js';
 import { startOps, clearOps, updateOps, opsHelpers, opsGoal, opsSpawnOptions, opsBotSpawn, refreshCommanders, setCommander, opsTeamLives, placeName, hitObject, blastObjects, opsState, opsHQ, clearClientOps, DIFFS } from './ops.js';
 import { updateCrates } from './vehicles.js';
+import { setupJets, clearJets, botPilot, jetFor, enterJet, jcfg, jets } from './aircraft.js';
 
 export const GAME = { mode: 'range', state: 'play', score: { A: 0, B: 0 }, limit: 40, time: 600, feed: [], deathInfo: null, respawnT: 0, msg: null, teamSize: 8, front: null, clock: 0 };
 let player = null;
@@ -55,6 +56,12 @@ export function initModes(pl) {
   bhooks.onObjHit = (obj, b) => { if (isOps()) hitObject(obj, b); };
   aiCfg.radio = (team, who, text) => feed({ info: `[Radio] ${who}: ${text}`, t: 9, radio: true }, team);
   aiCfg.placeName = (x, z) => placeName(x, z);
+  // jets: what the side has seen (for bombing), its anti-air sites, kills and messages
+  jcfg.known = t => { const out = []; for (const [, o] of intel[t]) if (aiClock() - o.t < 40 && o.e.alive && !o.e.jet) out.push({ x: o.x, z: o.z, veh: !!o.e.veh }); return out; };
+  jcfg.aa = () => { const O = GAME.ops; if (!O) return []; return O.sites.filter(s => s.type === 'aa' && s.st !== 'done').map(s => ({ id: s.id, x: s.x, z: s.z, n: s.n, team: O.def })); };
+  jcfg.feed = (team, text) => { if (text) feed({ info: text, t: 6 }, team); };
+  jcfg.fx = (k, x, y, z) => GAME.opsFx?.(k, x, y, z);
+  jcfg.onKill = (j, by) => { if (by) { by.score = (by.score || 0) + 100; by.kills = (by.kills || 0) + 1; } feed({ info: `${by ? by.name : 'Someone'} shot down a ${TEAMS[j.team].short} jet`, t: 6 }); };
   opsHelpers({ feed,
     intel: t => [...intel[t].values()].map(o => ({ x: o.x, z: o.z, exact: o.exact, age: aiClock() - o.t, e: o.e })),
     fx: (k, x, y, z) => { GAME.opsFx?.(k, x, y, z); if (k === 'gun') { const L = aiCfg.listener; if (L) { const d = Math.hypot(L.x - x, L.z - z); sfx('boom', { x, y, z, big: 0.9, dist: d, delay: d / 343 }); } } },
@@ -74,7 +81,7 @@ const yawTo = (x, z, tx, tz) => Math.atan2(-(tx - x), -(tz - z));
 function zoneCenter() { const z = zoneOf(); return { x: (z.x0 + z.x1) / 2, z: (z.z0 + z.z1) / 2 }; }
 
 function resetWorld() {
-  clearVehicles(); clearBodies(); clearVnav();
+  clearJets(); clearVehicles(); clearBodies(); clearVnav();
   for (const n of nades.splice(0)) n.m.parent?.remove(n.m);
   for (const a of actors) if (a !== player) { a.body.root.parent?.remove(a.body.root); disposeTree(a.body.root); }
   actors.splice(0, actors.length, player);
@@ -196,6 +203,7 @@ export function startOpsMode(opts = {}) {
   aiCfg.goalFor = a => opsGoal(a); aiCfg.onLeader = null;
   const hq = O.hq, mid = { x: (hq.A.x + hq.B.x) / 2, z: (hq.A.z + hq.B.z) / 2 };
   teamVehicles(hq, mid);
+  setupJets(attTeam, attTeam === 'A' ? 'B' : 'A');
   for (const a of actors) {
     if (a.opsOfficer) continue;
     const goal = a.team === O.def && a !== player ? opsGoal(a) : null;
@@ -213,6 +221,7 @@ function updateOpsMode(dt) {
   if (w) return end(w);
   for (const a of actors) {
     if (a === player || a.remote || a.alive || a.deadT < 6 || a.lives <= 0 || a.opsOfficer || a.opsDriver) continue;
+    if (botPilot(a)) { a.lives--; continue; }
     const o = opsBotSpawn(a); if (!o) continue;
     const s = freeSpot(o, 10), t = O.sites.find(x => x.id === a.ai?.opsSite) || hqOf(O, a.team === O.att ? O.def : O.att);
     spawnAI(a, s.x, s.z, yawTo(s.x, s.z, t.x, t.z)); a.lives--;
@@ -332,6 +341,7 @@ export function respawnPlayer(opt) {
   if (GAME.mode === 'tdm') { const s = freeSpot(TDM.spawn[player.team]), c = zoneCenter(); respawnAt(s.x, s.z, yawTo(s.x, s.z, c.x, c.z)); return true; }
   if (isOps()) {
     if (player.lives <= 0) return false;
+    if (opt === 99) { const j = jetFor(player.team); if (!j) { GAME.msg = 'No free jet at your airfield'; return false; } respawnAt(j.x + 4, j.z, 0); enterJet(player, j); player.lives--; return true; }
     const o = spawnOptions(player)[opt || 0]; if (!o) return false;
     if (o.blocked) { GAME.msg = 'Enemies are at that spawn point'; return false; }
     const s = freeSpot(o, 10), O = GAME.ops, t = O.hq[player.team === O.att ? O.def : O.att];
@@ -414,6 +424,7 @@ export function spawnRemote(a, opt, joining = false) {
   }
   if (isOps()) {
     if (a.lives <= 0 && !joining) return false;
+    if (opt === 99) { const j = jetFor(a.team); if (!j) return false; if (a.remote.lo !== a.loadout) setLoadout(a, a.remote.lo); spawnActor(a, j.x + 4, j.z, 0); enterJet(a, j); if (!joining) a.lives--; return true; }
     const o = spawnOptions(a)[opt || 0]; if (!o || o.blocked) return false;
     const s = freeSpot(o, 10), O = GAME.ops, t = O.hq[a.team === O.att ? O.def : O.att];
     if (a.remote.lo !== a.loadout) setLoadout(a, a.remote.lo);
