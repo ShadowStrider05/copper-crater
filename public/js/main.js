@@ -1,8 +1,12 @@
 // Copper Crater: boot, input, camera, HUD, menus and the main loop.
 import * as THREE from 'three';
-import { generate, heightAt, MAP, MAPS, MAPID } from './terrain.js';
+import { generateAsync, heightAt, MAP, MAPS, MAPID, setMap } from './terrain.js';
 import { buildLayout, props, TDM } from './layout.js';
-import { scene, sky, followSun, buildTerrain, buildVegetation, buildProps, updateGrass, resetGrass, updateTargets, updateLOD, wind, gfx, sun } from './world.js';
+import { scene, sky, followSun, buildTerrain, buildVegetation, buildProps, updateGrass, resetGrass, updateTargets, updateLOD, wind, gfx, sun, disposeWorld } from './world.js';
+import { resetCollide } from './collide.js';
+import { clearVnav } from './vnav.js';
+import { resetMap } from './bigmap.js';
+import { clearGore } from './fx.js';
 import { updatePlayer } from './player.js';
 import { WEAPONS, OPTICS, ATTACH, TEAMS, ZEROS, build, loadWeight, weightMul } from './data.js';
 import { KIT_SLOTS, stockedAttachment, supplyCaliber } from './supplies.js';
@@ -14,13 +18,13 @@ import { updateFx, fxHooks } from './fx.js';
 import { segment } from './collide.js';
 import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSeat, switchSeat, aimGun, fireGun, SEATS, VSTAT, atVehicleCargo, useCargo } from './vehicles.js';
 import { toggleMap, updateMap } from './bigmap.js';
-import { tickAI, indexFoliage, aiCfg } from './ai.js';
+import { tickAI, indexFoliage, aiCfg, clearIntel } from './ai.js';
 import { GAME, initModes, startRange, startTDM, startFront, startOpsMode, opsCommander, refreshCommanders, lobbyLeader, castVote, placeRally, spawnOptions, teamLives, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
 import { opsView, setUsing, drawOps, OTYPES, R_USE, R_HOLD, T as OPT, DIFFS, LIVES, BUDGETS } from './ops.js';
 import { initOpsUI, openOpsScreen, closeOpsScreen, opsScreenOpen, updateOpsScreen, opsAnswer, objLine } from './opsui.js';
 import { buildNav } from './nav.js';
 import { initAudio, sfx, setVolume, setListener, startAmbience, setMicStyle, setEars } from './audio.js';
-import { NET, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh, netVote, openLobby, closeLobby, lobbyState, lobbyHost, lobbySet, lobbyRemap, lobbyPlan, lobbyLaunch, opsAct, netOps, myNetId, netActor } from './netgame.js';
+import { NET, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh, netVote, openLobby, closeLobby, lobbyState, lobbyHost, lobbySet, lobbyRemap, lobbyPlan, lobbyLaunch, lobbyListed, lobbyRename, opsAct, netOps, myNetId, netActor } from './netgame.js';
 import { onlineAvailable, listMatches, PROTO } from './net.js';
 import { loadBrain, learnInfo } from './learn.js';
 
@@ -218,7 +222,7 @@ $('goRange').onclick = () => { netOff(); applyLoadout(); startRange(); started =
 $('goTdm').onclick = () => {
   if (isClient()) leave();
   // listed online: open the pre-match lobby instead of starting straight away
-  if (onlineOK && $('openNet').checked && !NET.lobby && !launching) return hostLobby({ mode: 'tdm', size: +$('tsize').value, skill: +$('diff').value, limit: +$('limit').value });
+  if (!NET.lobby && !launching) return hostLobby({ mode: 'tdm', size: +$('tsize').value, skill: +$('diff').value, limit: +$('limit').value });
   applyLoadout(); started = true;
   startTDM({ skill: +$('diff').value, limit: +$('limit').value, teamSize: +$('tsize').value });
   netAfterStart();
@@ -234,7 +238,7 @@ $('again').onclick = () => {
 $('goOps').onclick = () => {
   if (isClient()) leave();
   const cfg = { side: $('oside').value, skill: +$('odiff').value, teamSize: +$('osize').value, diff: $('oobj').value, lives: $('olives').value === 'inf' ? Infinity : +$('olives').value, minutes: +$('otime').value, budget: +$('obudget').value };
-  if (onlineOK && $('openNet').checked && !NET.lobby && !launching) return hostLobby({ mode: 'ops', size: cfg.teamSize, skill: cfg.skill, att: cfg.side === 'def' ? 'B' : 'A', diff: cfg.diff, lives: Number.isFinite(cfg.lives) ? cfg.lives : -1, minutes: cfg.minutes, budget: cfg.budget });
+  if (!NET.lobby && !launching) return hostLobby({ mode: 'ops', size: cfg.teamSize, skill: cfg.skill, att: cfg.side === 'def' ? 'B' : 'A', diff: cfg.diff, lives: Number.isFinite(cfg.lives) ? cfg.lives : -1, minutes: cfg.minutes, budget: cfg.budget });
   applyLoadout(); started = true;
   startOpsMode(cfg);
   netAfterStart();
@@ -250,7 +254,7 @@ function opsIntro() {
 }
 $('goFront').onclick = () => {
   if (isClient()) leave();
-  if (onlineOK && $('openNet').checked && !NET.lobby && !launching) return hostLobby({ mode: 'front', size: +$('fsize').value, skill: +$('fdiff').value, att: $('fside').value === 'def' ? 'B' : 'A' });
+  if (!NET.lobby && !launching) return hostLobby({ mode: 'front', size: +$('fsize').value, skill: +$('fdiff').value, att: $('fside').value === 'def' ? 'B' : 'A' });
   applyLoadout(); started = true;
   startFront({ side: $('fside').value, skill: +$('fdiff').value, teamSize: +$('fsize').value });
   netAfterStart();
@@ -999,6 +1003,7 @@ function frameBody(now) {
   const t0 = performance.now();
   if (now - last > 60 && last) { perf.long++; perf.longMax = Math.max(perf.longMax, now - last); }
   const dt = Math.min(0.05, (now - last) / 1000); last = now; time += dt;
+  if (mapLoading) { netTick(dt); renderer.clear(); renderer.render(scene, camera); return; } // a new map is being made: only keep the connection going
   wind.value = time;
   // online, the match keeps running while the menu is open: other people are still playing
   if ((playing || NET.role || opsScreenOpen()) && GAME.state === 'play') {
@@ -1082,9 +1087,11 @@ function frameBody(now) {
   { const want = (GAME.mode === 'tdm' || GAME.mode === 'front' || GAME.mode === 'ops') && GAME.state !== 'end' && started; if (want !== ambOn) { ambOn = want; startAmbience(want); } }
   for (const a of actors) if (a !== ME) { try { animate(a, dt, a.ai ? a.ai.aimPitch : (a.netPitch || 0)); } catch (e) { reportOnce('animate', e); } }
   const t1 = performance.now();
+  if (!mapLoading) {
   updateTargets(dt);
   updateGrass(SPEC.on ? SPEC.x : P.x, SPEC.on ? SPEC.z : P.z);
   if ((lodT -= dt) <= 0) { lodT = 0.25; updateLOD(camera.position.x, camera.position.z); }
+  }
   renderer.info.reset(); renderer.clear();
   renderer.render(scene, camera);
   renderer.clearDepth();
@@ -1092,13 +1099,56 @@ function frameBody(now) {
   if (S.perf) perfTick(dt, t1 - t0, performance.now() - t1);
 }
 
+
+// ---------- a new version of the game is live: say so (top right, dismissable); reload now, or by itself after the match
+const UPD = { ready: false, hidden: false, after: false, el: null, endT: 0 };
+async function checkUpdate() {
+  const mine = window.CC_BUILD; if (!mine || mine === 'dev' || UPD.ready) return;
+  try { const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return; const v = await r.json(); if (v.b && String(v.b) !== String(mine)) { UPD.ready = true; showUpdate(); } } catch {}
+}
+function showUpdate() {
+  if (!UPD.el) {
+    const e = UPD.el = document.createElement('div');
+    Object.assign(e.style, { position: 'fixed', top: '12px', right: '12px', zIndex: 60, background: 'rgba(30,26,20,.94)', border: '1px solid #e8c070', borderRadius: '8px', padding: '10px 12px', color: '#e8e0cc', font: '14px Barlow,sans-serif', maxWidth: '300px', boxShadow: '0 6px 24px #000' });
+    document.body.appendChild(e);
+  }
+  if (UPD.hidden) { UPD.el.style.display = 'none'; return; }
+  const inMatch = started && GAME.mode !== 'range' && GAME.state === 'play';
+  UPD.el.style.display = '';
+  UPD.el.innerHTML = `<b style="color:#e8c070">Update available</b><button id="updX" style="float:right;background:none;border:0;color:inherit;cursor:pointer;font-size:16px;line-height:1" title="Dismiss">✕</button><div style="margin:6px 0 8px;opacity:.85">${inMatch ? 'It will load by itself when this match ends.' : 'A new version of Copper Crater is ready.'}</div><button id="updGo" style="padding:5px 10px;border-radius:5px;border:1px solid #6a5e44;background:#2e2a22;color:inherit;cursor:pointer">Reload now</button>`;
+  UPD.el.querySelector('#updX').onclick = () => { UPD.hidden = true; UPD.el.style.display = 'none'; };
+  UPD.el.querySelector('#updGo').onclick = () => updateNow();
+}
+// reload, coming back to the same place: the host's lobby reopens, joiners find it again
+function updateNow() {
+  try {
+    if (NET.role === 'host' && lastLobby) sessionStorage.setItem('cc-lobby', JSON.stringify({ s: lastLobby, t: Date.now() }));
+    if (NET.role === 'client' && NET.hostName) sessionStorage.setItem('cc-rejoin', JSON.stringify({ host: NET.hostName, t: Date.now() }));
+  } catch {}
+  location.reload();
+}
+setInterval(checkUpdate, 180000); setTimeout(checkUpdate, 20000);
+// after a match ends with an update waiting: a few seconds on the scoreboard, then reload
+setInterval(() => {
+  if (!UPD.ready) return;
+  if (GAME.state === 'end' && GAME.mode !== 'range') { if (!UPD.endT) { UPD.endT = Date.now(); UPD.hidden = false; if (UPD.el) { showUpdate(); UPD.el.querySelector('div').textContent = 'Match over: updating in a few seconds…'; } } else if (Date.now() - UPD.endT > 8000) updateNow(); }
+  else UPD.endT = 0;
+}, 1000);
 // ---------- online: host from your own computer, or join someone else's match
 let onlineOK = false, listT = null;
 const netUI = {
   status: s => { const e = $('netStatus'); if (e) e.textContent = s; },
   msg: (t, secs) => { msg(t, secs); opsAnswer(t); },
-  lobby: st => { if (NET.role === 'client') { if (started) { started = false; } pause(); } showLobby(st); },
-  remap: (map, host) => { try { sessionStorage.setItem('cc-rejoin', JSON.stringify({ host, t: Date.now() })); } catch {} msg('The host changed map. Loading it…', 3); setTimeout(() => { location.hash = map; location.reload(); }, 300); },
+  lobby: st => {
+    if (NET.role === 'client') {
+      if (started) { started = false; } pause();
+      // the host's lobby is on another map: make it here too, then say so
+      if (st.map !== MAPID || mapLoading) { if (!mapLoading || mapLoading.id !== st.map) loadMap(st.map, () => lobbySet({ mapOk: MAPID })); }
+      else if (st.m.find(x => x.id === st.you)?.mapOk !== MAPID) lobbySet({ mapOk: MAPID });
+    }
+    showLobby(st);
+  },
+  remap: map => { if (map !== MAPID) loadMap(map, () => lobbySet({ mapOk: MAPID })); },
   joined: m => { showLobby(null); started = true; hudMode(); $('board').style.display = 'none'; resume(); msg(`Joined ${m.mode === 'tdm' ? 'Team Deathmatch' : m.mode === 'ops' ? 'Operations' : 'Frontline'} · ${TEAMS[m.team].name}${m.mode === 'ops' ? ` · ${kn('command')} for the command map` : ''}`, 4); },
   spawned: () => { equip(ME, 0); if (opsScreenOpen() && opsMode === 'respawn') { closeOpsScreen(); resume(); } },
   vote: renderVote,
@@ -1115,9 +1165,9 @@ function netOff() { if (isClient()) leave(); closeLobby(); showLobby(null); stop
 let launching = false, lastLobby = null, lobbyView = null;
 const TN = t => TEAMS[t]?.name || t;
 function hostLobby(s) {
-  S.pname = cleanName($('pname').value); S.mname = $('mname').value.trim().slice(0, 18); saveS();
+  if (mapLoading) { msg('Wait for the map to finish loading', 2); return; }
   lastLobby = { ...(lastLobby || {}), ...s };
-  openLobby(lastLobby, S.pname, S.mname);
+  openLobby(lastLobby, S.pname || 'Player', S.mname, onlineOK && !!S.listed);
   started = false; pause(); showLobby(lobbyState('host'));
 }
 function showLobby(st) {
@@ -1126,7 +1176,7 @@ function showLobby(st) {
   box.style.display = inL ? '' : 'none';
   for (const id of ['modeCards', 'mapCard', 'online']) { const e = $(id); if (e) e.style.display = inL ? 'none' : id === 'online' ? (onlineOK ? '' : 'none') : ''; }
   if (!inL) { box.innerHTML = ''; return; }
-  const host = NET.role === 'host', s = st.s, me = st.m.find(x => x.id === st.you) || {};
+  const host = NET.role !== 'client', s = st.s, me = st.m.find(x => x.id === st.you) || {}; // the setup screen is the host's even before the match is listed
   const opt = (v, t, cur) => `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(t)}</option>`;
   const dis = host ? '' : 'disabled';
   const sizes = [4, 6, 8, 10, 12, 16, 20, 24, 32];
@@ -1136,8 +1186,14 @@ function showLobby(st) {
   };
   const sameSide = me.team === 'auto' ? st.m : st.m.filter(x => x.team === me.team);
   const ready = st.m.filter(x => x.ready).length;
-  box.innerHTML = `<h3>Lobby · ${esc(NET.matchName || (host ? '' : 'Match'))}</h3>
-    <p>${host ? 'Set the match up, then start it when everyone is ready.' : 'Waiting for the host to start the match.'} Map: <b>${esc(st.mapName)}</b> · ${st.m.length} of ${s.size * 2} places</p>
+  const listed = host && NET.role === 'host';
+  box.innerHTML = `<h3>${host ? 'Match setup' : 'Lobby'} · ${esc(host ? (S.mname || (S.pname || 'Player') + "'s match") : NET.matchName || 'Match')}</h3>
+    <p>${host ? (listed ? 'Listed: others can see this match and join. Start it when everyone is ready.' : 'Set the match up and start it. Tick "List this match" to let others join.') : 'Waiting for the host to start the match.'} Map: <b>${esc(st.mapName)}</b> · <span id="lbMapLoad">${mapLoading ? 'loading…' : 'Map ready'}</span> · ${st.m.length} of ${s.size * 2} places</p>
+    ${host ? `<div class="lgrid">
+      <label>Your name<input type="text" id="lbName" maxlength="18" value="${esc(S.pname || '')}" placeholder="Player"></label>
+      <label>Match name<input type="text" id="lbMName" maxlength="18" value="${esc(S.mname || '')}" placeholder="optional"></label>
+      ${onlineOK ? `<label class="chk" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="lbList" ${listed ? 'checked' : ''}> List this match so others can join</label>` : '<span class="note">Online play works on the game\'s website, not inside Claude.</span>'}
+    </div>` : ''}
     <div class="lgrid">
       <label>Mode<select id="lbMode" ${dis}>${opt('tdm', 'Team Deathmatch', s.mode)}${opt('front', 'Frontline', s.mode)}${opt('ops', 'Operations', s.mode)}</select></label>
       <label>Map<select id="lbMap" ${dis}>${Object.entries(MAPS).map(([k, m]) => opt(k, m.name, st.map)).join('')}</select></label>
@@ -1159,7 +1215,7 @@ function showLobby(st) {
     </div>
     <div class="row">
       <button id="lbReady" class="${me.ready ? '' : 'ghost'}">${me.ready ? 'Ready ✓' : 'Ready up'}</button>
-      ${host ? `<button id="lbStart">Start match (${ready}/${st.m.length} ready)</button><button class="ghost" id="lbClose">Close lobby</button>` : '<button class="ghost" id="lbLeave">Leave</button>'}
+      ${host ? `<button id="lbStart" ${mapLoading || !lobbyMapsReady() ? 'disabled' : ''}>${mapLoading ? 'Loading the map…' : !lobbyMapsReady() ? 'Players still loading the map…' : `Start match (${ready}/${st.m.length} ready)`}</button><button class="ghost" id="lbClose">Back</button>` : '<button class="ghost" id="lbLeave">Leave</button>'}
     </div>`;
   const set = patch => host ? lobbyHost(patch) : lobbySet(patch);
   const bind = (id, f) => { const e = $(id); if (e) e.onchange = () => f(e.value); };
@@ -1175,14 +1231,13 @@ function showLobby(st) {
     bind('lbLives', v => { lastLobby.lives = +v; lobbyHost({ lives: +v }); });
     bind('lbTime', v => { lastLobby.minutes = +v; lobbyHost({ minutes: +v }); });
     bind('lbBudget', v => { lastLobby.budget = +v; lobbyHost({ budget: +v }); });
-    bind('lbMap', v => {
-      if (v === MAPID) return;
-      // everyone reloads into the new map; the lobby comes back with the same settings
-      lobbyRemap(v);
-      try { sessionStorage.setItem('cc-lobby', JSON.stringify({ s: lastLobby, t: Date.now() })); } catch {}
-      setTimeout(() => { location.hash = v; location.reload(); }, 400);
-    });
-    $('lbStart').onclick = launchFromLobby;
+    // a new map is made in the background; everyone in the lobby makes it too, and Start waits until all have it
+    bind('lbMap', v => { if (v === MAPID && !mapLoading) return; lobbyHost({ mapOk: null }); loadMap(v, () => { lobbyHost({ mapOk: MAPID }); }); setTimeout(() => lobbyHost({}), 50); });
+    const nm = $('lbName'), mn = $('lbMName'), li = $('lbList');
+    if (nm) nm.onchange = () => { S.pname = cleanName(nm.value); nm.value = S.pname; saveS(); if ($('pname')) $('pname').value = S.pname; lobbyRename(S.pname, S.mname); };
+    if (mn) mn.onchange = () => { S.mname = mn.value.trim().slice(0, 18); saveS(); lobbyRename(S.pname, S.mname); };
+    if (li) li.onchange = () => { S.listed = li.checked; saveS(); lobbyListed(li.checked, S.pname || 'Player', S.mname); };
+    $('lbStart').onclick = () => { if (!mapLoading && lobbyMapsReady()) launchFromLobby(); };
     $('lbClose').onclick = () => { closeLobby(); stopHosting(); showLobby(null); };
   } else $('lbLeave').onclick = () => { leave(); showLobby(null); refreshList(); };
   box.querySelectorAll('[data-team]').forEach(b => b.onclick = () => set({ team: b.dataset.team }));
@@ -1191,6 +1246,7 @@ function showLobby(st) {
   $('lbLoad').onclick = () => showTab('loadout');
 }
 // back from the loadout tab: tell the host what we're carrying
+function lobbyMapsReady() { const L = lobbyView; return !L || L.m.every(x => x.host || x.mapOk === L.map); }
 function lobbyLoadoutSync() { if (lobbyView && NET.role === 'client') { applyLoadout(); lobbySet({ lo: { ...LO } }); } }
 function launchFromLobby() {
   const s = { ...NET.lobby.s }, plan = lobbyPlan();
@@ -1210,8 +1266,7 @@ function launchFromLobby() {
   } finally { launching = false; }
 }
 function netAfterStart() {
-  if (!onlineOK || !$('openNet').checked) { stopHosting(); return; }
-  S.pname = cleanName($('pname').value); S.mname = $('mname').value.trim().slice(0, 18); saveS();
+  if (!onlineOK || !S.listed) { stopHosting(); return; }
   if (NET.role === 'host') { startHosting(S.mname, S.pname); rehost(); } else startHosting(S.mname, S.pname);
 }
 async function refreshList() {
@@ -1226,9 +1281,9 @@ async function refreshList() {
 }
 async function joinFromList(id, map) {
   S.pname = cleanName($('pname').value); saveS();
-  if (map !== MAPID) { // the world is built for one map at a time: reload into the host's map, then join
-    try { sessionStorage.setItem('cc-join', JSON.stringify({ id, t: Date.now() })); } catch {}
-    location.hash = map; location.reload(); return;
+  if (map && map !== MAPID) { // make the host's map here first (in the background), then join
+    netUI.status(`Loading ${MAPS[map]?.name || map}…`);
+    loadMap(map, () => joinFromList(id, MAPID)); return;
   }
   stopHosting();
   netUI.status('Connecting to the host…');
@@ -1241,9 +1296,8 @@ async function setupOnline() {
   $('online').style.display = onlineOK ? '' : 'none';
   $('onlineOff').style.display = onlineOK ? 'none' : '';
   if (!onlineOK) return;
-  $('pname').value = S.pname || ''; $('mname').value = S.mname || '';
+  $('pname').value = S.pname || '';
   $('pname').onchange = () => { S.pname = cleanName($('pname').value); $('pname').value = S.pname; saveS(); };
-  $('mname').onchange = () => { S.mname = $('mname').value.trim().slice(0, 18); saveS(); };
   $('refresh').onclick = refreshList;
   refreshList();
   // refresh while the menu is open (each refresh is a request on the free plan, so not too often)
@@ -1253,7 +1307,7 @@ async function setupOnline() {
   // came back from a map change: the host reopens the lobby; joiners find it again and rejoin
   let lb = null, rj = null;
   try { lb = JSON.parse(sessionStorage.getItem('cc-lobby') || 'null'); sessionStorage.removeItem('cc-lobby'); rj = JSON.parse(sessionStorage.getItem('cc-rejoin') || 'null'); sessionStorage.removeItem('cc-rejoin'); } catch {}
-  if (lb && Date.now() - lb.t < 120000) { $('openNet').checked = true; hostLobby(lb.s); }
+  if (lb && Date.now() - lb.t < 120000) { S.listed = true; hostLobby(lb.s); }
   if (rj && Date.now() - rj.t < 120000) {
     let tries = 0;
     const look = async () => { let list = []; try { list = await listMatches(); } catch {} const m = list.find(x => x.host === rj.host && x.st === 'lobby' && x.map === MAPID); if (m) joinFromList(m.id, MAPID); else if (++tries < 12) setTimeout(look, 2500); else netUI.status('Couldn\'t find the host\'s lobby again'); };
@@ -1268,21 +1322,58 @@ const brainLine = () => { const t = learnInfo(); $('mapSub').textContent = `Phas
 loadBrain().then(brainLine);
 $('mapSel').innerHTML = Object.entries(MAPS).map(([k, m]) => `<option value="${k}" ${k === MAPID ? 'selected' : ''}>${esc(m.name)}</option>`).join('');
 $('mapBlurb').textContent = MAP.blurb;
-$('mapSel').onchange = () => { const k = $('mapSel').value; if (k === MAPID) return; $('mapBlurb').textContent = `Loading ${MAPS[k].name}…`; location.hash = k; location.reload(); };
+$('mapSel').onchange = () => { const k = $('mapSel').value; if (k === MAPID) return; loadMap(k); };
 // ---------- boot
-async function boot(saved) {
-  await step('Shaping the valley', 0.1);
-  generate();
-  await step('Building the village, farm and range', 0.25);
+// make the world for the current map. At boot it shows on the loading screen; later (another map picked in the menu or
+// the lobby) it runs in the background, a slice at a time, while the menu and the lobby connection keep working.
+const yieldNow = () => new Promise(r => setTimeout(r, 0));
+async function buildWorld(say) {
+  await say('Shaping the land', 0.05);
+  await generateAsync(k => say('Shaping the land', 0.05 + k * 0.3, true), yieldNow);
+  await say('Building towns, farms and roads', 0.36);
   buildLayout(); indexFoliage();
-  await step('Mapping routes for the AI', 0.33);
-  buildNav();
-  await step('Building the terrain', 0.4);
-  buildTerrain();
-  await step('Growing trees and bushes', 0.55);
+  await say('Mapping routes for the AI', 0.5);
+  buildNav(); clearVnav();
+  await say('Building the terrain', 0.58);
+  await buildTerrain(k => say('Building the terrain', 0.58 + k * 0.2, true), yieldNow);
+  await say('Growing trees and bushes', 0.8);
   buildVegetation();
-  await step('Placing cover and targets', 0.7);
+  await say('Placing buildings and cover', 0.9);
   buildProps();
+}
+export let mapLoading = null; // { id, k, text } while a new map is being made
+async function loadMap(id, onDone) {
+  if (!MAPS[id] || id === MAPID && !mapLoading) { onDone?.(true); return; }
+  if (mapLoading) { mapLoading.next = { id, onDone }; return; }
+  mapLoading = { id, k: 0, text: 'Starting' };
+  const say = async (text, k) => { mapLoading.text = text; mapLoading.k = k; mapStatus(); await yieldNow(); };
+  try {
+    // leave whatever was going on, and free the old world
+    if (GAME.mode !== 'range') { started = false; }
+    startRange(); clearGore(); clearIntel();
+    disposeWorld(); resetCollide();
+    setMap(id); resetMap();
+    try { history.replaceState(null, '', '#' + id); } catch {}
+    await buildWorld(say);
+    startRange(); placeCamera(0.016); updateLOD(P.x, P.z); updateGrass(P.x, P.z);
+    try { renderer.compile(scene, camera); } catch {}
+  } catch (e) { reportOnce('loading the map', e); }
+  const next = mapLoading.next; mapLoading = null; mapStatus(); brainLine();
+  $('mapSel').value = MAPID; $('mapBlurb').textContent = MAP.blurb;
+  onDone?.(true);
+  if (next) loadMap(next.id, next.onDone);
+}
+// show progress where people are looking: the map card, and the lobby
+function mapStatus() {
+  const t = mapLoading ? `Loading ${MAPS[mapLoading.id].name}… ${Math.round(mapLoading.k * 100)}% · ${mapLoading.text}` : '';
+  if (mapLoading) $('mapBlurb').textContent = t;
+  const e = document.getElementById('lbMapLoad'); if (e) e.textContent = t || 'Map ready';
+  const b = document.getElementById('lbStart'); if (b && NET.role !== 'client') b.disabled = !!mapLoading || !lobbyMapsReady();
+  document.querySelectorAll('.modes button, #goRange').forEach(x => { x.disabled = !!mapLoading; });
+}
+globalThis.__cc = { loadMap: (id, f) => loadMap(id, f), get loading() { return mapLoading; } };
+async function boot(saved) {
+  await buildWorld((t, k) => step(t, k));
   makeMe(); initModes(ME); initNet(ME, netUI); startRange();
   GAME.opsNow = opsNow; GAME.afterSpawn = () => equip(ME);
   initOpsUI({

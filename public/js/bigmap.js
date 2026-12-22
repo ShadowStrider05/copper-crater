@@ -12,10 +12,12 @@ import { crates } from './vehicles.js';
 
 const PX = 5; // metres per pixel of the background
 let bg = null, wrap = null, cv = null, open = false, drawT = 0;
-const W = Math.round(PLAYX * 2 / PX), H = Math.round(PLAYZ * 2 / PX);
+let W = Math.round(PLAYX * 2 / PX), H = Math.round(PLAYZ * 2 / PX);
 export const toC = (x, z) => [(x + PLAYX) / PX, (z + PLAYZ) / PX];
 export const fromC = (cx, cz) => [cx * PX - PLAYX, cz * PX - PLAYZ];
-export const MAPW = W, MAPH = H;
+export let MAPW = W, MAPH = H;
+// a new map: a new background, at the new size
+export function resetMap() { W = MAPW = Math.round(PLAYX * 2 / PX); H = MAPH = Math.round(PLAYZ * 2 / PX); bg = null; if (cv) { cv.width = W; cv.height = H; } if (wrap) wrap.querySelector('.bmTitle').innerHTML = `${MAP.name} · <span>M to close</span>`; }
 
 function buildBackground() {
   bg = document.createElement('canvas'); bg.width = W; bg.height = H;

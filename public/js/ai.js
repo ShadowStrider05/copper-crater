@@ -17,7 +17,7 @@ import { sfx } from './audio.js';
 import { chooseTactic, tacticResult, watched, threatNear, danger, hotSpot, learnTick, wclass, band } from './learn.js';
 
 export const intel = { A: new Map(), B: new Map() };
-const RIDE_MAX = PLAYX > 4000 ? 480 : 150; // the 10 km map has long drives
+const rideMax = () => PLAYX > 4000 ? 480 : 150; // the 10 km map has long drives
 export const aiCfg = { skill: 1, listener: null, zone: null, goals: [], goalFor: null, onLeader: null };
 let clock = 0;
 
@@ -28,6 +28,7 @@ function addLeaf(x, y, z, r, k) {
   for (let i = Math.floor((x - r) / FG); i <= Math.floor((x + r) / FG); i++) for (let j = Math.floor((z - r) / FG); j <= Math.floor((z + r) / FG); j++) { let a = fgrid.get(fk(i, j)); if (!a) fgrid.set(fk(i, j), a = []); a.push(o); }
 }
 export function indexFoliage() {
+  fgrid.clear();
   for (const t of trees) {
     const s = t.s;
     const k = t.kind || (t.pine ? 'pine' : 'broad');
@@ -555,7 +556,7 @@ export class Brain {
     // told to get out (stopped at the destination, or under fire), or the ride has gone on too long
     // a gunner left in a jeep with nobody driving gets out after a while and walks
     if (seat === 1 && !v.seats[0]) { this.noDrv = (this.noDrv || 0) + dt; if (this.noDrv > 20 && !this.tVis) this.dismount = true; } else this.noDrv = 0;
-    if (this.dismount || (seat !== 1 && clock - (this.ridingSince || clock) > RIDE_MAX)) {
+    if (this.dismount || (seat !== 1 && clock - (this.ridingSince || clock) > rideMax())) {
       this.dismount = false;
       if (Math.abs(v.speed) < 2.5) { leaveSeat(a); this.route = null; this.goal = null; this.state = 'advance'; this.decideT = 0; v.aiCd = clock + 30; }
     }

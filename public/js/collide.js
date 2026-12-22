@@ -13,6 +13,7 @@ function insert(o, x0, x1, z0, z1) {
       const k = key(i, j); let a = grid.get(k); if (!a) grid.set(k, a = []); a.push(o);
     }
 }
+export function resetCollide() { boxes.length = 0; cyls.length = 0; grid.clear(); }
 export function addBox(b) { b.kind = 'box'; b.s = 0; boxes.push(b); insert(b, b.x0, b.x1, b.z0, b.z1); return b; }
 export function addCyl(c) { c.kind = 'cyl'; c.s = 0; cyls.push(c); insert(c, c.x - c.r, c.x + c.r, c.z - c.r, c.z + c.r); return c; }
 

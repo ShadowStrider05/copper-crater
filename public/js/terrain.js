@@ -7,26 +7,24 @@ export const MAPS = {
   delta: { name: 'Korvan Delta', blurb: '10 x 10 km border region: a port city where the river fans out into the sea, farmland and towns, and hills with an airfield. Built for Operations.' },
 };
 const pickId = () => { try { const h = location.hash.slice(1); return MAPS[h] ? h : 'valley'; } catch { return 'valley'; } };
-export const MAPID = pickId();
-export const MAP = MAPS[MAPID];
-export const BIG = MAPID === 'delta';
-export const SX = BIG ? 10900 : 7900, SZ = SX;  // generated area, metres
-export const X0 = -SX / 2, Z0 = -SZ / 2;
+// the map's size and everything else map-specific is set by setMap(); the world can be rebuilt for another map in place
+export let MAPID, MAP, BIG, SX, SZ, X0, Z0, NX, NZ, PLAYX, PLAYZ, PLAY, RIVER_W, CHANNELS, H;
 export const STEP = 5;
-export const NX = SX / STEP + 1, NZ = SZ / STEP + 1;
-export const PLAYX = BIG ? 5000 : 3500, PLAYZ = PLAYX; // playable half-extents
-export const PLAY = PLAYZ;                    // kept for older callers
 export const WATER = 0;
 
 export const SITES = {};
 export const RANGE = { x0: -2960, x1: -2080, z: 640, h: 0, half: 18, blend: 40 };
 export const CRATER = { x: 1660, z: 250, r: 170 };
+const RANGE0 = { ...RANGE }, CRATER0 = { ...CRATER };
 const passZ = x => 90 * Math.sin(x * 0.0008) + 30 * Math.sin(x * 0.0023 + 1);
 // side valleys on the pass, north and south of the main road
 const northZ = x => 1900 + 260 * Math.sin(x * 0.0009 + 2) + 80 * Math.sin(x * 0.003);
 const southZ = x => -1900 + 240 * Math.sin(x * 0.001 - 1) + 70 * Math.sin(x * 0.0027 + 3);
 export const VALLEYS = { passZ, northZ, southZ };
 const seaZ = x => -2100 + 120 * Math.sin(x * 0.0015) + 60 * Math.sin(x * 0.004); // the coast's sea: the south of the map
+function initSites() {
+  for (const k of Object.keys(SITES)) delete SITES[k];
+  Object.assign(RANGE, RANGE0); Object.assign(CRATER, CRATER0);
 if (MAPID === 'valley') {
   Object.assign(SITES, {
     start: { x: -2950, z: 110 },
@@ -82,6 +80,7 @@ if (MAPID === 'valley') {
     tdm: { zone: { x0: p3.x - 260, x1: p3.x + 260, z0: p3.z - 230, z1: p3.z + 230 }, A: { x: p3.x - 240, z: p3.z }, B: { x: p3.x + 240, z: p3.z } },
   });
 }
+}
 
 export function rng(seed) {
   return () => {
@@ -117,15 +116,10 @@ export function riverZ(x) {
   if (MAPID === 'delta') return 220 + 260 * Math.sin(x * 0.0006) + 90 * Math.sin(x * 0.0021 + 1);
   return -300 + 180 * Math.sin(x * 0.0011) + 90 * Math.sin(x * 0.0031 + 1);
 }
-export const RIVER_W = MAPID === 'pass' ? 0.6 : MAPID === 'delta' ? 1.5 : 1; // the mountain stream is narrower, the delta river wider
 // the delta: west of SPLIT the river fans out into three channels down to the sea
 export const SPLIT = -1600;
 const brOff = x => 1300 * smooth(SPLIT, -4300, x);
-export const CHANNELS = MAPID === 'pass' ? [] : MAPID !== 'delta' ? [{ z: riverZ, w: 1 }] : [
-  { z: riverZ, w: 1.5 },
-  { z: x => riverZ(x) - brOff(x) + 70 * Math.sin(x * 0.003) * smooth(SPLIT, SPLIT - 600, x), w: 1.0, x1: SPLIT },
-  { z: x => riverZ(x) + brOff(x) * 0.9 + 60 * Math.sin(x * 0.0037 + 2) * smooth(SPLIT, SPLIT - 600, x), w: 1.0, x1: SPLIT },
-];
+
 function chDist(c, x, z) { const z0 = c.z(x), dz = (c.z(x + 1) - c.z(x - 1)) / 2; return Math.abs(z - z0) / Math.sqrt(1 + dz * dz); }
 // distance to the river; a narrower channel counts as farther away, so it's carved narrower
 export function riverDist(x, z) {
@@ -228,7 +222,30 @@ function rawHeight(x, z) {
   return h;
 }
 
-export const H = new Float32Array(NX * NZ);
+export function setMap(id) {
+  MAPID = MAPS[id] ? id : 'valley'; MAP = MAPS[MAPID]; BIG = MAPID === 'delta';
+  SX = BIG ? 10900 : 7900; SZ = SX; X0 = -SX / 2; Z0 = -SZ / 2; NX = SX / STEP + 1; NZ = SZ / STEP + 1;
+  PLAYX = BIG ? 5000 : 3500; PLAYZ = PLAYX; PLAY = PLAYZ;
+  RIVER_W = MAPID === 'pass' ? 0.6 : MAPID === 'delta' ? 1.5 : 1; // the mountain stream is narrower, the delta river wider
+  CHANNELS = MAPID === 'pass' ? [] : MAPID !== 'delta' ? [{ z: riverZ, w: 1 }] : [
+  { z: riverZ, w: 1.5 },
+  { z: x => riverZ(x) - brOff(x) + 70 * Math.sin(x * 0.003) * smooth(SPLIT, SPLIT - 600, x), w: 1.0, x1: SPLIT },
+  { z: x => riverZ(x) + brOff(x) * 0.9 + 60 * Math.sin(x * 0.0037 + 2) * smooth(SPLIT, SPLIT - 600, x), w: 1.0, x1: SPLIT },
+];
+  initSites();
+  if (!H || H.length !== NX * NZ) H = new Float32Array(NX * NZ);
+  roads.length = 0; rgrid = null; rgridN = -1; flatTargets.length = 0;
+}
+// the same, a slice at a time, so the page keeps running while a new map is made
+export async function generateAsync(onRow, yieldFn) {
+  flatten();
+  let t = performance.now();
+  for (let j = 0; j < NZ; j++) {
+    const z = Z0 + j * STEP;
+    for (let i = 0; i < NX; i++) H[i + j * NX] = rawHeight(X0 + i * STEP, z);
+    if (performance.now() - t > 30) { onRow?.(j / NZ); await yieldFn(); t = performance.now(); }
+  }
+}
 export function generate(onRow) {
   flatten();
   for (let j = 0; j < NZ; j++) {
@@ -308,3 +325,5 @@ export function grassCover(x, z) {
   if (normalAt(x, z).y < 0.84 || (MAPID === 'pass' && h > 160)) return 0;
   return Math.max(0, Math.min(1, 0.7 + fbm(x * 0.008 - 5, z * 0.008 + 3, 2) * 1.2));
 }
+
+setMap(pickId());

@@ -4,10 +4,11 @@ import { heightAt, normalAt, WATER, PLAYX, PLAYZ } from './terrain.js';
 import { boxes, cyls } from './collide.js';
 
 function makeGrid(x0, z0, w, h, cs) { return { x0, z0, w, h, cs, cost: new Uint8Array(w * h) }; }
-const CS = PLAYX > 4000 ? 6 : 4; // the 10 km map uses 6 m cells to keep the grid (and the search buffers) the same size
-export const COARSE = makeGrid(-PLAYX - 40, -PLAYZ - 40, Math.ceil((PLAYX + 40) * 2 / CS), Math.ceil((PLAYZ + 40) * 2 / CS), CS);
+// the 10 km map uses 6 m cells to keep the grid (and the search buffers) the same size
+const coarseFor = () => { const CS = PLAYX > 4000 ? 6 : 4; return makeGrid(-PLAYX - 40, -PLAYZ - 40, Math.ceil((PLAYX + 40) * 2 / CS), Math.ceil((PLAYZ + 40) * 2 / CS), CS); };
+export let COARSE = coarseFor();
 export let FINE = null;
-const MAXN = Math.max(COARSE.w * COARSE.h, 900 * 900);
+let MAXN = Math.max(COARSE.w * COARSE.h, 900 * 900);
 const AG = 0.22;
 
 function terrainCost(x, z) {
@@ -18,6 +19,10 @@ function terrainCost(x, z) {
   return c;
 }
 export function buildNav() {
+  // a new map: a fresh grid of its size, and search buffers big enough for it
+  COARSE = coarseFor(); FINE = null;
+  const need = Math.max(COARSE.w * COARSE.h, 900 * 900);
+  if (need > MAXN) { MAXN = need; g = new Float32Array(MAXN); from = new Int32Array(MAXN); seen = new Uint32Array(MAXN); shut = new Uint32Array(MAXN); heap = new Int32Array(MAXN); hf = new Float32Array(MAXN); }
   const G = COARSE;
   for (let j = 0; j < G.h; j++) for (let i = 0; i < G.w; i++) G.cost[i + j * G.w] = terrainCost(G.x0 + (i + 0.5) * G.cs, G.z0 + (j + 0.5) * G.cs);
   // big things (buildings, rocks, tanks) block coarse cells whose centre they cover
@@ -73,9 +78,9 @@ function nearestOpen(G, k) {
   return -1;
 }
 
-const g = new Float32Array(MAXN), from = new Int32Array(MAXN), seen = new Uint32Array(MAXN), shut = new Uint32Array(MAXN);
+let g = new Float32Array(MAXN), from = new Int32Array(MAXN), seen = new Uint32Array(MAXN), shut = new Uint32Array(MAXN);
 let stamp = 1;
-const heap = new Int32Array(MAXN), hf = new Float32Array(MAXN); let hn = 0;
+let heap = new Int32Array(MAXN), hf = new Float32Array(MAXN); let hn = 0;
 function push(k, f) { let i = hn++; heap[i] = k; hf[i] = f; while (i > 0) { const p = (i - 1) >> 1; if (hf[p] <= hf[i]) break; let t = heap[p]; heap[p] = heap[i]; heap[i] = t; t = hf[p]; hf[p] = hf[i]; hf[i] = t; i = p; } }
 function pop() { const k = heap[0]; hn--; heap[0] = heap[hn]; hf[0] = hf[hn]; let i = 0;
   for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < hn && hf[l] < hf[m]) m = l; if (r < hn && hf[r] < hf[m]) m = r; if (m === i) break; let t = heap[m]; heap[m] = heap[i]; heap[i] = t; t = hf[m]; hf[m] = hf[i]; hf[i] = t; i = m; }

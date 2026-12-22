@@ -57,6 +57,8 @@ function groundColor(x, z, h, ny, out) {
 
 // ---------- chunked terrain, two levels of detail with skirts to hide the seams
 const CH = 64;
+// everything built for the current map hangs off one group, so a new map can replace it cleanly
+const WG = new THREE.Group(); scene.add(WG);
 const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, flatShading: true });
 const tchunks = [];
 let COLS = null;
@@ -79,25 +81,29 @@ function chunkGeo(ci, cj, st) {
   g.setIndex(idx); g.computeVertexNormals(); g.computeBoundingSphere();
   return g;
 }
-export function buildTerrain(progress) {
+export async function buildTerrain(progress, yieldFn) {
   COLS = new Float32Array(NX * NZ * 3); const c = new THREE.Color();
-  for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) {
-    const k = i + j * NX, x = X0 + i * STEP, z = Z0 + j * STEP, h = H[k];
-    groundColor(x, z, h, normalAt(x, z).y, c);
-    const vv = 0.92 + 0.16 * Math.random();
-    COLS[k * 3] = c.r * vv; COLS[k * 3 + 1] = c.g * vv; COLS[k * 3 + 2] = c.b * vv;
+  let t = performance.now();
+  for (let j = 0; j < NZ; j++) {
+    for (let i = 0; i < NX; i++) {
+      const k = i + j * NX, x = X0 + i * STEP, z = Z0 + j * STEP, h = H[k];
+      groundColor(x, z, h, normalAt(x, z).y, c);
+      const vv = 0.92 + 0.16 * Math.random();
+      COLS[k * 3] = c.r * vv; COLS[k * 3 + 1] = c.g * vv; COLS[k * 3 + 2] = c.b * vv;
+    }
+    if (yieldFn && performance.now() - t > 30) { progress?.(j / NZ); await yieldFn(); t = performance.now(); }
   }
   const ncx = Math.ceil((NX - 1) / CH), ncz = Math.ceil((NZ - 1) / CH);
   for (let cj = 0; cj < ncz; cj++) for (let ci = 0; ci < ncx; ci++) {
     // the far version of every patch is built now; the close-up one only when you get near it (and freed when you leave)
     const lo = new THREE.Mesh(chunkGeo(ci, cj, 4), terrainMat);
     lo.receiveShadow = true; lo.matrixAutoUpdate = false;
-    scene.add(lo);
+    WG.add(lo);
     tchunks.push({ hi: null, lo, ci, cj, x: X0 + (ci + 0.5) * CH * STEP, z: Z0 + (cj + 0.5) * CH * STEP });
   }
   const wg = new THREE.PlaneGeometry(SX, SZ, 1, 1); wg.rotateX(-Math.PI / 2);
   const water = new THREE.Mesh(wg, new THREE.MeshStandardMaterial({ color: 0x3f6a6e, roughness: 0.15, metalness: 0.1, transparent: true, opacity: 0.82 }));
-  water.position.y = WATER - 0.05; water.receiveShadow = true; scene.add(water);
+  water.position.y = WATER - 0.05; water.receiveShadow = true; WG.add(water);
 }
 
 // ---------- vegetation geometry
@@ -152,7 +158,7 @@ function inst(geo, items, shadow, hi) {
   const m = new THREE.InstancedMesh(geo, vegMat, items.length);
   items.forEach((t, i) => { t.place(t, o3, c3); o3.updateMatrix(); m.setMatrixAt(i, o3.matrix); m.setColorAt(i, c3); });
   m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true;
-  m.castShadow = !!shadow; m.receiveShadow = hi; m.computeBoundingSphere(); m.visible = false; m.matrixAutoUpdate = false; scene.add(m);
+  m.castShadow = !!shadow; m.receiveShadow = hi; m.computeBoundingSphere(); m.visible = false; m.matrixAutoUpdate = false; WG.add(m);
   return m;
 }
 function bucket(list, size) {
@@ -198,8 +204,8 @@ export function updateLOD(px, pz) {
   let build = jump ? 1e9 : 2;
   const near = tchunks.map(t => [t, Math.hypot(t.x - px, t.z - pz)]).sort((a, b) => a[1] - b[1]);
   for (const [t, d] of near) {
-    if (d < 650 && !t.hi && build > 0) { build--; t.hi = new THREE.Mesh(chunkGeo(t.ci, t.cj, 1), terrainMat); t.hi.receiveShadow = true; t.hi.matrixAutoUpdate = false; scene.add(t.hi); }
-    if (d > 900 && t.hi) { scene.remove(t.hi); t.hi.geometry.dispose(); t.hi = null; }
+    if (d < 650 && !t.hi && build > 0) { build--; t.hi = new THREE.Mesh(chunkGeo(t.ci, t.cj, 1), terrainMat); t.hi.receiveShadow = true; t.hi.matrixAutoUpdate = false; WG.add(t.hi); }
+    if (d > 900 && t.hi) { WG.remove(t.hi); t.hi.geometry.dispose(); t.hi = null; }
     const hiOn = !!t.hi && d < 650; if (t.hi) t.hi.visible = hiOn; t.lo.visible = !hiOn;
   }
   const HI = 200 * gfx.view, FAR = 1600 * gfx.view; let n = 0, vegBuild = jump ? 1e9 : 3;
@@ -210,7 +216,7 @@ export function updateLOD(px, pz) {
       const ds = Math.max(0, Math.hypot(s.x - px, s.z - pz) - VCH * 0.71);
       // detailed trees: built when you come close, freed when you've gone well past
       if (!s.hi && near && ds < HI && vegBuild > 0) { vegBuild--; s.hi = s.mk(); }
-      if (s.hi && ds > HI + 300) { for (const m of s.hi) { scene.remove(m); m.dispose(); } s.hi = null; }
+      if (s.hi && ds > HI + 300) { for (const m of s.hi) { WG.remove(m); m.dispose(); } s.hi = null; }
       const hi = near && ds < HI && !!s.hi;
       if (s.hi) for (const m of s.hi) { n += show(m, hi); m.castShadow = hi && ds < 60; } // only nearby trees need to cast shadows
       for (const m of s.lo) n += show(m, near && !hi);
@@ -264,7 +270,7 @@ function makeGrassChunk(ci, cj) {
   if (!list.length) return null;
   const m = new THREE.InstancedMesh(gGeo, grassMat, list.length), o = new THREE.Object3D(), c = new THREE.Color();
   list.forEach((g, i) => { o.position.set(g[0], g[1] - 0.02, g[2]); o.rotation.set(0, g[4], 0); o.scale.set(g[3], g[3] * (0.7 + g[5] * 0.9), g[3]); o.updateMatrix(); m.setMatrixAt(i, o.matrix); c.setRGB(0.85 + g[5] * 0.3, 0.9 + g[5] * 0.2, 0.75 + g[5] * 0.2); m.setColorAt(i, c); });
-  m.computeBoundingSphere(); m.matrixAutoUpdate = false; scene.add(m); return m;
+  m.computeBoundingSphere(); m.matrixAutoUpdate = false; WG.add(m); return m;
 }
 export function updateGrass(px, pz) {
   if (!gGeo) gGeo = grassGeo();
@@ -279,10 +285,10 @@ export function updateGrass(px, pz) {
   }
   for (const [k, m] of grassChunks) {
     const i = Math.floor(k / 1000) - 500, j = k % 1000 - 500;
-    if (Math.hypot((i + 0.5) * GCH - px, (j + 0.5) * GCH - pz) > R + GCH * 1.5) { if (m) { scene.remove(m); m.dispose(); } grassChunks.delete(k); }
+    if (Math.hypot((i + 0.5) * GCH - px, (j + 0.5) * GCH - pz) > R + GCH * 1.5) { if (m) { WG.remove(m); m.dispose(); } grassChunks.delete(k); }
   }
 }
-export function resetGrass() { for (const [, m] of grassChunks) if (m) { scene.remove(m); m.dispose(); } grassChunks.clear(); }
+export function resetGrass() { for (const [, m] of grassChunks) if (m) { WG.remove(m); m.dispose(); } grassChunks.clear(); }
 
 // ---------- props: merged per material and 256 m chunk so thousands of boxes stay cheap to draw
 const propMats = new Map();
@@ -314,24 +320,24 @@ export function buildProps() {
   for (const [k, g] of groups) {
     const [, , kind] = k.split('|');
     const m = new THREE.Mesh(mergeGeometries(g.geos), kind === 'steel' ? batchSteel : batchMatte);
-    m.castShadow = true; m.receiveShadow = true; m.matrixAutoUpdate = false; scene.add(m);
+    m.castShadow = true; m.receiveShadow = true; m.matrixAutoUpdate = false; WG.add(m);
     pchunks.push({ m, x: g.x / g.n, z: g.z / g.n });
   }
   // range targets and signs
   const postMat = propMat(0x4a3a2a, 'wood');
   const plateMat = new THREE.MeshStandardMaterial({ color: 0xd9dcd6, roughness: 0.5, metalness: 0.3, flatShading: true });
   for (const t of targets) {
-    const post = new THREE.Mesh(unit, postMat); post.scale.set(0.12, 0.9 + t.h + 0.25, 0.12); post.position.set(t.x + 0.12, t.y - 0.9 + (0.9 + t.h + 0.25) / 2, t.z); scene.add(post);
+    const post = new THREE.Mesh(unit, postMat); post.scale.set(0.12, 0.9 + t.h + 0.25, 0.12); post.position.set(t.x + 0.12, t.y - 0.9 + (0.9 + t.h + 0.25) / 2, t.z); WG.add(post);
     const pivot = new THREE.Group(); pivot.position.set(t.x, t.y + t.h + 0.15, t.z);
     const plate = new THREE.Mesh(silhouette(t.w, t.h), plateMat); plate.position.y = -0.15; plate.castShadow = true;
-    pivot.add(plate); scene.add(pivot); t.mesh = pivot; t.plate = plate;
+    pivot.add(plate); WG.add(pivot); t.mesh = pivot; t.plate = plate;
   }
   for (const s of signs) {
     const cv = document.createElement('canvas'); cv.width = 256; cv.height = 128; const x = cv.getContext('2d');
     x.fillStyle = '#e8e0c8'; x.fillRect(0, 0, 256, 128); x.fillStyle = '#2a2a22'; x.font = 'bold 72px sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(s.text, 128, 68);
     const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
     const board = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.8), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9 }));
-    board.position.set(s.x, s.y + 1.3, s.z); board.rotation.y = -Math.PI / 2; scene.add(board);
+    board.position.set(s.x, s.y + 1.3, s.z); board.rotation.y = -Math.PI / 2; WG.add(board);
   }
 }
 // pitched roof: two sloped planes along the ridge, and the triangular gable ends in wall colour
@@ -366,3 +372,11 @@ export function updateTargets(dt) {
   }
 }
 export function hitTarget(t, power = 1) { t.swingV += 5 * power; t.hits++; if (!t.plate.userData.base) t.plate.userData.base = t.plate.material; t.flash = 0.25; }
+
+// free the current map's terrain, trees, buildings and signs (shared materials stay)
+export function disposeWorld() {
+  resetGrass();
+  WG.traverse(o => { if (o.geometry && !o.geometry.userData?.keep) o.geometry.dispose(); if (o.isInstancedMesh) o.dispose(); if (o.material?.map) { o.material.map.dispose(); o.material.dispose(); } });
+  WG.clear();
+  tchunks.length = 0; cells.length = 0; small.length = 0; pchunks.length = 0; COLS = null; lodX = lodZ = 1e9;
+}

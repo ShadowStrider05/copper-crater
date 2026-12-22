@@ -314,10 +314,8 @@ button.ghost{background:transparent;border:1px solid #6b6450}
         <div class="mode"><h3>Firing Range</h3><p>Steel targets from 25 to 800 m, a movement course, and a crate to refill ammo. Good for trying weapons and attachments.</p><button id="goRange">Go to the range</button></div>
       </div>
       <div class="mode" id="online" style="margin-top:14px;display:none"><h3>Online</h3>
-        <p>Host a match from your own computer, or join someone else's. People who join take the place of AI soldiers. The match runs on the host's computer, so it ends if the host leaves.</p>
+        <p>Join someone else's match below. To host, press Deploy on a mode and tick "List this match" in the match setup: it shows up here for others straight away. People who join take the place of AI soldiers; the match runs on the host's computer.</p>
         <label>Your name<input type="text" id="pname" maxlength="18" placeholder="Player" autocomplete="off"><span></span></label>
-        <label>Match name<input type="text" id="mname" maxlength="18" placeholder="optional" autocomplete="off"><span></span></label>
-        <label class="chk"><input type="checkbox" id="openNet"> List my Team Deathmatch, Frontline and Operations matches so others can join (Deploy opens a lobby first)</label>
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button id="refresh" class="ghost">Refresh list</button><span class="note" id="netStatus"></span></div>
         <div class="guns" id="mlist"></div>
       </div>
@@ -368,6 +366,7 @@ if (location.hostname === 'coppercrater.pages.dev' || location.hostname.endsWith
 addEventListener('error', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Something failed to load: ' + (e.message || e.target?.src || 'unknown error') + '. Try reloading the page.'; });
 addEventListener('unhandledrejection', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Error: ' + (e.reason?.message || e.reason); });
 </script>
+<script>window.CC_BUILD = '1797969828';</script>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
 </script>

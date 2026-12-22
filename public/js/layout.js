@@ -7,11 +7,17 @@ export const trees = [], bushes = [], rocks = [], props = [], targets = [], sign
 // places Operations can choose objectives from: roofed houses, warehouses, bridges, and the special sites by type
 export const HOUSES = [], WAREHOUSES = [], BRIDGES = [], OBJ_SPOTS = {};
 const spot = (type, x, z, n, extra) => (OBJ_SPOTS[type] ||= []).push({ x, z, n, ...extra });
-export const FRONT = {
-  zone: { x0: -PLAYX, x1: PLAYX, z0: -PLAYZ, z1: PLAYZ },
-  start: SITES.start, points: SITES.points, dspawn: SITES.dspawn,
-};
-export const TDM = { zone: SITES.tdm.zone, spawn: { A: SITES.tdm.A, B: SITES.tdm.B }, goals: [], arenas: [], name: '' };
+export const FRONT = {}, TDM = {};
+// everything from the last map goes before a new one is laid out
+function resetLayout() {
+  Object.assign(SPAWN, { x: RANGE.x0 + 12, z: RANGE.z, yaw: -Math.PI / 2 });
+  for (const a of [trees, bushes, rocks, props, targets, signs, HOUSES, WAREHOUSES, BRIDGES, TOWNS]) a.length = 0;
+  delete props.ammo;
+  for (const k of Object.keys(OBJ_SPOTS)) delete OBJ_SPOTS[k];
+  cgrid.clear();
+  Object.assign(FRONT, { zone: { x0: -PLAYX, x1: PLAYX, z0: -PLAYZ, z1: PLAYZ }, start: SITES.start, points: SITES.points, dspawn: SITES.dspawn });
+  Object.assign(TDM, { zone: SITES.tdm.zone, spawn: { A: SITES.tdm.A, B: SITES.tdm.B }, goals: [], arenas: [], name: '' });
+}
 // places kept free of trees and rocks, kept in a coarse grid so lookups stay fast
 const CG = 40, cgrid = new Map(), ck = (i, j) => i * 100000 + j;
 function addClear(...cs) {
@@ -41,6 +47,7 @@ function gbox(x, z, w, d, h, mat, color, opts) {
 }
 
 export function buildLayout(progress) {
+  resetLayout();
   const r = rng(7331);
   addClear({ x: SPAWN.x, z: SPAWN.z, r: 30 }, { x: SITES.start.x, z: SITES.start.z, r: 30 });
   for (const d of SITES.dspawn) addClear({ x: d.x, z: d.z, r: 16 });
