@@ -158,7 +158,7 @@ export function removeJet(j) {
   scene.remove(j.root); j.voice?.stop(); j.cvoice?.stop();
   const i = jets.indexOf(j); if (i >= 0) jets.splice(i, 1);
 }
-export function clearJets() { for (const j of [...jets]) removeJet(j); for (const s of [...shots]) killShot(s); TEAMFIELDS.length = 0; nextJid = 1; }
+export function clearJets() { ferry.length = 0; respawnT.clear(); for (const j of [...jets]) removeJet(j); for (const s of [...shots]) killShot(s); TEAMFIELDS.length = 0; nextJid = 1; }
 const TEAMFIELDS = [];
 // Operations: the attackers fly from the field by their HQ, the defenders from Korvan Airfield; two jets each
 export function setupJets(att, def) {
@@ -505,7 +505,7 @@ export function updateJets(dt) {
       j.deadT += dt;
       // a wreck in the air falls and burns; on the ground it stays a while, then a new jet is rolled out
       if (!j.onGround && j.y > heightAt(j.x, j.z) + 1) { j.vel.y -= G * dt; j.x += j.vel.x * dt; j.y += j.vel.y * dt; j.z += j.vel.z * dt; rotLocal(j, 1, 0, 0.3, dt * 1.2); place(j); if (Math.random() < dt * 20) puff(j.x, j.y, j.z, 0x1e1c1a, 3, 4, 0, 1, 0); if (j.y <= heightAt(j.x, j.z) + 1) { j.onGround = true; explosionFx(j.x, j.y, j.z, 3); sfx('boom', { x: j.x, y: j.y, z: j.z, big: 3, kind: 'vehicle' }); j.fire = burn(j.x, j.y, j.z, 2, 40); } }
-      if (!client && j.deadT > 60) { const f = fieldOf(j.team), slot = j.slot; removeJet(j); if (f) respawnT.set(f.team + slot, 30); }
+      if (!client && j.deadT > 60) { const f = fieldOf(j.team), slot = j.slot; removeJet(j); if (f && slot < 2) respawnT.set(f.team + slot, 30); } // bought jets aren't replaced
       continue;
     }
     j.flareT = Math.max(0, (j.flareT || 0) - dt); j.warn = Math.max(0, (j.warn || 0) - dt);
@@ -535,7 +535,7 @@ export function updateJets(dt) {
   }
   if (!client) {
     for (const [k, t] of respawnT) { const tt = t - dt; if (tt > 0) { respawnT.set(k, tt); continue; } respawnT.delete(k); const f = TEAMFIELDS.find(q => q.team === k[0]); if (!f) continue; const slot = +k.slice(1), p = parkSpot(f, slot); if (jets.some(q => q.alive && Math.hypot(q.x - p.x, q.z - p.z) < 25)) { respawnT.set(k, 10); continue; } const j = spawnJet(f.team, p.x, p.z, p.yaw); j.slot = slot; jcfg.feed?.(f.team, `A new jet is ready at ${f.name}`); }
-    samSites(dt);
+    samSites(dt); updateFerry(dt);
   }
   updateShots(dt);
 }
@@ -692,6 +692,27 @@ export function botPilot(a) {
   spawnActor(a, j.x + 4, j.z, 0); enterJet(a, j); BP.delete(j);
   return true;
 }
+// the commander buys another jet: it lands at the airfield 45 s later. Up to 4 jets a side at once.
+export const MAX_JETS = 4, JET_DELAY = 45;
+const ferry = [];
+export function orderJet(team) {
+  const f = fieldOf(team); if (!f) return 'This map has no airfield for your side';
+  const have = jets.filter(j => j.alive && j.team === team).length + ferry.filter(q => q.team === team).length + [...respawnT.keys()].filter(k => k[0] === team).length;
+  if (have >= MAX_JETS) return `Your side already has ${MAX_JETS} jets (or they're on the way)`;
+  ferry.push({ team, t: JET_DELAY }); return null;
+}
+function updateFerry(dt) {
+  for (const q of [...ferry]) {
+    if ((q.t -= dt) > 0) continue;
+    const f = fieldOf(q.team); if (!f) { ferry.splice(ferry.indexOf(q), 1); continue; }
+    let slot = -1; for (let k = 2; k < 8; k++) { const p = parkSpot(f, k); if (!jets.some(j => j.alive && j.team === q.team && j.slot === k) && !jets.some(j => j.alive && Math.hypot(j.x - p.x, j.z - p.z) < 25)) { slot = k; break; } }
+    if (slot < 0) { q.t = 10; continue; }
+    ferry.splice(ferry.indexOf(q), 1);
+    const p = parkSpot(f, slot), j = spawnJet(q.team, p.x, p.z, p.yaw); j.slot = slot;
+    jcfg.feed?.(q.team, `The jet the commander ordered is on the runway at ${f.name}`);
+  }
+}
+export const jetsOnOrder = team => ferry.filter(q => q.team === team).map(q => Math.ceil(q.t));
 export function freeJets(team) { return jets.filter(j => j.alive && !j.pilot && j.team === team && j.onGround && j.vel.length() < 1).length; }
 export function jetFor(team) { return jets.find(j => j.alive && !j.pilot && j.team === team && j.onGround && j.vel.length() < 1); }
 

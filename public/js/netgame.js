@@ -7,7 +7,7 @@ import { actors, makeActor, spawnActor, setLoadout, hooks, NETF, defaultLoadout,
 import { bhooks, fireBullet } from './bullets.js';
 import { thooks, throwNade, fireRocket } from './throwables.js';
 import { GAME, startNetClient, spawnRemote, placeRally, refreshLeader as frontLeader, castVote, startRange, ATT_LIVES, DEF_LIVES, HOLD, respawnAt, refreshCommanders } from './mode.js';
-import { opsView, setUsing, placeSpawn, removeSpawn, callJeep, callDrop, toggleOfficer, syncClientWorld, clearClientOps, redeploy, callArty, rideCall, addMark, removeMark, relayMark, approveReq } from './ops.js';
+import { opsView, setUsing, placeSpawn, removeSpawn, callJeep, callJet, callDrop, toggleOfficer, syncClientWorld, clearClientOps, redeploy, callArty, rideCall, addMark, removeMark, relayMark, approveReq } from './ops.js';
 import { setPointState, makeRallyMesh, removeMesh } from './objviz.js';
 import { MAPID, MAP } from './terrain.js';
 import { aiCfg, panOf } from './ai.js';
@@ -46,6 +46,7 @@ export function opsAct(a, m) {
     case 'spawn': return placeSpawn(a, x, z);
     case 'rmspawn': return removeSpawn(a, m.id | 0);
     case 'jeep': return callJeep(a, x, z);
+    case 'jet': return callJet(a);
     case 'drop': return callDrop(a, x, z, m.o);
     case 'off': return toggleOfficer(a, m.id | 0);
     case 'redeploy': return redeploy(a, m.i | 0);
@@ -204,7 +205,7 @@ function hostMsg(rec, m) {
     case 'ride': { send(rec, { t: 'msg', text: rideCall(a) }); return; }
     case 'jet': { const r = jetMsg(a, m); if (typeof r === 'string') send(rec, { t: 'msg', text: r }); return; }
     case 'js': { if (a.jet && a.jet.pilot === a) applyJetState(a.jet, m.s); return; }
-    case 'ops': { const r = opsAct(a, m); if (m.a !== 'use') send(rec, { t: 'msg', text: r || ({ spawn: 'Spawn point set up', rmspawn: 'Spawn point removed', jeep: '4x4 ordered', drop: 'Supply drop ordered', off: 'Done', redeploy: 'Redeploying in 10 s: stay still', arty: 'Fire mission sent', mark: 'Marked', unmark: 'Mark removed', relay: 'Relayed to the commander', approve: 'Sent' }[m.a] || 'Done') }); return; }
+    case 'ops': { const r = opsAct(a, m); if (m.a !== 'use') send(rec, { t: 'msg', text: r || ({ spawn: 'Spawn point set up', rmspawn: 'Spawn point removed', jeep: '4x4 ordered', jet: 'Jet ordered', drop: 'Supply drop ordered', off: 'Done', redeploy: 'Redeploying in 10 s: stay still', arty: 'Fire mission sent', mark: 'Marked', unmark: 'Mark removed', relay: 'Relayed to the commander', approve: 'Sent' }[m.a] || 'Done') }); return; }
     case 'veh': {
       if (m.a === 'cargo' || m.a === 'supply') {
         const v = vehicleById(m.id);

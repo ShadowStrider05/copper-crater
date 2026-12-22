@@ -2,6 +2,7 @@
 // every site in the pool but not which ones are the real targets. Each side has a commander (voted in the lobby) with a
 // budget the host sets, who appoints officers, calls in 4x4s and supply drops, and (with the officers) sets up spawn
 // points that the enemy can shoot, blow up or dismantle. The host runs all of this; joiners get a view of their own side.
+import { orderJet, JET_DELAY, jets, jetsOnOrder } from './aircraft.js';
 import * as THREE from 'three';
 import { actors, makeActor, kill, NETF, chestPos, spawnActor } from './actors.js';
 import { Brain, aiCfg, aiClock } from './ai.js';
@@ -41,7 +42,7 @@ export const T = { plant: 5, defuse: 6, fuse: 30, take: 3, pick: 2, ret: 3, free
 export const R_USE = 3.5, R_HOLD = 20, R_HQ = 35, EXTRACT_D = 1000, EXTRACT_AGE = 60;
 // where things can be brought: HQ, or one of your spawn points a kilometre or more from where it was taken, set up a minute ago
 export function extractions(team, s) { const out = [{ x: O.hq[team].x, z: O.hq[team].z, r: R_HQ, name: 'HQ' }]; for (const p of O.spawns) if (p.team === team && p.hp > 0 && Math.hypot(p.x - s.x, p.z - s.z) >= EXTRACT_D && p.t0 - O.time >= EXTRACT_AGE) out.push({ x: p.x, z: p.z, r: 20, name: `spawn point ${p.n}` }); return out; }
-export const COST = { spawn: 150, jeep: 300, drop: 100, gun: 40, ammo: 25, gear: 10 };
+export const COST = { spawn: 150, jeep: 300, jet: 1500, drop: 100, gun: 40, ammo: 25, gear: 10 };
 export const DIFFS = { easy: { n: 'Easy', obj: 3, lives: 20 }, normal: { n: 'Normal', obj: 4, lives: 10 }, hard: { n: 'Hard', obj: 5, lives: 5 } };
 export const LIVES = [1, 2, 3, 5, 10, 15, 20, Infinity];
 export const BUDGETS = [0, 500, 1000, 2000, 3000, 5000, 10000];
@@ -282,6 +283,16 @@ export function callJeep(by, x, z, force = false) {
   O.budget[t] -= COST.jeep;
   O.calls.push({ id: ++O.callN, team: t, kind: 'jeep', x, z, t: JEEP_DELAY });
   H.feed({ info: `4x4 ordered: it leaves HQ in ${JEEP_DELAY} s`, t: 5 }, t);
+  return null;
+}
+// a jet for the airfield: the most expensive thing the commander can buy
+export function callJet(by) {
+  if (!O || O.cmd[by.team] !== by) return 'Only the commander can order a jet';
+  const t = by.team;
+  if (O.budget[t] < COST.jet) return `Not enough budget (${COST.jet} needed)`;
+  const err = orderJet(t); if (err) return err;
+  O.budget[t] -= COST.jet;
+  H.feed({ info: `Jet ordered: on the runway in ${JET_DELAY} s`, t: 5 }, t);
   return null;
 }
 // a supply drop: what goes in it, and what that costs
@@ -709,6 +720,8 @@ function botCommander(t, dt) {
     if (m.k === 'rq4' && O.budget[t] >= COST.jeep && !O.calls.some(k => k.team === t && k.kind === 'jeep')) { approveReq(c, m.id, 'jeep'); return; }
     if (m.k === 'rqd' && O.budget[t] >= dropCost(cleanOrder(STD_DROP))) { approveReq(c, m.id, 'drop'); return; }
   }
+  // plenty in the bank and few jets: buy one (enemy jets about make it more likely)
+  if (O.budget[t] >= COST.jet + 1000 && jets.filter(j => j.alive && j.team === t).length < 2 + (jets.some(j => j.alive && j.team !== t && !j.onGround) ? 1 : 0) && !jetsOnOrder(t).length && Math.random() < 0.5) { callJet(c); return; }
   const mine = O.spawns.filter(p => p.team === t), B = O.budget[t];
   const focus = t === O.att ? O.sites.filter(s => s.target && s.st !== 'done').sort((a, b) => dist(a, O.hq[t]) - dist(b, O.hq[t]))
     : O.sites.filter(s => s.st !== 'done').sort((a, b) => (b.alert ? 1 : 0) - (a.alert ? 1 : 0) || Math.random() - 0.5);
