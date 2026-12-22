@@ -120,8 +120,8 @@ export function jetCamera(j, camera, P, dt, baseFov) {
     camera.position.set(0, 0.92, -4.35).applyQuaternion(j.q).add(new THREE.Vector3(j.x, j.y, j.z));
     camera.quaternion.copy(j.q);
     if (VIEW.free) { let dy = P.yaw - VIEW.free.yaw; while (dy > Math.PI) dy -= 2 * Math.PI; while (dy < -Math.PI) dy += 2 * Math.PI; camera.rotateY(Math.max(-2.6, Math.min(2.6, dy))); camera.rotateX(Math.max(-0.9, Math.min(1.2, P.pitch - VIEW.free.pitch))); }
-    camera.rotateX(-0.06 + rx); camera.rotateY(ry);
-    fov = baseFov + 6;
+    camera.rotateX(0.1 + rx); camera.rotateY(ry);
+    fov = baseFov + 10;
   } else {
     const a = dirOf(P.yaw, P.pitch), want = new THREE.Vector3(j.x, j.y, j.z).addScaledVector(a, -26).add(new THREE.Vector3(0, 5.5, 0));
     want.y = Math.max(want.y, heightAt(want.x, want.z) + 2);
