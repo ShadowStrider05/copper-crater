@@ -256,14 +256,14 @@ export function drive(v, inp, dt) {
   v.roll += (Math.atan2(right - left, TRACK * 2) - v.roll) * Math.min(1, dt * 8);
   // engine, brakes and the slope
   const onRoad = roadDist(v.x, v.z) < 4, deep = heightAt(v.x, v.z) < WATER - 0.7 && v.y < WATER + 0.3; // on a bridge deck is not in the water
-  const maxF = deep ? 3 : onRoad ? 31 : 22, maxR = 8;
+  const maxF = deep ? 3 : onRoad ? 36 : 25, maxR = 8, TOP = onRoad ? 27.8 : 22; // 100 km/h on a road, about 80 off it
   const th = air ? 0 : inp.throttle;
-  if (th > 0) v.speed += (v.speed < -0.3 ? 14 : 7.5 * Math.max(0, 1 - v.speed / maxF)) * th * dt;
+  if (th > 0) v.speed += (v.speed < -0.3 ? 14 : 8.5 * Math.max(0, 1 - v.speed / maxF)) * th * dt;
   else if (th < 0) v.speed += (v.speed > 0.3 ? -14 : -4 * Math.max(0, 1 + v.speed / maxR)) * -th * dt;
   else if (!air) v.speed -= Math.sign(v.speed) * Math.min(Math.abs(v.speed), (onRoad ? 0.8 : 1.6) * dt);
   if (inp.brake && !air) v.speed -= Math.sign(v.speed) * Math.min(Math.abs(v.speed), 11 * dt);
   if (!air) v.speed -= 9.81 * Math.sin(v.pitch) * 0.75 * dt;
-  if (v.speed > maxF) v.speed += (maxF - v.speed) * Math.min(1, dt * 2);
+  if (v.speed > TOP) v.speed += (TOP - v.speed) * Math.min(1, dt * 2);
   if (deep) v.speed *= 1 - Math.min(1, dt * 1.5);
   // steering: tighter at low speed, a little looser with the handbrake on
   const tgt = -inp.steer * 0.6 / (1 + Math.abs(v.speed) * 0.05);

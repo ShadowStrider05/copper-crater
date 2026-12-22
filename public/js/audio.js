@@ -31,7 +31,7 @@ const CAL = {
   '7.62': { ts: 1.3, hi: 2600, low: 76, body: 0.13, sup: true, mech: 1.2 }, '.338': { ts: 1.7, hi: 2200, low: 64, body: 0.17, sup: true, mech: 0.6 },
   '.50': { ts: 2.4, hi: 1700, low: 50, body: 0.24, sup: true, mech: 0.6 }, '5.7': { ts: 0.7, hi: 3600, low: 110, body: 0.07, sup: true, mech: 0.8 },
   '.45': { ts: 0.8, hi: 1900, low: 90, body: 0.08, sup: false, mech: 0.8 }, '9mm': { ts: 0.6, hi: 2700, low: 115, body: 0.06, sup: false, mech: 0.7 },
-  '.357': { ts: 0.9, hi: 2500, low: 95, body: 0.1, sup: false, mech: 0.2 }, '12g': { ts: 1.6, hi: 1600, low: 68, body: 0.15, sup: false, mech: 0.9 },
+  '.357': { ts: 0.9, hi: 2500, low: 95, body: 0.1, sup: false, mech: 0.2 }, '7.62x39': { ts: 1.1, hi: 2800, low: 82, body: 0.115, sup: true, mech: 1.1 }, '.50 AE': { ts: 1.05, hi: 2100, low: 80, body: 0.13, sup: false, mech: 0.4 }, '12g': { ts: 1.6, hi: 1600, low: 68, body: 0.15, sup: false, mech: 0.9 },
 };
 function shotBuffer(cal, supp, far, variant) {
   const key = `${cal}|${supp}|${far}|${variant}`; let b = rendered.get(key); if (b) return b;
@@ -523,6 +523,7 @@ const WSND = {
   k7: ['w_m4', 1], l249: ['w_m249', 1], kr74: ['w_ak', 1], br: ['w_scar', 1], l240: ['w_m240', 1], dmr: ['w_m110', 1],
   r338: ['w_ax', 1], r50: ['w_m82', 1], pdw: ['w_p90', 1.18, 0.8], v45: ['w_hand', 0.88], mp18: ['w_hand', 1.08, 0.85],
   p9: ['w_pistol', 1, 0.9], r357: ['w_pistol', 0.82], s12: ['w_m110', 0.72, 1.1], s20: ['w_m110', 0.8, 1.05],
+  ak47: ['w_ak', 0.9, 1.08], hk416: ['w_m4', 1.04], mp5: ['w_p90', 0.96, 0.8], rpk: ['w_ak', 0.96, 1.04], pkm: ['w_m240', 0.93], svd: ['w_m110', 0.92, 1.05], m24: ['w_ax', 1.12, 0.9], deagle: ['w_pistol', 0.68, 1.2],
 };
 const one = k => samples[k]?.[0] || null;
 

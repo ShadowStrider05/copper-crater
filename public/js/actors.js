@@ -85,9 +85,13 @@ const KIT = {
   B: { rifleman: 'kr74', marksman: 'br', gunner: 'l240', medic: 'kr74', breacher: 's20', smg: 'pdw', sniper: 'r338', at: 'kr74' },
 };
 export function defaultLoadout(role, team = 'A') {
-  const id = (KIT[team] || KIT.A)[role] || 'k7';
+  let id = (KIT[team] || KIT.A)[role] || 'k7';
+  // some variety: the newer guns turn up on both sides
+  const r = Math.random(), V = { A: { rifleman: ['hk416', 0.35], medic: ['hk416', 0.3], smg: ['mp5', 0.45], marksman: ['m24', 0.2], sniper: ['m24', 0.4] }, B: { rifleman: ['ak47', 0.45], medic: ['ak47', 0.4], at: ['ak47', 0.4], gunner: ['pkm', 0.4], marksman: ['svd', 0.6], smg: ['mp5', 0.3] } }[team]?.[role];
+  if (V && r < V[1]) id = V[0];
+  if (team === 'B' && role === 'gunner' && r > 0.75) id = 'rpk';
   const att = role === 'marksman' ? { optic: 'scope', under: 'bipod' } : team === 'B' && id === 'kr74' && Math.random() < 0.5 ? { optic: 'x3' } : {};
-  return { primary: id, att, secondary: role === 'at' ? 'rk7' : role === 'breacher' && Math.random() < 0.5 ? 'gl40' : null, secAtt: {}, sidearm: team === 'B' ? 'mp18' : 'p9', satt: {} };
+  return { primary: id, att, secondary: role === 'at' ? (team === 'A' && Math.random() < 0.5 ? 'cg84' : 'rk7') : role === 'breacher' && Math.random() < 0.5 ? 'gl40' : null, secAtt: {}, sidearm: Math.random() < 0.12 ? 'deagle' : team === 'B' ? 'mp18' : 'p9', satt: {} };
 }
 export function setLoadout(a, lo) {
   a.loadout = lo;

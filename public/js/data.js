@@ -12,6 +12,8 @@ export const CAL = {
   '5.45':  { v0: 880, drag: 0.00110, dmg: 32, pen: 0.2, armor: 0.95, loud: 1.0, tracer: 0x9aff70 },
   '5.7':   { v0: 715, drag: 0.00150, dmg: 25, pen: 0.15, armor: 0.9, loud: 0.85, tracer: 0xffd090 },
   '.50':   { v0: 850, drag: 0.00048, dmg: 210, pen: 1.2, armor: 3.5, loud: 2.0, tracer: 0xffb060, heavy: true },
+  '7.62x39': { v0: 715, drag: 0.00130, dmg: 44, pen: 0.26, armor: 1.15, loud: 1.1, tracer: 0x9aff70 },
+  '.50 AE': { v0: 470, drag: 0.00160, dmg: 62, pen: 0.14, armor: 0.8, loud: 1.3, tracer: 0xffd090 },
   '.357':  { v0: 430, drag: 0.00170, dmg: 46, pen: 0.1, armor: 0.6, loud: 1.0, tracer: 0xffd090 },
   'rocket': { v0: 115, drag: 0, dmg: 0, pen: 0, armor: 0, loud: 1.6, rocket: true, blast: { r: 7.5, dmg: 330 } },
   '40mm':  { v0: 76, drag: 0, dmg: 0, pen: 0, armor: 0, loud: 0.5, grenade: true, blast: { r: 5, dmg: 170 } },
@@ -111,11 +113,56 @@ export const WEAPONS = {
     slots: { optic: ['iron', 'dot'], muzzle: ['none', 'supp'], under: ['none'], mag: ['std', 'ext'] },
     def: { optic: 'iron', muzzle: 'none', under: 'none', mag: 'std' },
     model: { pistol: true, col: 'black' } },
+  // ---- added in step 9
+  ak47: { name: 'AKM', cls: 'Assault rifle', cal: '7.62x39', rpm: 600, modes: ['auto', 'semi'], mag: 30, reserve: 180,
+    reload: 2.6, reloadEmpty: 3.1, kick: 0.0145, kickX: 0.0062, hip: 0.03, moa: 2.6, ads: 0.26, weight: 1.1, falloff: [50, 250, 0.7],
+    slots: { optic: ['iron', 'dot', 'holo', 'x3'], muzzle: ['none', 'comp', 'supp'], under: ['none', 'vgrip', 'agrip'], mag: ['std', 'ext'] },
+    def: { optic: 'iron', muzzle: 'comp', under: 'none', mag: 'std' },
+    model: { recv: 0.3, barrel: 0.24, guard: 0.22, stock: 'fixed', magType: 'curved', col: 'wood', guardType: 'wood' } },
+  hk416: { name: 'HK416 A5', cls: 'Assault rifle', cal: '5.56', rpm: 850, modes: ['auto', 'semi'], mag: 30, reserve: 180,
+    reload: 2.3, reloadEmpty: 2.8, kick: 0.009, kickX: 0.0036, hip: 0.025, moa: 1.3, ads: 0.25, weight: 1.08, falloff: [60, 320, 0.7],
+    slots: { optic: ['iron', 'dot', 'holo', 'x3', 'scope'], muzzle: ['none', 'comp', 'flash', 'supp'], under: ['none', 'vgrip', 'agrip', 'bipod'], mag: ['std', 'ext', 'fast'] },
+    def: { optic: 'holo', muzzle: 'supp', under: 'agrip', mag: 'std' },
+    model: { recv: 0.31, barrel: 0.25, guard: 0.32, stock: 'adjust', magType: 'curved', col: 'black', guardType: 'mlok' } },
+  mp5: { name: 'MP5A3', cls: 'SMG', cal: '9mm', rpm: 800, modes: ['auto', 'semi'], mag: 30, reserve: 210,
+    reload: 2.2, reloadEmpty: 2.7, kick: 0.0045, kickX: 0.0028, hip: 0.016, moa: 3, ads: 0.16, weight: 0.65, falloff: [25, 80, 0.5],
+    slots: { optic: ['iron', 'dot', 'holo'], muzzle: ['none', 'flash', 'supp'], under: ['none', 'vgrip', 'agrip'], mag: ['std', 'ext'] },
+    def: { optic: 'iron', muzzle: 'none', under: 'none', mag: 'std' },
+    model: { recv: 0.27, barrel: 0.12, guard: 0.16, stock: 'adjust', magType: 'curved', col: 'black', guardType: 'short' } },
+  rpk: { name: 'RPK-74M', cls: 'Light machine gun', cal: '5.45', rpm: 650, modes: ['auto', 'semi'], mag: 45, reserve: 225,
+    reload: 3.0, reloadEmpty: 3.5, kick: 0.0085, kickX: 0.0045, hip: 0.034, moa: 1.9, ads: 0.33, weight: 1.45, falloff: [70, 320, 0.7],
+    slots: { optic: ['iron', 'dot', 'holo', 'x3'], muzzle: ['none', 'comp', 'flash'], under: ['bipod', 'none', 'vgrip'], mag: ['std', 'ext'] },
+    def: { optic: 'iron', muzzle: 'comp', under: 'bipod', mag: 'std' },
+    model: { recv: 0.32, barrel: 0.34, guard: 0.22, stock: 'fixed', magType: 'curved', col: 'wood', guardType: 'wood' } },
+  pkm: { name: 'PKM', cls: 'Machine gun', cal: '7.62', rpm: 650, modes: ['auto'], mag: 100, reserve: 200,
+    reload: 6.2, reloadEmpty: 6.8, kick: 0.0135, kickX: 0.0078, hip: 0.05, moa: 2.1, ads: 0.44, weight: 2.2, falloff: [100, 500, 0.75],
+    slots: { optic: ['iron', 'holo', 'x3'], muzzle: ['flash', 'none'], under: ['bipod', 'none'], mag: ['std'] },
+    def: { optic: 'iron', muzzle: 'flash', under: 'bipod', mag: 'std' },
+    model: { recv: 0.4, barrel: 0.44, guard: 0.18, stock: 'fixed', magType: 'drum', col: 'black', guardType: 'quad', carry: true } },
+  svd: { name: 'SVD Dragunov', cls: 'Marksman rifle', cal: '7.62', rpm: 300, modes: ['semi'], mag: 10, reserve: 60,
+    reload: 2.7, reloadEmpty: 3.1, kick: 0.019, kickX: 0.005, hip: 0.036, moa: 1.2, ads: 0.31, weight: 1.3, falloff: [150, 600, 0.8],
+    slots: { optic: ['iron', 'x3', 'scope'], muzzle: ['none', 'flash', 'supp'], under: ['none', 'bipod'], mag: ['std'] },
+    def: { optic: 'scope', muzzle: 'flash', under: 'none', mag: 'std' },
+    model: { recv: 0.33, barrel: 0.48, guard: 0.3, stock: 'fixed', magType: 'straight', col: 'wood', guardType: 'wood' } },
+  m24: { name: 'M24 SWS', cls: 'Bolt-action', cal: '7.62', rpm: 50, bolt: 1.0, modes: ['bolt'], mag: 5, reserve: 40,
+    reload: 3.0, reloadEmpty: 3.4, kick: 0.03, kickX: 0.006, hip: 0.045, moa: 0.6, ads: 0.33, weight: 1.35, falloff: [250, 800, 0.8],
+    slots: { optic: ['iron', 'x3', 'scope'], muzzle: ['none', 'comp', 'supp'], under: ['none', 'bipod'], mag: ['std'] },
+    def: { optic: 'scope', muzzle: 'none', under: 'bipod', mag: 'std' },
+    model: { recv: 0.32, barrel: 0.48, guard: 0.3, stock: 'fixed', magType: 'box', col: 'olive', guardType: 'tube', boltHandle: true } },
+  cg84: { name: 'Carl Gustaf M4 · HEDP', cls: 'Launcher', cal: 'rocket', rpm: 20, modes: ['single'], mag: 1, reserve: 3, launcher: true, note: 'Recoilless rifle. Dual-purpose round: kills a 4x4 in one hit and has a bigger blast than the RPG HEAT (deadly within ~6 m, hurts to ~16 m)',
+    warhead: { kind: 'heat', lethal: 6, r: 16, dmg: 300, veh: 950, vehMul: 0.9, big: 2.1, arm: 15 },
+    reload: 3.2, reloadEmpty: 3.2, kick: 0.032, kickX: 0.004, hip: 0.032, moa: 5, ads: 0.42, weight: 1.6, falloff: [1, 2, 1],
+    slots: { optic: ['iron', 'x3'], muzzle: ['none'], under: ['none'], mag: ['std'] }, def: { optic: 'x3', muzzle: 'none', under: 'none', mag: 'std' },
+    model: { launcher: 'rocket', col: 'olive' } },
+  deagle: { name: 'Desert Eagle .50', cls: 'Pistol', cal: '.50 AE', rpm: 150, modes: ['semi'], mag: 7, reserve: 35, pistol: true,
+    reload: 2.0, reloadEmpty: 2.3, kick: 0.032, kickX: 0.008, hip: 0.026, moa: 3, ads: 0.18, weight: 0.6, falloff: [25, 70, 0.6],
+    slots: { optic: ['iron', 'dot'], muzzle: ['none'], under: ['none'], mag: ['std'] }, def: { optic: 'iron', muzzle: 'none', under: 'none', mag: 'std' },
+    model: { pistol: true, col: 'black' } },
 };
-export const PRIMARIES = ['k7', 'kr74', 'br', 'dmr', 'v45', 'pdw', 'r338', 'r50', 's12', 's20', 'l249', 'l240'];
-export const LAUNCHERS = ['rk7', 'rk7f', 'rk7t', 'gl40'];
+export const PRIMARIES = ['k7', 'hk416', 'kr74', 'ak47', 'br', 'dmr', 'svd', 'v45', 'pdw', 'mp5', 'r338', 'm24', 'r50', 's12', 's20', 'l249', 'rpk', 'l240', 'pkm'];
+export const LAUNCHERS = ['rk7', 'rk7f', 'rk7t', 'cg84', 'gl40'];
 export const SECONDARIES = ['none', ...LAUNCHERS, ...PRIMARIES];
-export const PISTOLS = ['p9', 'r357', 'mp18'];
+export const PISTOLS = ['p9', 'r357', 'mp18', 'deagle'];
 // heavier kit slows you down a little
 export function loadWeight(lo) { let w = 0; for (const id of [lo.primary, lo.secondary, lo.sidearm]) if (id && WEAPONS[id]) w += WEAPONS[id].weight; return w; }
 export const weightMul = w => Math.max(0.78, Math.min(1, 1 - Math.max(0, w - 2.3) * 0.07));

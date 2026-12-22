@@ -65,8 +65,8 @@ export function wclass(a) {
   const w = wep(a);
   if (w.cal?.pellets) return 'sg';
   if (w.def?.bolt || a.role === 'marksman') return 'dmr';
-  if (w.id === 'l249' || w.id === 'l240') return 'mg';
-  if (w.def?.pistol || w.id === 'v45' || w.id === 'pdw' || w.id === 'mp18') return 'smg';
+  if (['l249', 'l240', 'rpk', 'pkm'].includes(w.id)) return 'mg';
+  if (w.def?.pistol || ['v45', 'pdw', 'mp18', 'mp5'].includes(w.id)) return 'smg';
   return 'ar';
 }
 export const band = d => d < 25 ? 'c' : d < 90 ? 'm' : 'f';

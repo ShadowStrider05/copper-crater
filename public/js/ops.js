@@ -446,7 +446,8 @@ function updateCalls(dt) {
     c.t -= dt; if (c.t > 0) continue;
     O.calls.splice(O.calls.indexOf(c), 1);
     if (c.kind === 'jeep') {
-      const hq = O.hq[c.team], s = vehicleSpot(hq.x + (Math.random() - .5) * 30, hq.z + (Math.random() - .5) * 30, 40);
+      // leave from the edge of HQ on the side it's heading, out of the way of anything parked there
+      const hq = O.hq[c.team], dd = Math.hypot(c.x - hq.x, c.z - hq.z) || 1, s = vehicleSpot(hq.x + (c.x - hq.x) / dd * 60, hq.z + (c.z - hq.z) / dd * 60, 30);
       const v = spawnVehicle(c.team, s.x, s.z, Math.atan2(-(c.x - s.x), -(c.z - s.z)));
       const d = makeActor({ team: c.team, role: 'rifleman', name: `Driver ${rnd(NAMES)}` }); new Brain(d);
       d.lives = 0; d.opsDriver = true;

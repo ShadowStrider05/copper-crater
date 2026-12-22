@@ -641,10 +641,10 @@ export class Brain {
       inp.throttle = 0; inp.steer = 0; inp.brake = true;
       if (Math.abs(v.speed) < 1.5) for (let i = 0; i < 4; i++) { const o = v.seats[i]; if (o?.ai && i !== 1) o.ai.dismount = true; }
     };
-    if (!dest || close || v.hp < 300) return park();
+    if (!dest || (close && !this.order) || v.hp < 300) return park(); // a 4x4 sent by the commander keeps going through a firefight
     // wait for the rest of the crew to climb in
     if (clock - (this.ridingSince || 0) < 25 && actors.some(o => o.alive && o.ai?.board?.v === v)) { inp.throttle = 0; inp.steer = 0; inp.brake = true; return; }
-    if (this.vprog === undefined || clock - this.vprogT > 12) { if (this.vprog !== undefined && Math.hypot(v.x - this.vprogX, v.z - this.vprogZ) < 8) this.vfail = (this.vfail || 0) + 1; this.vprogX = v.x; this.vprogZ = v.z; this.vprogT = clock; this.vprog = 1; }
+    if (this.vprog === undefined || clock - this.vprogT > 12) { if (this.vprog !== undefined && Math.hypot(v.x - this.vprogX, v.z - this.vprogZ) < 8) { this.vfail = (this.vfail || 0) + 1; if (this.order && dest === this.order && Math.hypot(dest.x - v.x, dest.z - v.z) < 250) { this.order = null; return park(); } } this.vprogX = v.x; this.vprogZ = v.z; this.vprogT = clock; this.vprog = 1; }
     const d = Math.hypot(dest.x - v.x, dest.z - v.z);
     if (d < dest.stop) { if (this.order === dest) this.order = null; return park(); }
     // follow a route, looking well ahead
@@ -675,7 +675,8 @@ export class Brain {
       this.vdetour = true;
     }
     // no way through: everyone out, the gunner stays on the gun
-    if (this.vfail >= 4) { this.vfail = 0; this.dest = null; v.aiCd = clock + 90; return park(); }
+    if (this.vfail >= 4 && !this.order) { this.vfail = 0; this.dest = null; v.aiCd = clock + 90; return park(); }
+    if (this.vfail >= 8) { this.vfail = 0; this.vavoid = []; this.vroute = null; } // a called-in 4x4 never gives up: start the route afresh
     if (this.vrev > 0) { this.vrev -= dt; inp.throttle = -1; inp.steer = ang > 0 ? -1 : 1; inp.brake = false; return; }
     if (this.vdetour && pathBudget > 0) {
       this.vdetour = false; pathBudget--;
@@ -693,16 +694,18 @@ export class Brain {
     // pick a sensible speed: fast on a straight road, slower off it, slow for bends, slower still near the destination or
     // when there's shooting, and ease off for anyone (or anything) right in front
     const onRoad = roadDist(v.x, v.z) < 4;
-    let limit = onRoad ? 18 : 11;
-    limit = Math.min(limit, Math.max(3, 18 - bend * 9), Math.max(3, 18 - Math.abs(ang) * 12)); // tight turns are slow, never a stop
+    let limit = onRoad ? 27 : 14;
+    limit = Math.min(limit, Math.max(3, 27 - bend * 16), Math.max(3, 27 - Math.abs(ang) * 20)); // fast on straight roads, slow for bends // tight turns are slow, never a stop
     if (d < 90) limit = Math.min(limit, 4 + (d - dest.stop) * 0.2);
     if (td < 160) limit = Math.min(limit, 8);
     const fx = -Math.sin(v.yaw), fz = -Math.cos(v.yaw);
     for (const o of actors) { if (!o.alive || o.veh) continue; const rx = o.p.x - v.x, rz = o.p.z - v.z, ahead = rx * fx + rz * fz, side = Math.abs(rx * fz - rz * fx); if (ahead > 0 && ahead < 14 && side < 2.2 && o.team === v.team) limit = Math.min(limit, ahead < 6 ? 0 : 3); }
-    for (const o of vehicles) { if (o === v) continue; const rx = o.x - v.x, rz = o.z - v.z, ahead = rx * fx + rz * fz, side = Math.abs(rx * fz - rz * fx); if (ahead > 0 && ahead < 16 && side < 3) limit = Math.min(limit, ahead < 8 ? 0 : 3); }
+    let blk = null;
+    for (const o of vehicles) { if (o === v) continue; const rx = o.x - v.x, rz = o.z - v.z, ahead = rx * fx + rz * fz, side = Math.abs(rx * fz - rz * fx); if (ahead > 0 && ahead < 16 && side < 3) { limit = Math.min(limit, ahead < 8 ? 0 : 3); if (ahead < 8) blk = o; } }
     // something has been sitting in the way for a while: back off and go round it
     this.vblock = limit <= 0 ? (this.vblock || 0) + dt : 0;
-    if (this.vblock > 3) { this.vblock = 0; this.vrev = 1.4; this.vroute = null; }
+    // something has been in the way for a while: a parked 4x4 gets driven round, anything else waited out then reversed from
+    if (this.vblock > 3) { this.vblock = 0; this.vrev = 1.2; if (blk && Math.abs(blk.speed) < 1) { (this.vavoid ||= []).push({ x: blk.x, z: blk.z, r: 6, t: clock }); this.vdetour = true; } else this.vroute = null; }
     limit = Math.max(limit, this.vblock > 0 ? 0 : 2.5);
     inp.throttle = v.speed > limit ? 0 : Math.min(1, 0.35 + (limit - v.speed) * 0.25);
     inp.brake = v.speed > limit + 1.5;
