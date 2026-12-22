@@ -80,6 +80,12 @@ export function equip(a, idx = a.cur) {
   VM.scopeZoom = OPTICS[w.optic].zoom;
   VM.reload = null; VM.cycle = 0;
 }
+// how many mils above the crosshair to hold for a target at `range`, with the current zero (negative: hold low)
+export function holdMils(w, range) {
+  if (w.cal.rocket || !range) return 0;
+  const s = cur?.gun?.sightY ?? 0.04;
+  return (zeroFor(range, s, w.v0, w.drag) - zeroFor(zeroDist(w), s, w.v0, w.drag)) * 1000;
+}
 export function zeroDist(w) { const z = ZEROS[w.optic]; return z[Math.min(VM.zero[w.id] ?? 1, z.length - 1)]; }
 export function fireMode(w) { return w.def.modes[VM.mode[w.id] || 0]; }
 export function zoomOf(w) { return OPTICS[w.optic].zmin ? VM.scopeZoom : OPTICS[w.optic].zoom; }
@@ -162,7 +168,7 @@ function checkRest(a, cam) {
 // ---------------- per-frame
 export function updateViewmodel(a, dt, cam, inp, out) {
   const p = a.p, w = wep(a), am = ammo(a);
-  const busy = !!p.vault || a.downed > 0 || !a.alive || !!p.stanceBusy;
+  const busy = !!p.vault || a.downed > 0 || !a.alive || !!p.stanceBusy || !!p.binos;
   VM.cool -= dt; VM.sinceShot += dt;
   // weapon switch
   if (!busy && VM.switchT <= 0 && VM.throwT <= 0 && !a.action) {

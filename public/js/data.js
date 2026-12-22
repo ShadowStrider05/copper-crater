@@ -128,7 +128,7 @@ export const OPTICS = {
   x3:    { name: '3x prism', zoom: 3, sightY: 0.036, scoped: true, reticle: 'chevron', ads: 0.06 },
   scope: { name: 'Variable scope', zoom: 4, zmin: 2, zmax: 10, sightY: 0.042, scoped: true, reticle: 'mil', ads: 0.1 },
 };
-export const ZEROS = { iron: [50, 100, 200, 300], dot: [50, 100, 200, 300], holo: [50, 100, 200, 300], x3: [100, 200, 300, 400, 500], scope: [100, 200, 300, 400, 500, 600, 800, 1000] };
+export const ZEROS = { iron: [50, 100, 200, 300], dot: [50, 100, 200, 300], holo: [50, 100, 200, 300], x3: [100, 200, 300, 400, 500], scope: [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1200, 1500] };
 
 export const ATTACH = {
   muzzle: {

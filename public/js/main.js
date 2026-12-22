@@ -4,10 +4,10 @@ import { generate, heightAt, MAP, MAPS, MAPID } from './terrain.js';
 import { buildLayout, props, TDM } from './layout.js';
 import { scene, sky, followSun, buildTerrain, buildVegetation, buildProps, updateGrass, resetGrass, updateTargets, updateLOD, wind, gfx, sun } from './world.js';
 import { updatePlayer } from './player.js';
-import { WEAPONS, OPTICS, ATTACH, TEAMS, build, loadWeight, weightMul } from './data.js';
+import { WEAPONS, OPTICS, ATTACH, TEAMS, ZEROS, build, loadWeight, weightMul } from './data.js';
 import { KIT_SLOTS, stockedAttachment, supplyCaliber } from './supplies.js';
-import { actors, makeActor, updateVitals, animate, wep, ammo, speedMul, kill, revive, setLoadout, hooks, updateGibs , HELM_AREAS, PLATE_AREAS } from './actors.js';
-import { VM, gunScene, gunCam, equip, updateViewmodel, lookLag, landImpulse, zeroDist, fireMode, zoomOf, scoped, vmCamera } from './viewmodel.js';
+import { actors, makeActor, updateVitals, animate, wep, ammo, speedMul, kill, revive, setLoadout, hooks, updateGibs , HELM_AREAS, PLATE_AREAS, chestPos } from './actors.js';
+import { VM, gunScene, gunCam, equip, updateViewmodel, lookLag, landImpulse, zeroDist, fireMode, zoomOf, scoped, vmCamera, holdMils } from './viewmodel.js';
 import { updateBullets, bhooks } from './bullets.js';
 import { updateNades, thooks } from './throwables.js';
 import { updateFx, fxHooks } from './fx.js';
@@ -144,6 +144,7 @@ const ACTIONS = [
   ['slot1', 'Primary · spawn point 1', ['Digit1']], ['slot2', 'Secondary · spawn point 2', ['Digit2']], ['slot3', 'Sidearm', ['Digit3']],
   ['frag', 'Frag grenade', ['KeyG']], ['smoke', 'Smoke grenade', ['KeyH']], ['bandage', 'Bandage', ['KeyX']], ['medkit', 'Medkit', ['KeyV']], ['plate', 'Armor plate', ['Digit4']],
   ['use', 'Revive · use supplies · get in a vehicle · give up when downed', ['KeyF']], ['rally', 'Place a spawn point (squad leader)', ['KeyT']], ['board', 'Scoreboard', ['Tab']], ['map', 'Map', ['KeyM']],
+  ['binos', 'Binoculars (click to range)', ['KeyN']],
 ];
 const KB = {};
 function resetKB() { for (const [id, , d] of ACTIONS) KB[id] = [...d]; }
@@ -179,7 +180,7 @@ function renderControls() {
   const a = r(['fwd', 'left', 'back', 'right'].map(kn).join(' '), 'Move') + r(knAll('sprint'), actLabel('sprint')) + r(knAll('crouch'), actLabel('crouch')) + r(knAll('prone'), 'Prone')
     + r(knAll('jump'), actLabel('jump')) + r(`${kn('leanL')} / ${kn('leanR')}`, 'Lean left / right') + r(knAll('walk'), 'Revive a teammate · use supplies · give up when downed');
   const b = r('Left / right click', 'Fire / aim down sights · click again to work a bolt') + r(knAll('reload'), 'Reload')
-    + r(`${kn('slot1')} / ${kn('slot2')} / ${kn('slot3')} or wheel`, 'Primary / secondary / sidearm') + r('Wheel while scoped', 'Scope zoom')
+    + r(`${kn('slot1')} / ${kn('slot2')} / ${kn('slot3')} or wheel`, 'Primary / secondary / sidearm') + r('Wheel while scoped', 'Scope zoom') + r(kn('binos'), 'Binoculars: click to range, then your scope shows where to hold')
     + r(knAll('mode'), 'Fire mode') + r(`${kn('zeroDown')} and ${kn('zeroUp')}`, 'Zero down / up') + r(`${kn('frag')} / ${kn('smoke')}`, 'Frag / smoke grenade')
     + r(`${kn('bandage')} / ${kn('medkit')} / ${kn('plate')}`, 'Bandage / medkit / armor plate') + r(knAll('rally'), 'Place a spawn point (squad leader, Frontline)')
     + r(`${kn('slot1')} / ${kn('slot2')} when dead`, 'Pick a spawn point') + r(knAll('board'), 'Scoreboard') + r('Esc', 'Pause');
@@ -348,7 +349,80 @@ function drawScope(w) {
   }
   c.fillStyle = 'rgba(239,232,216,.85)'; c.font = `600 ${Math.max(13, H / 48)}px "Barlow Condensed",sans-serif`; c.textAlign = 'center';
   c.fillText(`${zoomOf(w).toFixed(0)}x · zero ${zeroDist(w)} m${o.reticle === 'mil' ? ' · 1 mil = 1 m at 1000 m' : ''}`, cx, cy + R * 0.86);
+  // with a ranged distance: where to hold, and the nearest zero to dial
+  const fs = Math.max(12, H / 56); c.font = `600 ${fs}px "Barlow Condensed",sans-serif`;
+  if (BINO.last && time - BINO.last.t < 120) {
+    const r = BINO.last.d, hm = holdMils(w, r);
+    const zs = ZEROS[w.optic], near = zs.reduce((b, z) => Math.abs(z - r) < Math.abs(b - r) ? z : b, zs[0]);
+    c.fillStyle = 'rgba(255,214,120,.95)';
+    c.fillText(`Ranged ${Math.round(r)} m · hold ${Math.abs(hm) < 0.05 ? 'centre' : `${Math.abs(hm).toFixed(1)} mil ${hm > 0 ? 'high' : 'low'}`}${near !== zeroDist(w) ? ` · or set zero ${near} m` : ''}`, cx, cy + R * 0.93);
+    // mark the hold point on the reticle
+    if (Math.abs(hm) < 12) { c.strokeStyle = 'rgba(255,170,40,.95)'; c.lineWidth = lw * 1.6; const y = cy - hm * ppm; c.beginPath(); c.moveTo(cx - ppm * 0.8, y); c.lineTo(cx - ppm * 0.25, y); c.moveTo(cx + ppm * 0.25, y); c.lineTo(cx + ppm * 0.8, y); c.stroke(); }
+  }
+  // a range card down the right: how far to hold for each distance with this weapon and zero
+  if (o.reticle === 'mil' || o.reticle === 'chevron') {
+    const z = zeroDist(w), rows = [];
+    for (const r of [100, 200, 300, 400, 500, 600, 700, 800, 1000, 1200]) { if (r > w.falloff[1] * 2.2) break; rows.push([r, holdMils(w, r)]); }
+    c.textAlign = 'left'; c.fillStyle = 'rgba(239,232,216,.8)';
+    const x0 = cx + R * 0.58, y0 = cy - rows.length * fs * 0.55;
+    c.fillText('Range  Hold', x0, y0 - fs * 1.2);
+    rows.forEach(([r, hm], i) => { c.fillStyle = r === z ? 'rgba(255,214,120,.95)' : 'rgba(239,232,216,.8)'; c.fillText(`${String(r).padStart(4, ' ')} m  ${hm >= 0 ? '+' : ''}${hm.toFixed(1)}`, x0, y0 + i * fs * 1.1); });
+    c.textAlign = 'center';
+  }
   if (VM.ads > 0.9) { const bw = R * 0.5, by = cy + R * 0.74; c.fillStyle = 'rgba(255,255,255,.18)'; c.fillRect(cx - bw / 2, by, bw, 4); c.fillStyle = VM.gasp > 0 ? '#e0603a' : '#9fd0e6'; c.fillRect(cx - bw / 2, by, bw * VM.breath, 4); }
+}
+// ---------- binoculars: a laser rangefinder and a mil scale for judging distance and size
+const BINO = { on: false, zoom: 7, d: null, t: 0, last: null, flash: 0, scanT: 0 };
+function laseRange() {
+  const o = camera.position, d = new THREE.Vector3(); camera.getWorldDirection(d);
+  const MAX = 3000; let best = MAX;
+  // the ground: march out, then narrow in
+  let prev = 0;
+  for (let s = 2; s < MAX; s += Math.min(8, 2 + s * 0.01)) {
+    const x = o.x + d.x * s, y = o.y + d.y * s, z = o.z + d.z * s;
+    if (y < heightAt(x, z)) { let a = prev, b = s; for (let k = 0; k < 10; k++) { const m = (a + b) / 2; if (o.y + d.y * m < heightAt(o.x + d.x * m, o.z + d.z * m)) b = m; else a = m; } best = b; break; }
+    prev = s;
+  }
+  // buildings and walls
+  const h = segment(o.x, o.y, o.z, o.x + d.x * best, o.y + d.y * best, o.z + d.z * best); if (h) best = Math.min(best, h.t * best);
+  // soldiers and vehicles
+  for (const a of actors) { if (a === ME || !a.alive || !a.body?.root.visible) continue; const c = chestPos(a, new THREE.Vector3()), v = c.sub(o), t = v.dot(d); if (t > 0 && t < best && v.lengthSq() - t * t < 0.36) best = t; }
+  for (const v of vehicles) { const rx = v.x - o.x, ry = v.y + 0.9 - o.y, rz = v.z - o.z, t = rx * d.x + ry * d.y + rz * d.z; if (t > 0 && t < best && rx * rx + ry * ry + rz * rz - t * t < 2.2) best = t; }
+  return best >= MAX ? null : best;
+}
+function updateBinos(dt, inp) {
+  if (inp.binos) { BINO.on = !BINO.on && ME.alive && ME.downed <= 0 && !(ME.veh && ME.veh.seat <= 1); sfx('ui'); }
+  if (BINO.on && (!ME.alive || ME.downed > 0 || (ME.veh && ME.veh.seat <= 1))) BINO.on = false;
+  P.binos = BINO.on;
+  if (!BINO.on) return;
+  if (wheel) { BINO.zoom = Math.max(3, Math.min(12, BINO.zoom * (wheel > 0 ? 0.85 : 1.18))); }
+  // the readout updates a few times a second; a click "lases" and remembers the distance for your scope
+  if ((BINO.scanT -= dt) <= 0) { BINO.scanT = 0.15; BINO.d = laseRange(); }
+  if (firePressed) { const r = laseRange(); if (r) { BINO.last = { d: r, t: time }; BINO.flash = 1.2; sfx('ui'); msg(`Ranged ${Math.round(r)} m · your scope will show where to hold`, 2.5); } }
+  BINO.flash = Math.max(0, BINO.flash - dt);
+}
+function drawBinos() {
+  const cvs = $('scope'), c = scopeX, W = cvs.width, H = cvs.height, cx = W / 2, cy = H / 2, R = Math.min(W * 0.3, H * 0.46);
+  c.clearRect(0, 0, W, H);
+  // two overlapping eyepieces
+  c.fillStyle = '#000'; c.beginPath(); c.rect(0, 0, W, H); c.arc(cx - R * 0.55, cy, R, 0, 7, true); c.fill();
+  c.globalCompositeOperation = 'destination-out'; c.beginPath(); c.arc(cx + R * 0.55, cy, R, 0, 7); c.arc(cx - R * 0.55, cy, R, 0, 7); c.fill(); c.globalCompositeOperation = 'source-over';
+  c.fillStyle = '#000'; c.beginPath(); c.rect(0, 0, W, H); c.arc(cx - R * 0.55, cy, R, 0, 7, true); c.arc(cx + R * 0.55, cy, R, 0, 7, true); c.fill('evenodd');
+  const ppm = (H / 2) / Math.tan(camera.fov * Math.PI / 360) * 0.001, lw = Math.max(1, H / 900);
+  // mil scale: across for width and lead, down for height and drop
+  c.strokeStyle = 'rgba(20,20,20,.85)'; c.fillStyle = 'rgba(20,20,20,.85)'; c.lineWidth = lw; c.font = `${Math.max(10, H / 72)}px Barlow,sans-serif`; c.textAlign = 'center';
+  c.beginPath(); c.moveTo(cx - ppm * 20, cy); c.lineTo(cx + ppm * 20, cy); c.moveTo(cx, cy - ppm * 2); c.lineTo(cx, cy + ppm * 8); c.stroke();
+  for (let m = -20; m <= 20; m++) { if (!m) continue; const L = (m % 5 === 0 ? 0.6 : 0.3) * ppm; c.beginPath(); c.moveTo(cx + m * ppm, cy - L); c.lineTo(cx + m * ppm, cy); c.stroke(); if (m % 5 === 0 && ppm > 3) c.fillText(Math.abs(m), cx + m * ppm, cy - L - 3); }
+  for (let m = 1; m <= 8; m++) { const L = (m % 5 === 0 ? 0.6 : 0.3) * ppm; c.beginPath(); c.moveTo(cx - L, cy + m * ppm); c.lineTo(cx + L, cy + m * ppm); c.stroke(); }
+  c.strokeStyle = 'rgba(200,40,30,.9)'; c.beginPath(); c.rect(cx - ppm * 0.5, cy - ppm * 0.5, ppm, ppm); c.stroke();
+  // readout
+  const d = new THREE.Vector3(); camera.getWorldDirection(d);
+  const brg = ((Math.atan2(d.x, -d.z) * 180 / Math.PI) + 360) % 360, el = Math.asin(Math.max(-1, Math.min(1, d.y))) * 1000;
+  c.font = `700 ${Math.max(16, H / 34)}px "Barlow Condensed",sans-serif`; c.fillStyle = BINO.flash > 0 ? '#ffd27a' : '#c8ff9a';
+  c.fillText(BINO.d ? `${Math.round(BINO.d)} m` : '---- m', cx, cy + R * 0.62);
+  c.font = `600 ${Math.max(12, H / 56)}px "Barlow Condensed",sans-serif`; c.fillStyle = 'rgba(220,235,210,.9)';
+  c.fillText(`${BINO.zoom.toFixed(0)}x · bearing ${brg.toFixed(0)}° · ${el >= 0 ? '+' : ''}${el.toFixed(0)} mil · click to range · wheel to zoom`, cx, cy + R * 0.74);
+  if (BINO.last && time - BINO.last.t < 120) c.fillText(`Last ranged ${Math.round(BINO.last.d)} m`, cx, cy + R * 0.83);
 }
 const EQN = [['frag', 'frag', 'Frag'], ['smoke', 'smoke', 'Smoke'], ['bandage', 'bandage', 'Bandage'], ['medkit', 'medkit', 'Medkit'], ['plate', 'plate', 'Plates']];
 let lastEq = '';
@@ -359,7 +433,7 @@ function setT(id, v) { if (_dom['t' + id] !== v) { _dom['t' + id] = v; $(id).tex
 function updateHud(dt) {
   const w = wep(ME), am = ammo(ME);
   const sc = scoped(ME);
-  $('scope').style.display = sc ? 'block' : 'none'; if (sc) drawScope(w);
+  $('scope').style.display = sc || BINO.on ? 'block' : 'none'; if (BINO.on) drawBinos(); else if (sc) drawScope(w);
   const spread = VM.ads > 0.3 || P.sprinting || !ME.alive ? 0 : 1;
   $('xh').style.opacity = spread * 0.9;
   const gap = 4 + Math.hypot(P.vx, P.vz) * 1.5 + (VM.sinceShot < 0.2 ? 5 : 0);
@@ -586,7 +660,7 @@ function placeCamera(dt) {
   camera.position.set(P.x + rx * P.lean * 0.42, P.y + eye - Math.abs(P.lean) * 0.07 + Math.abs(Math.sin(bobT)) * bob - deathCam * (P.eye - 0.25), P.z + rz * P.lean * 0.42);
   camera.rotation.set(P.pitch + VM.swayY + vc.kick + sy - deathCam * 0.3, P.yaw + VM.swayX + sx, -P.lean * 0.14 + Math.sin(bobT) * bob * 0.15 + deathCam * 0.9 + (ME.downed > 0 ? 0.25 : 0));
   const w = wep(ME), sc = scoped(ME);
-  const target = sc ? fovFor(zoomOf(w)) : fovFor(1 + (OPTICS[w.optic].scoped ? 0.5 : OPTICS[w.optic].zoom - 1) * (VM.adsE || 0)) + (P.sprinting ? 4 : 0) + vc.fov;
+  const target = BINO.on ? fovFor(BINO.zoom) : sc ? fovFor(zoomOf(w)) : fovFor(1 + (OPTICS[w.optic].scoped ? 0.5 : OPTICS[w.optic].zoom - 1) * (VM.adsE || 0)) + (P.sprinting ? 4 : 0) + vc.fov;
   if (Math.abs(camera.fov - target) > 0.01) { camera.fov += (target - camera.fov) * Math.min(1, dt * (sc ? 30 : 14)); camera.updateProjectionMatrix(); }
   sky.position.copy(camera.position);
   followSun(P.x, P.y, P.z);
@@ -798,6 +872,7 @@ function frameBody(now) {
   wind.value = time;
   // online, the match keeps running while the menu is open: other people are still playing
   if ((playing || NET.role) && GAME.state === 'play') {
+    if (playing) updateBinos(dt, { binos: KP('binos') }); else BINO.on = P.binos = false;
     const inp = {
       f: K('fwd'), b: K('back'), l: K('left'), r: K('right'),
       sprint: K('sprint'), walk: K('walk'),
@@ -805,7 +880,7 @@ function frameBody(now) {
       leanL: K('leanL'), leanR: K('leanR'), ads: mouseR,
       fire: mouseL, firePressed, reloadPressed: KP('reload'), modePressed: KP('mode'),
       zeroUp: KP('zeroUp'), zeroDown: KP('zeroDown'),
-      breath: K('sprint') && mouseR, wheel,
+      breath: K('sprint') && mouseR, wheel: BINO.on ? 0 : wheel,
       slot1: KP('slot1'), slot2: KP('slot2'), slot3: KP('slot3'), fragPressed: KP('frag'), smokePressed: KP('smoke'),
       bandagePressed: KP('bandage'), medkitPressed: KP('medkit'), platePressed: KP('plate'),
       speedMul: speedMul(ME), noSprint: !!ME.legHurt,
