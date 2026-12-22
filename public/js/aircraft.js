@@ -11,7 +11,7 @@ import { segment } from './collide.js';
 import { actors, damage, NETF, spawnActor } from './actors.js';
 import { TEAMS } from './data.js';
 import { VEH } from './hitreg.js';
-import { explosionFx, burn, puff } from './fx.js';
+import { explosionFx, burn, puff, bombFx } from './fx.js';
 import { fireBullet, bhooks } from './bullets.js';
 import { sfx, jetVoice, cannonVoice, listenerPos } from './audio.js';
 import { warheadBlast, thooks } from './throwables.js';
@@ -29,10 +29,11 @@ export const LOADOUTS = {
   strike: { name: 'Strike', st: ['aim', 'gbu', 'gbu', 'gbu', 'gbu', 'aim'] },
   air: { name: 'Air superiority', st: ['aim', 'aim', 'aim', 'aim', 'aim', 'aim'] },
   mixed: { name: 'Mixed', st: ['aim', 'aim', 'gbu', 'gbu', 'aim', 'aim'] },
+  bomber: { name: 'Bomber', st: ['gbu', 'gbu', 'gbu', 'gbu', 'gbu', 'gbu'] },
 };
 const LO_KEYS = Object.keys(LOADOUTS);
 // the GAU-22/A as the bullet code sees it: 25 mm, 1,085 m/s, 3,300 rounds a minute
-const GUN = { id: 'gau22', name: 'GAU-22/A 25 mm', def: { cal: '25mm', name: 'GAU-22/A' }, cal: { v0: 1085, drag: 0.00032, dmg: 420, pen: 2.5, armor: 3, loud: 3, tracer: 0xffa040 }, v0: 1085, drag: 0.00032, dmg: 420, pen: 2.5, falloff: [0, 4000, 1], loud: 3, flash: 1, launcher: false, rpm: 3300, he: 4 };
+const GUN = { id: 'gau22', name: 'GAU-22/A 25 mm', def: { cal: '25mm', name: 'GAU-22/A' }, cal: { v0: 1085, drag: 0.00032, dmg: 420, pen: 2.5, armor: 3, loud: 3, tracer: 0xff8a30 }, v0: 1085, drag: 0.00032, dmg: 420, pen: 2.5, falloff: [0, 4000, 1], loud: 3, flash: 1, launcher: false, rpm: 3300, he: 4 };
 export const gunWeapon = GUN;
 // warheads: a GBU-12 (Mk 82, 87 kg of HE) and a 25 mm HEI round, as the blast code wants them
 const GBU_WH = { r: 75, lethal: 30, dmg: 420, kind: 'rocket', big: 6, vehMul: 2.6, veh: 1400 };
@@ -197,6 +198,8 @@ function rotLocal(j, ax, ay, az, ang) { _dq.setFromAxisAngle(_ax.set(ax, ay, az)
 export function fly(j, dt) {
   const c = j.ctl, sp = j.vel.length();
   if (j.onGround) return roll(j, dt);
+  // landing assist: gear down and close over the ground, the nose comes up to level and the wings roll flat
+  if (j.gear && sp < 140) { const ag = j.y - GEAR_H - Math.max(heightAt(j.x, j.z), WATER); if (ag < 40) { const f0 = fwdOf(j), r0 = rightOf(j), u0 = upOf(j), pt = Math.asin(Math.max(-1, Math.min(1, f0.y))), bk = Math.atan2(-r0.y, u0.y), k = 1 - ag / 40; if (pt < -0.06) c.pitch = Math.max(c.pitch, Math.min(1, (-0.06 - pt) * 6 * k + 0.15 * k)); c.roll = c.roll * (1 - k) + Math.max(-1, Math.min(1, -bk * 3)) * k; } }
   const eff = Math.min(1, Math.max(0.06, (sp - 30) / 90)) * Math.min(1, Math.max(0.55, 1.7 - sp / 380));
   const gmax = 9 * G / Math.max(sp, 40);
   rotLocal(j, 1, 0, 0, Math.max(-gmax * 0.5, Math.min(gmax, c.pitch * 1.35 * eff)) * dt);
@@ -216,6 +219,9 @@ export function fly(j, dt) {
   j.vel.y -= G * dt;
   const lift = Math.min(1, Math.max(0, (sp - 45) / 45));
   j.vel.addScaledVector(up, G * lift * Math.max(0, up.y) * dt);
+  // ground cushion: with the gear down close over the ground the sink rate eases off (a gentle flare)
+  { const ag = j.y - GEAR_H - Math.max(heightAt(j.x, j.z), WATER); if (j.gear && ag < 25 && sp < 140 && sp > 58) j.vel.y = Math.max(j.vel.y, -(2.5 + ag * 0.3)); }
+  if (!j.gear && j.autoGear !== false && sp < 125 && j.vel.y < -0.5 && j.y - Math.max(heightAt(j.x, j.z), WATER) < 120) { j.gear = true; if (j.pilot?.isPlayer) jcfg.msg?.('Gear down', 1); }
   const ox = j.x, oy = j.y, oz = j.z;
   j.x += j.vel.x * dt; j.y += j.vel.y * dt; j.z += j.vel.z * dt;
   if (j.y > 4500) { j.y = 4500; j.vel.y = Math.min(0, j.vel.y); }
@@ -223,8 +229,8 @@ export function fly(j, dt) {
   // touching down: gear out, gentle, wings level, nose not too high, on dry ground
   if (j.y - GEAR_H <= gy) {
     const fe = fwdOf(j, new THREE.Vector3()), pitch = Math.asin(Math.max(-1, Math.min(1, fe.y))), rl = Math.atan2(-rightOf(j).y, upOf(j).y);
-    const ok = j.gear && j.vel.y > (j.pilot?.ai ? -9 : -6) && Math.abs(rl) < 0.3 && pitch > -0.08 && pitch < 0.35 && sp < 120 && heightAt(j.x, j.z) > WATER + 0.5;
-    if (!ok) { jcfg.debug?.('touch', j); return 'crash'; }
+    const ok = j.gear && j.vel.y > -10 && Math.abs(rl) < 0.6 && pitch > -0.2 && pitch < 0.4 && sp < 140 && heightAt(j.x, j.z) > WATER + 0.5;
+    if (!ok) { jcfg.debug?.('touch p' + pitch.toFixed(2) + ' r' + rl.toFixed(2) + ' g' + j.gear, j); return 'crash'; }
     j.y = gy + GEAR_H; j.vel.y = 0; j.onGround = true; j.yaw = Math.atan2(-fe.x, -fe.z); j.pitch = Math.max(0, pitch);
     return 'land';
   }
@@ -264,6 +270,7 @@ export function enterJet(a, j) {
   if (!j.alive || j.pilot || a.veh) return false;
   if (a.jet) leaveJet(a, 'quiet');
   j.pilot = a; a.jet = j; j.lock = null; j.lockT = 0;
+  if (j.onGround && j.throttle < 0.05) sfx('jetstart', { at: { x: j.x, y: j.y, z: j.z } });
   a.body.root.visible = false;
   if (!j.onGround) j.throttle = Math.max(j.throttle, 0.7);
   return true;
@@ -276,7 +283,7 @@ export function leaveJet(a, how = 'out') {
   const p = a.p;
   if (how === 'quiet') return true;
   if (how === 'eject') { const u = upOf(j); p.x = j.x + u.x * 4; p.z = j.z + u.z * 4; p.y = j.y + Math.max(2, u.y * 6); p.vx = j.vel.x * 0.15; p.vz = j.vel.z * 0.15; p.vy = 8; p.chute = true; p.onGround = false; if (!j.onGround) j.throttle = 0.3; }
-  else { const r = rightOf(j); p.x = j.x - r.x * 4; p.z = j.z - r.z * 4; p.y = heightAt(p.x, p.z); p.vx = p.vz = p.vy = 0; p.onGround = true; j.throttle = 0; }
+  else { sfx('jetdown', { at: { x: j.x, y: j.y, z: j.z } }); const r = rightOf(j); p.x = j.x - r.x * 4; p.z = j.z - r.z * 4; p.y = heightAt(p.x, p.z); p.vx = p.vz = p.vy = 0; p.onGround = true; j.throttle = 0; }
   p.stance = 'stand'; p.h = 1.8; p.eye = 1.64;
   return true;
 }
@@ -342,7 +349,7 @@ function gunStep(j, dt, trigger) {
     const o = new THREE.Vector3(j.x, j.y, j.z).addScaledVector(right, -0.9).addScaledVector(up, 0.4).addScaledVector(fwd, 6.2).addScaledVector(j.vel, dt * 0.5);
     const d = fwd.clone().addScaledVector(right, (Math.random() - .5) * 0.012).addScaledVector(up, (Math.random() - .5) * 0.012 + 0.006).normalize();
     // the shell leaves at the jet's speed plus its own
-    const sp = j.vel.length(); fireBullet(j.pilot, o, d.multiplyScalar(1).addScaledVector(j.vel, 1 / GUN.v0).normalize(), sp > 1 ? { ...GUN, v0: GUN.v0 + sp * 0.9 } : GUN, { tracer: false, he: j.gunN % GUN.he === 0 });
+    const sp = j.vel.length(); fireBullet(j.pilot, o, d.multiplyScalar(1).addScaledVector(j.vel, 1 / GUN.v0).normalize(), sp > 1 ? { ...GUN, v0: GUN.v0 + sp * 0.9 } : GUN, { tracer: j.gunN % 3 === 0, he: j.gunN % GUN.he === 0 });
   }
   return n;
 }
@@ -454,8 +461,8 @@ function bombStep(s, dt) {
 // 80 x 30 m ellipse along the bomb's path (deadly), soft vehicles go inside 20 m, and everyone to 250 m is shaken
 export function bombBlast(x, y, z, vx, vz, owner) {
   jcfg.fx('bomb', x, y, z);
-  warheadBlast(x, y, z, GBU_WH, owner, 'GBU-12', 'ground');
-  for (let k = 0; k < 5; k++) explosionFx(x + (Math.random() - .5) * 16, y + 2 + Math.random() * 6, z + (Math.random() - .5) * 16, 2.4);
+  bombFx(x, y, z); sfx('boom', { x, y, z, big: 7, kind: 'rocket' });
+  warheadBlast(x, y, z, { ...GBU_WH, big: 0 }, owner, 'GBU-12', 'ground');
   const h = Math.hypot(vx, vz) || 1, ux = vx / h, uz = vz / h;
   for (const a of actors) {
     if (!a.alive || a.jet) continue;
@@ -740,7 +747,7 @@ export function jetMsg(a, m) {
     case 'eject': if (j) leaveJet(a, 'eject'); return;
     case 'crash': if (j) destroyJet(j, 'crash'); return;
     case 'rearm': if (j) return startRearm(j, m.lo) ? 'Rearming: 10 s' : 'Stop on your own airfield to rearm';
-    case 'gun': { if (!j || !Array.isArray(m.o) || !Array.isArray(m.d)) return; const o = new THREE.Vector3(+m.o[0], +m.o[1], +m.o[2]), d = new THREE.Vector3(+m.d[0], +m.d[1], +m.d[2]).normalize(); if (o.distanceTo(_v.set(j.x, j.y, j.z)) > 80 || !Number.isFinite(d.x)) return; if (j.gun <= 0) return; j.gun--; fireBullet(a, o, d, { ...GUN, v0: GUN.v0 + j.vel.length() * 0.9 }, { tracer: false, he: !!m.he, net: true }); return; }
+    case 'gun': { if (!j || !Array.isArray(m.o) || !Array.isArray(m.d)) return; const o = new THREE.Vector3(+m.o[0], +m.o[1], +m.o[2]), d = new THREE.Vector3(+m.d[0], +m.d[1], +m.d[2]).normalize(); if (o.distanceTo(_v.set(j.x, j.y, j.z)) > 80 || !Number.isFinite(d.x)) return; if (j.gun <= 0) return; j.gun--; fireBullet(a, o, d, { ...GUN, v0: GUN.v0 + j.vel.length() * 0.9 }, { tracer: !!m.tr, he: !!m.he, net: true }); return; }
     case 'aim': { if (!j) return; const t = jets.find(q => q.id === m.id); if (t && t.team !== j.team && t.alive) fireMissile(j, t); else fireMissile(j, null); return; }
     case 'bomb': if (j) { if (Array.isArray(m.spi)) j.spi = new THREE.Vector3(+m.spi[0], +m.spi[1], +m.spi[2]); dropBomb(j); } return;
     case 'spi': if (j) j.spi = Array.isArray(m.spi) ? new THREE.Vector3(+m.spi[0], +m.spi[1], +m.spi[2]) : null; return;

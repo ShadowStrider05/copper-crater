@@ -61,7 +61,7 @@ export function initModes(pl) {
   jcfg.aa = () => { const O = GAME.ops; if (!O) return []; return O.sites.filter(s => s.type === 'aa' && s.st !== 'done').map(s => ({ id: s.id, x: s.x, z: s.z, n: s.n, team: O.def })); };
   jcfg.feed = (team, text) => { if (text) feed({ info: text, t: 6 }, team); };
   jcfg.fx = (k, x, y, z) => GAME.opsFx?.(k, x, y, z);
-  jcfg.onKill = (j, by) => { if (by) { by.score = (by.score || 0) + 100; by.kills = (by.kills || 0) + 1; } feed({ info: `${by ? by.name : 'Someone'} shot down a ${TEAMS[j.team].short} jet`, t: 6 }); };
+  jcfg.onKill = (j, by) => { if (by) { by.score = (by.score || 0) + 100; by.kills = (by.kills || 0) + 1; } feed({ info: `${by ? by.name : 'Someone'} shot down ${/^[AEIOU]/.test(TEAMS[j.team].short) ? 'an' : 'a'} ${TEAMS[j.team].short} jet`, t: 6 }); };
   opsHelpers({ feed,
     intel: t => [...intel[t].values()].map(o => ({ x: o.x, z: o.z, exact: o.exact, age: aiClock() - o.t, e: o.e })),
     fx: (k, x, y, z) => { GAME.opsFx?.(k, x, y, z); if (k === 'gun') { const L = aiCfg.listener; if (L) { const d = Math.hypot(L.x - x, L.z - z); sfx('boom', { x, y, z, big: 0.9, dist: d, delay: d / 343 }); } } },

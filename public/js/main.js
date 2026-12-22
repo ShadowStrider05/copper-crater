@@ -17,7 +17,7 @@ import { updateNades, thooks } from './throwables.js';
 import { updateFx, fxHooks } from './fx.js';
 import { segment } from './collide.js';
 import { jets, updateJets, nearestJet, enterJet, jcfg } from './aircraft.js';
-import { jetControls, jetCamera, renderCockpit, drawJetHud, hideJetHud, leftJet, enteredJet } from './jetview.js';
+import { jetControls, jetCamera, renderCockpit, drawJetHud, hideJetHud, leftJet, enteredJet, jetFilter } from './jetview.js';
 import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSeat, switchSeat, aimGun, fireGun, SEATS, VSTAT, atVehicleCargo, useCargo } from './vehicles.js';
 import { toggleMap, updateMap, mapOpen, initMapUI } from './bigmap.js';
 import { tickAI, indexFoliage, aiCfg, clearIntel } from './ai.js';
@@ -752,7 +752,8 @@ function updateSenses(dt) {
   $('eyeL').style.opacity = Math.min(1, SENSE.eyeL ** 0.7).toFixed(3); $('eyeR').style.opacity = Math.min(1, SENSE.eyeR ** 0.7).toFixed(3);
   $('bloodScr').style.opacity = Math.min(0.95, SENSE.blood).toFixed(3);
   const bl = (SENSE.blur > 0.04 ? `blur(${(SENSE.blur * 4.5).toFixed(1)}px) ` : '') + (SENSE.daze > 0.03 ? `brightness(${(1 - SENSE.daze * 0.6).toFixed(2)}) saturate(${(1 - SENSE.daze * 0.5).toFixed(2)})` : '');
-  if (cv.style.filter !== bl) cv.style.filter = bl;
+  const jf = ME?.jet && ME.alive ? jetFilter() : ''; const fl = (bl + ' ' + jf).trim();
+  if (cv.style.filter !== fl) cv.style.filter = fl;
   if ((SENSE.t -= dt) <= 0) { SENSE.t = 0.05; setEars(SENSE.muffle, SENSE.ring, dead && SENSE.black > 0.3); }
 }
 
@@ -1097,7 +1098,7 @@ function frameBody(now) {
       if (atBack && KP('use')) { if (GAME.mode === 'range') refillAtRangeVehicle(); else { openCargo(atBack); return; } }
       else if (!ME.veh && !ME.jet && ME.downed <= 0 && !rt && KP('use') && nearestJet(ME)) { const nj = nearestJet(ME); if (isClient()) NET.peer?.send({ t: 'jet', a: 'in', id: nj.id }); else enterJet(ME, nj); vehPressT = time; }
       else if (!ME.veh && !ME.jet && ME.downed <= 0 && !rt && KP('use')) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); if (i < 0) msg('No free seats', 1); else if (isClient()) netVeh({ a: 'in', id: nv.id, s: i }); else if (enterSeat(ME, nv, i)) msg(`${VSTAT.name} · ${SEATS[i].name}`, 1.4); vehPressT = time; } }
-      const ev = ME.jet ? (jetControls(ME.jet, dt, { K, KP, mouseL, mouseR, wheel, P, firePressed, client: isClient(), me: ME, noUse: time - vehPressT < 0.4 }), []) : ME.veh ? (vehicleControls(dt), []) : updatePlayer(P, inp, dt);
+      const ev = ME.jet ? (jetControls(ME.jet, dt, { kd: c => keys.has(c), kp: c => pressed.has(c), mouseL, mouseR, wheel, P, firePressed, client: isClient(), me: ME, noUse: time - vehPressT < 0.4 }), []) : ME.veh ? (vehicleControls(dt), []) : updatePlayer(P, inp, dt);
       for (const e of ev) {
         if (e.type === 'step') sfx('step', e);
         else if (e.type === 'land') { sfx('land', e); landImpulse(e.speed); }

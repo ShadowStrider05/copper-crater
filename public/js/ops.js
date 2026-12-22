@@ -659,7 +659,33 @@ export function orderFor(a) {
   const pick = who => who && O.marks.filter(m => m.by === who.id && (m.k === 'go' || m.k === 'def') && m.t - O.time < 480).at(-1);
   return pick(isOfficer(a) && a !== cmd ? cmd : off) || pick(cmd) || null;
 }
+// every bot reports what it sees: each group of enemies a bot on your side has eyes on gets an enemy mark for the
+// whole team (moved along as they move, gone a minute and a half after the last sighting), with a call on the radio
+function botSpotting(dt) {
+  if ((O.spotT = (O.spotT || 0) - dt) > 0) return; O.spotT = 2;
+  for (const t of ['A', 'B']) {
+    const seen = (H.intel?.(t) || []).filter(q => q.exact && q.age < 5 && q.e?.alive && !q.e.jet);
+    const groups = [];
+    for (const q of seen) {
+      const veh = !!q.e.veh, g = groups.find(g => g.veh === veh && Math.hypot(g.x - q.x, g.z - q.z) < 90);
+      if (g) { g.n++; g.x += (q.x - g.x) / g.n; g.z += (q.z - g.z) / g.n; } else groups.push({ x: q.x, z: q.z, n: 1, veh });
+    }
+    for (const g of groups) {
+      const k = g.veh ? 'veh' : 'inf';
+      const old = O.marks.find(m => m.team === t && m.k === k && m.auto && Math.hypot(m.x - g.x, m.z - g.z) < 160);
+      if (old) { old.x = g.x; old.z = g.z; old.t = O.time; old.n = Math.max(g.n, old.n || 1); continue; }
+      let by = null, bd = 500; for (const a of actors) if (a.ai && a.alive && a.team === t && !a.jet) { const d = Math.hypot(a.p.x - g.x, a.p.z - g.z); if (d < bd) { bd = d; by = a; } }
+      if (!by) continue;
+      const autos = O.marks.filter(m => m.team === t && m.auto); if (autos.length >= 30) O.marks.splice(O.marks.indexOf(autos[0]), 1);
+      O.marks.push({ id: ++O.markN, team: t, by: by.id, who: by.name, k, x: g.x, z: g.z, t: O.time, scope: 'team', auto: true, n: g.n });
+      const rt = O.radioT.get(t);
+      if (rt === undefined || rt - O.time > 6) { O.radioT.set(t, O.time); radio(t, by.name, g.veh ? `Enemy vehicle, ${placeName(g.x, g.z)}` : `Contact, ${g.n > 1 ? g.n + ' infantry' : 'enemy infantry'}, ${placeName(g.x, g.z)}`); }
+    }
+  }
+}
 function updateMarks(dt) {
+  botSpotting(dt);
+  for (const m of [...O.marks]) if (m.auto && m.t - O.time > 90) O.marks.splice(O.marks.indexOf(m), 1);
   for (const m of [...O.marks]) if (ENEMY_MARK.has(m.k) && m.t - O.time > 300) O.marks.splice(O.marks.indexOf(m), 1); // spotted enemies go stale after 5 minutes
 }
 // bot officers report what their squad sees, and ask for a ride when the squad is a long way from its job
@@ -668,13 +694,6 @@ function botOfficers(dt) {
   for (const t of ['A', 'B']) for (const o of O.off[t]) {
     if (!o.ai || !o.alive || o === O.cmd[t]) continue;
     const last = O.radioT.get(o) || {}; const now = -O.time;
-    const seen = [...(H.intel?.(t) || [])].filter(q => q.exact && q.age < 8 && Math.hypot(q.x - o.p.x, q.z - o.p.z) < 260 && q.e?.alive);
-    if (seen.length >= 2 && now - (last.c || -999) > 45) {
-      const cx = seen.reduce((s, q) => s + q.x, 0) / seen.length, cz = seen.reduce((s, q) => s + q.z, 0) / seen.length;
-      if (!O.marks.some(m => m.k === 'inf' && m.team === t && O.time - m.t > -60 && Math.hypot(m.x - cx, m.z - cz) < 120)) { addMark(o, cx, cz, 'inf'); radio(t, o.name, `Contact, ${seen.length} infantry near ${placeName(cx, cz)}`); last.c = now; }
-    }
-    const ev = vehicles.find(v => v.alive && v.team !== t && Math.hypot(v.x - o.p.x, v.z - o.p.z) < 300);
-    if (ev && now - (last.v || -999) > 60) { addMark(o, ev.x, ev.z, 'veh'); radio(t, o.name, `Enemy 4x4 near ${placeName(ev.x, ev.z)}`); last.v = now; }
     const job = o.ai.obj, far = job && Math.hypot(job.x - o.p.x, job.z - o.p.z) > 1200;
     if (far && !o.veh && now - (last.r || -999) > 180 && !vehicles.some(v => v.alive && v.team === t && Math.hypot(v.x - o.p.x, v.z - o.p.z) < 350)) { addMark(o, o.p.x, o.p.z, 'rq4'); last.r = now; }
     O.radioT.set(o, last);

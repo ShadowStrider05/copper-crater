@@ -60,7 +60,7 @@ function blast(n) {
   const room = kind === 'tbx' || handFrag ? indoors(x, y, z) : null;
   const big = W ? W.big : n.kind === 'rocket' ? 2.4 : n.kind === 'gl' ? 1.25 : 1;
   // a hand grenade is a sharp flash and grey-black smoke; the fragments do the work
-  explosionFx(x, y, z, big, handFrag ? 'frag' : ''); sfx('boom', { x, y, z, big, kind: kind === 'tbx' ? 'vehicle' : n.kind || 'frag' });
+  if (big > 0) { explosionFx(x, y, z, big, handFrag ? 'frag' : ''); sfx('boom', { x, y, z, big, kind: kind === 'tbx' ? 'vehicle' : n.kind || 'frag' }); }
   if (kind === 'tbx') { for (let k = 0; k < 3; k++) explosionFx(x + (Math.random() - .5) * 6, y + 1 + Math.random() * 2, z + (Math.random() - .5) * 6, 1.6); }
   VEH.blast?.(x, y, z, R, D, n.owner, n.kind || 'frag', n.hitVeh || null, W);
   blastBodies(x, y, z, Math.min(R, 14), D, L || 4);

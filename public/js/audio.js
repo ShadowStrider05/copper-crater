@@ -374,6 +374,11 @@ export function sfx(name, opt = {}) {
       if (heavy > 0.6 && d < 3) tone(t, 0.08, 120, 60, 0.25 * heavy / d, 'sine', out);
       break;
     }
+    case 'jetstart': case 'jetdown': {
+      const b = one(name === 'jetstart' ? 'jet_start' : 'jet_down'); if (!b) break;
+      const d = opt.dist ?? 0; play(t, b, Math.min(0.9, 60 / (40 + d)), out, { lp: d < 30 ? 0 : Math.max(800, 12000 * 60 / (60 + d)), echo: 0.2 });
+      break;
+    }
     case 'rocket': {
       const d = opt.dist ?? 0, v = d < 1 ? 0.9 : Math.min(0.9, 60 / (60 + d));
       const rl = one('launch_rpg'); if (rl) { play(t, rl, v * 1.1, out, { lp: d < 1 ? 0 : Math.max(500, 12000 * 60 / (60 + d)), verb: 0.25, echo: 0.4, room: 0.3 }); break; }
@@ -387,6 +392,9 @@ export function sfx(name, opt = {}) {
       let d = opt.dist ?? 20, tt = t, o2 = out;
       const big = opt.big || 1;
       if (opt.x !== undefined) { const at = { x: opt.x, y: opt.y, z: opt.z }; d = Math.hypot(opt.x - LIS.x, opt.z - LIS.z); tt = t + d / 343; o2 = bus({ at, occ: true }); }
+      // a bomb: its own recordings, heard a long way off
+      const bb = big >= 6 && (d > 700 ? one('boom_bomb_far') || one('boom_bomb') : one('boom_bomb'));
+      if (bb) { play(tt, bb, Math.min(2, 900 / (300 + d)), o2, { lp: Math.max(300, 14000 * 500 / (500 + d)), verb: 0.25, echo: 0.6, room: 0.3 }); tone(tt, 1.4, 40, 22, Math.min(1, 300 / (150 + d)), 'sine', o2); break; }
       const v = Math.min(1.2 + (big - 1) * 0.3, 120 * Math.sqrt(big) / (60 + d));
       const lp = Math.max(500, 14000 * 80 / (80 + d));
       const size = { frag: 1.12, gl: 1.22, rocket: 0.95, vehicle: 0.84 }[opt.kind];
@@ -515,17 +523,24 @@ export function jetVoice() {
   const lo = ctx.createOscillator(); lo.type = 'triangle'; lo.frequency.value = 38; const lg = ctx.createGain(); lg.gain.value = 0; lo.connect(lg); lg.connect(g);
   const pan = panned(g); const send = ctx.createGain(); send.gain.value = 0.2; g.connect(send); send.connect(echoIn);
   wh.start(); rs.start(); lo.start();
+  // the recordings (when they've loaded): the engine loop, and a roar on top for power and afterburner
+  const rec = [];
+  const layer = (k) => { const b = one(k); if (!b) return null; const src = ctx.createBufferSource(); src.buffer = b; src.loop = true; src.loopStart = 0.06; src.loopEnd = b.duration - 0.06; const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 18000; const lg = ctx.createGain(); lg.gain.value = 0; src.connect(f); f.connect(lg); lg.connect(g); src.start(ctx.currentTime, Math.random() * (b.duration - 1)); const L = { src, f, g: lg }; rec.push(L); return L; };
+  const loopL = layer('jet_loop'), roarL = layer('jet_roar');
+  if (loopL) { wg.gain.value = 0.03; rg.gain.value = 0.25; }
   let dead = false;
   return {
     update(rpm, ab, vol, at, inside) {
       if (dead) return; const t = ctx.currentTime;
+      if (loopL) { loopL.src.playbackRate.setTargetAtTime(0.75 + rpm * 0.45, t, 0.4); loopL.g.gain.setTargetAtTime(1.6 * (0.5 + rpm * 0.5), t, 0.3); loopL.f.frequency.setTargetAtTime(inside ? 1200 : 16000, t, 0.2); }
+      if (roarL) { roarL.src.playbackRate.setTargetAtTime(0.85 + rpm * 0.2, t, 0.4); roarL.g.gain.setTargetAtTime(1.4 * (rpm * 0.6 + ab * 0.9), t, 0.3); roarL.f.frequency.setTargetAtTime(inside ? 700 : 14000, t, 0.2); }
       wh.frequency.setTargetAtTime(700 + rpm * 2400, t, 0.3); wf.frequency.setTargetAtTime(1400 + rpm * 4200, t, 0.3);
       rf.frequency.setTargetAtTime(inside ? 300 + rpm * 500 : 500 + rpm * 1600 + ab * 1800, t, 0.3);
       lg.gain.setTargetAtTime(ab * 0.35, t, 0.3);
       g.gain.setTargetAtTime(vol * (0.05 + rpm * 0.12 + ab * 0.12), t, 0.2);
       placePan(pan, inside ? null : at, t);
     },
-    stop() { if (dead) return; dead = true; const t = ctx.currentTime; g.gain.setTargetAtTime(0, t, 0.3); setTimeout(() => { for (const o of [wh, rs, lo]) try { o.stop(); } catch {} }, 1500); },
+    stop() { if (dead) return; dead = true; const t = ctx.currentTime; g.gain.setTargetAtTime(0, t, 0.3); setTimeout(() => { for (const o of [wh, rs, lo, ...rec.map(r => r.src)]) try { o.stop(); } catch {} }, 1500); },
   };
 }
 // a rotary cannon: a 55 Hz buzz-saw with a crackle on top
@@ -540,7 +555,12 @@ export function cannonVoice() {
   o.start(); n.start(); lfo.start();
   let dead = false;
   return {
-    set(on, vol, at) { if (dead) return; const t = ctx.currentTime; g.gain.setTargetAtTime(on ? 0.35 * vol : 0, t, on ? 0.01 : 0.05); placePan(pan, at, t); },
+    set(on, vol, at) {
+      if (dead) return; const t = ctx.currentTime, b = one('cannon_shot');
+      g.gain.setTargetAtTime(on ? (b ? 0.12 : 0.35) * vol : 0, t, on ? 0.01 : 0.05); placePan(pan, at, t);
+      if (on && b) { if (!this.next || this.next < t) this.next = t; while (this.next < t + 0.12) { play(this.next, b, 0.55 * vol, pan || master, { rate: 0.95 + Math.random() * 0.12, echo: 0.25, room: 0.15 }); this.next += 1 / 16; } }
+      else this.next = 0;
+    },
     stop() { if (dead) return; dead = true; g.gain.setTargetAtTime(0, ctx.currentTime, 0.05); setTimeout(() => { for (const x of [o, n, lfo]) try { x.stop(); } catch {} }, 600); },
   };
 }

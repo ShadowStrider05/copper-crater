@@ -136,6 +136,51 @@ export function explosionFx(x, y, z, big = 1, style = '') {
   decal(holeMat, x, heightAt(x, z), z, 0, 1, 0, 2.6 * Math.sqrt(b) * (b > 1.5 ? 1.4 : 1), 160);
   fxHooks.blast?.(x, y, z, b);
 }
+// a 500 lb bomb (the photos): a flash and a short fireball, dark brown earth thrown up in spikes, a black-brown
+// column climbing 50 m and more, a grey-brown dust skirt rolling out along the ground, debris; it hangs for half a minute
+const bigPuffs = [];
+for (let i = 0; i < 140; i++) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: TEX.soft, transparent: true, depthWrite: false })); s.visible = false; s.userData = { life: 0 }; scene.add(s); bigPuffs.push(s); }
+let bpi = 0;
+function bigPuff(x, y, z, color, size, life, vx, vy, vz, grow, g = 0, op = 0.95) {
+  const s = bigPuffs[bpi = (bpi + 1) % bigPuffs.length];
+  s.position.set(x, y, z); s.material.color.set(color); s.material.opacity = op; s.material.rotation = Math.random() * 6.28;
+  s.scale.setScalar(size); s.visible = true; Object.assign(s.userData, { life, max: life, size, vx, vy, vz, grow, g, op });
+}
+function updateBigPuffs(dt) {
+  for (const s of bigPuffs) {
+    if (!s.visible) continue; const u = s.userData;
+    u.life -= dt; if (u.life <= 0) { s.visible = false; continue; }
+    const k = 1 - u.life / u.max;
+    u.vy -= u.g * dt; u.vx *= 1 - dt * 0.9; u.vz *= 1 - dt * 0.9; if (u.g < 0) u.vy *= 1 - dt * 0.15;
+    s.position.x += u.vx * dt + wind.x * dt; s.position.y += u.vy * dt; s.position.z += u.vz * dt + wind.z * dt;
+    s.scale.setScalar(u.size * (1 + k * u.grow)); s.material.opacity = u.op * Math.min(1, (1 - k) * 1.6) * (k < 0.04 ? k / 0.04 : 1);
+  }
+}
+const wind = { x: 1.2, z: 0.6 };
+export function bombFx(x, y, z) {
+  const g = heightAt(x, z); y = Math.max(y, g);
+  // the flash and the fireball (gone in under a second, like the photos)
+  puff(x, y + 6, z, 0xfff2d8, 34, 0.14, 0, 0, 0, true, 0.6);
+  for (let k = 0; k < 16; k++) puff(x + rnd(7), y + 2 + Math.random() * 9, z + rnd(7), k % 3 === 0 ? 0xffe6a8 : k % 3 === 1 ? 0xff9a30 : 0xff6a1a, 7 + Math.random() * 9, 0.45 + Math.random() * 0.45, rnd(12), 6 + Math.random() * 16, rnd(12), true, 1.8);
+  // earth thrown up in spikes, dark at the core, falling back
+  for (let sp = 0; sp < 10; sp++) {
+    const a = Math.random() * 6.28, e = 0.75 + Math.random() * 0.65, v = 40 + Math.random() * 40;
+    for (let k = 0; k < 7; k++) { const f = 0.35 + k * 0.11; bigPuff(x, y + 1, z, k % 2 ? 0x3e3024 : 0x5a4632, 3 + k * 0.8, 3.5 + Math.random() * 2.5, Math.cos(a) * Math.cos(e) * v * f, Math.sin(e) * v * f, Math.sin(a) * Math.cos(e) * v * f, 2.2, 7); }
+  }
+  // the black-brown column, climbing and spreading
+  for (let k = 0; k < 34; k++) { const h = Math.random(); bigPuff(x + rnd(9), y + 4 + h * 26, z + rnd(9), k % 3 === 0 ? 0x1e1a17 : k % 3 === 1 ? 0x3a3027 : 0x5a4a3a, 11 + Math.random() * 12, 14 + Math.random() * 16, rnd(3), 5 + h * 9 + Math.random() * 4, rnd(3), 2.6, 0.25); }
+  // the grey-brown dust skirt rolling out along the ground
+  for (let k = 0; k < 26; k++) { const a = Math.random() * 6.28, v = 22 + Math.random() * 30; bigPuff(x + Math.cos(a) * 4, y + 2, z + Math.sin(a) * 4, k % 2 ? 0x9a8a70 : 0x7a6a56, 7 + Math.random() * 6, 10 + Math.random() * 12, Math.cos(a) * v, 1 + Math.random() * 2.5, Math.sin(a) * v, 3.2, 0, 0.8); }
+  // debris and sparks
+  for (let k = 0; k < 40; k++) chunks(x, y + 1, z, 9);
+  for (let k = 0; k < 30; k++) puff(x, y + 1, z, 0x2e241a, 0.3 + Math.random() * 0.4, 2 + Math.random(), rnd(30), 15 + Math.random() * 30, rnd(30), false, 0.4, 14);
+  for (let k = 0; k < 24; k++) puff(x, y + 1, z, 0xffd070, 0.12 + Math.random() * 0.1, 0.9 + Math.random() * 0.8, rnd(40), 8 + Math.random() * 25, rnd(40), true, 0.2, 12);
+  { let r = rings.find(q => !q.m.visible); if (!r) { r = { m: new THREE.Mesh(ringGeo, ringMat.clone()) }; scene.add(r.m); rings.push(r); } r.m.position.set(x, g + 0.3, z); r.m.visible = true; r.t = 0; r.b = 9; }
+  fires.push({ x, y, z, t: 0, life: 9, b: 3.2, acc: 0 });
+  boomLight.position.set(x, y + 8, z); boomLight.intensity = 400 * 60; boomLight.distance = 400;
+  decal(holeMat, x, g, z, 0, 1, 0, 13, 400);
+  fxHooks.blast?.(x, y, z, 7);
+}
 // debris chunks: small dark tumbling bits that arc out and fall, leaving a trail of embers
 const chunkGeo = new THREE.BoxGeometry(1, 1, 1), chunkMat = new THREE.MeshLambertMaterial({ color: 0x2e2620 }), chunkList = [];
 function chunks(x, y, z, b) {
@@ -177,6 +222,7 @@ export function inSmoke(ax, ay, az, bx, by, bz) {
 }
 
 export function updateFx(dt) {
+  updateBigPuffs(dt);
   for (const s of puffs) {
     if (!s.visible) continue; const u = s.userData;
     u.life -= dt; if (u.life <= 0) { s.visible = false; continue; }
