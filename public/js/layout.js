@@ -1,5 +1,5 @@
 // Map layout: settlements at each objective, scattered farms, roads, forests, hedgerows, the firing range. Pure JS.
-import { heightAt, normalAt, fbm, rng, riverDist, riverZ, inCrater, onLane, RANGE, CRATER, PLAYX, PLAYZ, WATER, SITES, roads, roadDist, MAPID } from './terrain.js';
+import { heightAt, normalAt, fbm, rng, riverDist, riverZ, inCrater, onLane, RANGE, CRATER, PLAYX, PLAYZ, WATER, SITES, roads, roadDist, MAPID, inSea, VALLEYS } from './terrain.js';
 import { addBox, addCyl } from './collide.js';
 
 export const SPAWN = { x: RANGE.x0 + 12, z: RANGE.z, yaw: -Math.PI / 2 };
@@ -48,6 +48,7 @@ export function buildLayout(progress) {
   buildRange(); buildCourse();
   SITES.points.forEach((s, i) => site(s, i, r));
   progress?.(0.2);
+  buildTowns(r);
   buildFarms(r);
   buildBridges();
   for (const s of SITES.points) addClear({ x: s.x, z: s.z, r: 14 });
@@ -66,7 +67,7 @@ function buildArenas() {
   const dry = (x, z) => heightAt(x, z) > WATER + 0.5;
   const edgeSpawn = (x, z0) => { for (const dz of [0, 30, -30, 60, -60, 90, -90, 120, -120]) if (dry(x, z0 + dz)) return { x, z: z0 + dz }; return { x, z: z0 }; };
   TDM.arenas.push({ name: 'Original area', zone: { ...TDM.zone }, spawn: { A: { ...TDM.spawn.A }, B: { ...TDM.spawn.B } }, goals: [...TDM.goals] });
-  for (const s of SITES.points) {
+  for (const s of [...SITES.points, ...TOWNS]) {
     const zone = { x0: Math.max(-PLAYX + 30, s.x - 270), x1: Math.min(PLAYX - 30, s.x + 270), z0: Math.max(-PLAYZ + 30, s.z - 230), z1: Math.min(PLAYZ - 30, s.z + 230) };
     TDM.arenas.push({ name: s.n || 'Settlement', zone, spawn: { A: edgeSpawn(zone.x0 + 30, s.z), B: edgeSpawn(zone.x1 - 30, s.z) }, goals: [...(s.goals || []), ...siteGoals(s, 200)] });
   }
@@ -79,6 +80,74 @@ export function pickArena(i) {
 }
 const goalsOf = new Map();
 function siteGoals(s, rad) { return [{ x: s.x, z: s.z }, { x: s.x + rad * 0.5, z: s.z }, { x: s.x - rad * 0.5, z: s.z + 40 }, { x: s.x, z: s.z - rad * 0.5 }]; }
+
+// ---------- towns and roads across the big map, away from the Frontline objectives
+export const TOWNS = [];
+const TOWN_NAMES = { valley: ['Oakridge', 'Hollin', 'Brackwater', 'Sedge Cross', 'Westmere', 'Larkfield', 'Stonebury', 'Elm Hollow', 'Ashby', 'Fennick', 'Redmill', 'Coldharbour'],
+  pass: ['Tannenhof', 'Grauwald', 'Steinbach', 'Kaltbrunn', 'Eisental', 'Lärchenau', 'Felsheim', 'Bergstadt', 'Moorhaus', 'Hohenfurt', 'Wolfsgrund', 'Schneeberg'],
+  coast: ['Saltby', 'Gullhaven', 'Marram', 'Reedham', 'Tidewell', 'Ebbston', 'Shingle End', 'Dykeside', 'Wrackford', 'Sandling', 'Brinehurst', 'Ferrymead'] };
+function flatEnough(x, z, rad) { const h0 = heightAt(x, z); for (let a = 0; a < 6.28; a += 0.8) { const h = heightAt(x + Math.cos(a) * rad, z + Math.sin(a) * rad); if (Math.abs(h - h0) > rad * 0.12) return false; } return normalAt(x, z).y > 0.93; }
+function inValley(x, z) { if (MAPID !== 'pass') return true; return Math.min(...Object.values(VALLEYS).map(f => Math.abs(z - f(x)))) < 230; }
+function buildTowns(r) {
+  const names = TOWN_NAMES[MAPID] || TOWN_NAMES.valley;
+  for (let k = 0; k < 6000 && TOWNS.length < 11; k++) {
+    const x = (r() * 2 - 1) * (PLAYX - 350), z = (r() * 2 - 1) * (PLAYZ - 350);
+    if (SITES.points.some(s => Math.hypot(s.x - x, s.z - z) < 650) || TOWNS.some(t => Math.hypot(t.x - x, t.z - z) < 1000)) continue;
+    if (Math.hypot(x - SITES.start.x, z - SITES.start.z) < 500 || onLane(x, z, 300) || inCrater(x, z) || riverDist(x, z) < 90) continue;
+    if (inSea(x, z) || heightAt(x, z) < WATER + 2 || !inValley(x, z) || !flatEnough(x, z, 60)) continue;
+    const t = { x, z, n: names[TOWNS.length % names.length], r: 110, kind: 'town' };
+    TOWNS.push(t); town(t, r);
+  }
+  // a road network: every town joins its two nearest neighbours (towns, objectives or HQ), winding a little
+  const nodes = [SITES.start, ...SITES.points, ...TOWNS], done = new Set();
+  for (const t of TOWNS) {
+    const near = nodes.filter(o => o !== t).sort((a, b) => Math.hypot(a.x - t.x, a.z - t.z) - Math.hypot(b.x - t.x, b.z - t.z)).slice(0, 2);
+    for (const o of near) {
+      const key = [nodes.indexOf(t), nodes.indexOf(o)].sort().join('-'); if (done.has(key)) continue; done.add(key);
+      windingRoad(t, o, r, 2.2);
+    }
+  }
+  // and a ring road joining the farthest towns, so there's always another way round
+  const ring = [...TOWNS].sort((a, b) => Math.atan2(a.z, a.x) - Math.atan2(b.z, b.x));
+  for (let i = 0; i < ring.length; i++) { const a = ring[i], b = ring[(i + 1) % ring.length]; const key = [nodes.indexOf(a), nodes.indexOf(b)].sort().join('-'); if (!done.has(key) && Math.hypot(a.x - b.x, a.z - b.z) < 2600) { done.add(key); windingRoad(a, b, r, 2); } }
+}
+// a road in a few bends from a to b; it bends towards flatter ground and (on the pass) keeps to the valleys
+function windingRoad(a, b, r, w) {
+  const L = Math.hypot(b.x - a.x, b.z - a.z), n = Math.max(2, Math.round(L / 260));
+  const nx = -(b.z - a.z) / L, nz = (b.x - a.x) / L;
+  let px = a.x, pz = a.z;
+  for (let i = 1; i <= n; i++) {
+    const t = i / n; let x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
+    if (i < n) {
+      let best = null, bs = 1e9;
+      for (let k = 0; k < 7; k++) {
+        const o = (r() - 0.5) * Math.min(220, L * 0.2), cx = x + nx * o, cz = z + nz * o;
+        const s = (1 - normalAt(cx, cz).y) * 40 + Math.abs(heightAt(cx, cz) - heightAt(px, pz)) * 0.4 + (inValley(cx, cz) ? 0 : 30) + (heightAt(cx, cz) < WATER + 0.5 ? 50 : 0);
+        if (s < bs) { bs = s; best = [cx, cz]; }
+      }
+      [x, z] = best;
+    }
+    roads.push({ ax: px, az: pz, bx: x, bz: z, w });
+    px = x; pz = z;
+  }
+}
+// a town: two crossing streets, houses along them, a yard or two
+function town(t, r) {
+  const ang = r() * Math.PI, cx = Math.cos(ang), sz = Math.sin(ang), L = 150;
+  roads.push({ ax: t.x - cx * L, az: t.z - sz * L, bx: t.x + cx * L, bz: t.z + sz * L, w: 3.5 }, { ax: t.x + sz * L * 0.8, az: t.z - cx * L * 0.8, bx: t.x - sz * L * 0.8, bz: t.z + cx * L * 0.8, w: 3 });
+  addClear({ x: t.x, z: t.z, r: 20 });
+  let n = 0;
+  for (let k = 0; k < 60 && n < 14; k++) {
+    // along one of the streets, set back from it
+    const main = r() < 0.6, along = (r() - 0.5) * (main ? 260 : 200), side = (r() < 0.5 ? -1 : 1) * (13 + r() * 10);
+    const x = main ? t.x + cx * along - sz * side : t.x + sz * along + cx * side, z = main ? t.z + sz * along + cx * side : t.z - cx * along + sz * side;
+    if (isClear(x, z, 6) || heightAt(x, z) < WATER + 1) continue;
+    if (house(x, z, 8 + r() * 5, 7 + r() * 3, 900 + TOWNS.length * 50 + k, r() < 0.75)) n++;
+  }
+  if (r() < 0.7) warehouse(t.x + cx * 70 + sz * 40, t.z + sz * 70 - cx * 40, 16, 10, 77 + TOWNS.length);
+  for (let k = 0; k < 3; k++) car(t.x + cx * (k * 20 - 20) + sz * 7, t.z + sz * (k * 20 - 20) - cx * 7, Math.abs(cx) > Math.abs(sz), 300 + k);
+  t.goals = siteGoals(t, 160);
+}
 
 // ---------- buildings
 // house(cx, cz, W, D, seed, roof): walls with door and window gaps; roofed houses become proper rooms
@@ -248,9 +317,9 @@ function site(s, idx, r) {
 function buildFarms(r) {
   // farms dotted across the valley, away from objectives
   let made = 0;
-  for (let k = 0; k < 400 && made < 46; k++) {
+  for (let k = 0; k < 2400 && made < 150; k++) {
     const x = (r() * 2 - 1) * (PLAYX - 100), z = (r() * 2 - 1) * (PLAYZ - 100);
-    if (SITES.points.some(s => Math.hypot(s.x - x, s.z - z) < s.r + 120) || isClear(x, z, 40) || riverDist(x, z) < 50 || onLane(x, z, 60)) continue;
+    if (SITES.points.some(s => Math.hypot(s.x - x, s.z - z) < s.r + 120) || TOWNS.some(t => Math.hypot(t.x - x, t.z - z) < 260) || isClear(x, z, 40) || riverDist(x, z) < 50 || onLane(x, z, 60) || inSea(x, z) || heightAt(x, z) < WATER + 1.5) continue;
     if (normalAt(x, z).y < 0.9) continue;
     const seed = 200 + k;
     if (!house(x, z, 9 + r() * 4, 7 + r() * 3, seed, r() < 0.6)) continue;
@@ -263,7 +332,17 @@ function buildFarms(r) {
   }
 }
 function buildBridges() {
-  for (const x of [-1800, -300, 1100, 2300]) {
+  // the old crossings, plus one wherever a new road meets the river
+  const xs = [-1800, -300, 1100, 2300];
+  if (MAPID !== 'pass') for (const rd of [...roads]) {
+    const f = x => 0;
+    const s0 = Math.sign(rd.az - riverZ(rd.ax)), s1 = Math.sign(rd.bz - riverZ(rd.bx));
+    if (s0 === s1 || Math.abs(rd.bx - rd.ax) > Math.abs(rd.bz - rd.az) * 1.5) continue;
+    let lo = 0, hi = 1; for (let k = 0; k < 20; k++) { const m = (lo + hi) / 2, x = rd.ax + (rd.bx - rd.ax) * m, z = rd.az + (rd.bz - rd.az) * m; if (Math.sign(z - riverZ(x)) === s0) lo = m; else hi = m; }
+    const x = Math.round(rd.ax + (rd.bx - rd.ax) * lo);
+    if (xs.every(o => Math.abs(o - x) > 150)) xs.push(x);
+  }
+  for (const x of xs) {
     const zr = riverZ(x); if (Math.abs(zr) > PLAYZ) continue;
     for (let dz = -18; dz < 18; dz += 1) {
       const z = zr + dz + 0.5, top = Math.max(2.3, Math.max(heightAt(x - 2, z), heightAt(x + 2, z)) + 0.08);
@@ -282,7 +361,7 @@ function treeOk(x, z, h) {
 function growForests(r) {
   const LX = PLAYX + 220, LZ = PLAYZ + 220;
   const conifer = MAPID === 'pass' ? 0.6 : MAPID === 'coast' ? -0.45 : 0;
-  for (let k = 0; k < 900000 && trees.length < 82000; k++) {
+  for (let k = 0; k < 2600000 && trees.length < 190000; k++) {
     const x = (r() * 2 - 1) * LX, z = (r() * 2 - 1) * LZ, f = forest(x, z);
     const edge = Math.abs(x) > PLAYX - 20 || Math.abs(z) > PLAYZ - 20;
     const dens = edge ? 0.5 : f > 0.2 ? 0.95 : f > 0.12 ? 0.45 : f > 0.05 ? 0.08 : 0.006;
@@ -296,7 +375,7 @@ function growForests(r) {
     if (Math.abs(x) < PLAYX + 30 && Math.abs(z) < PLAYZ + 30) addCyl({ x, z, r: 0.26 * s + 0.06, y0: h - 1, y1: h + (pine ? 3.2 : 3.6) * s, mat: 'wood', tree: true });
   }
   // undergrowth: thick at forest edges, scattered in fields
-  for (let k = 0; k < 520000 && bushes.length < 80000; k++) {
+  for (let k = 0; k < 1500000 && bushes.length < 120000; k++) {
     const x = (r() * 2 - 1) * (PLAYX + 100), z = (r() * 2 - 1) * (PLAYZ + 100), f = forest(x, z);
     const dens = f > 0.05 && f < 0.24 ? 0.75 : f >= 0.24 ? 0.25 : riverDist(x, z) < 45 ? 0.35 : 0.03;
     if (r() > dens) continue;
@@ -306,7 +385,7 @@ function growForests(r) {
   }
 }
 function hedgerows(r) {
-  for (let k = 0; k < (MAPID === 'coast' ? 420 : MAPID === 'pass' ? 60 : 200); k++) {
+  for (let k = 0; k < (MAPID === 'coast' ? 1600 : MAPID === 'pass' ? 200 : 750); k++) {
     let x = (r() * 2 - 1) * (PLAYX - 50), z = (r() * 2 - 1) * (PLAYZ - 50);
     const a = r() < 0.5 ? 0 : Math.PI / 2 + (r() - .5) * 0.3, L = 60 + r() * 220, dx = Math.cos(a), dz = Math.sin(a);
     for (let d = 0; d < L; d += 1.4 + r()) {
@@ -318,7 +397,7 @@ function hedgerows(r) {
   }
 }
 function scatterRocks(r) {
-  for (let k = 0; k < 120000 && rocks.length < 4200; k++) {
+  for (let k = 0; k < 400000 && rocks.length < 14000; k++) {
     const x = (r() * 2 - 1) * (PLAYX + 150), z = (r() * 2 - 1) * (PLAYZ + 150), h = heightAt(x, z), n = normalAt(x, z);
     const want = inCrater(x, z) ? 0.4 : n.y < 0.85 ? 0.5 : 0.02;
     if (r() > want || h < WATER + 0.3 || onLane(x, z, 8) || isClear(x, z, 2) || roadDist(x, z) < 2) continue;

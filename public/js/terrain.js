@@ -1,9 +1,9 @@
-// Terrain height data for the long valley (6.8 km by 2.4 km). Pure JS, no three.js.
-export const SX = 6800, SZ = 2400;            // generated area, metres
+// Terrain height data: 7 x 7 km to play in, with mountains round the edge. Pure JS, no three.js.
+export const SX = 7900, SZ = 7900;            // generated area, metres
 export const X0 = -SX / 2, Z0 = -SZ / 2;
 export const STEP = 5;
 export const NX = SX / STEP + 1, NZ = SZ / STEP + 1;
-export const PLAYX = 3050, PLAYZ = 860;       // playable half-extents
+export const PLAYX = 3500, PLAYZ = 3500;      // playable half-extents (7 x 7 km)
 export const PLAY = PLAYZ;                    // kept for older callers
 export const WATER = 0;
 
@@ -20,7 +20,11 @@ export const SITES = {};
 export const RANGE = { x0: -2960, x1: -2080, z: 640, h: 0, half: 18, blend: 40 };
 export const CRATER = { x: 1660, z: 250, r: 170 };
 const passZ = x => 90 * Math.sin(x * 0.0008) + 30 * Math.sin(x * 0.0023 + 1);
-const seaZ = x => -560 + 80 * Math.sin(x * 0.0015) + 40 * Math.sin(x * 0.004);
+// side valleys on the pass, north and south of the main road
+const northZ = x => 1900 + 260 * Math.sin(x * 0.0009 + 2) + 80 * Math.sin(x * 0.003);
+const southZ = x => -1900 + 240 * Math.sin(x * 0.001 - 1) + 70 * Math.sin(x * 0.0027 + 3);
+export const VALLEYS = { passZ, northZ, southZ };
+const seaZ = x => -2100 + 120 * Math.sin(x * 0.0015) + 60 * Math.sin(x * 0.004); // the coast's sea: the south of the map
 if (MAPID === 'valley') {
   Object.assign(SITES, {
     start: { x: -2950, z: 110 },
@@ -105,7 +109,7 @@ function baseHeight(x, z) {
 function edge(x, z) { const ex = Math.abs(x) - (PLAYX + 60), ez = Math.abs(z) - (PLAYZ + 60); return smooth(-40, 260, Math.max(ex, ez)); }
 function passHeight(x, z) {
   // high ridges either side of a valley road that climbs from west to east
-  const dv = Math.abs(z - passZ(x)), floor = 20 + (x + 3000) * 0.014;
+  const dv = Math.min(Math.abs(z - passZ(x)), Math.abs(z - northZ(x)) * 1.15, Math.abs(z - southZ(x)) * 1.15), floor = 20 + (x + 3000) * 0.014;
   let h = floor + 25 + fbm(x * 0.003, z * 0.003, 5) * 40 + fbm(x * 0.0008 + 3, z * 0.0008, 3) * 70;
   h += Math.pow(1 - Math.abs(fbm(x * 0.0022 + 5, z * 0.0022 - 2, 4)), 2.5) * 60;
   h = floor + (h - floor) * smooth(40, 420, dv) + fbm(x * 0.01, z * 0.01, 2) * 3;
@@ -180,9 +184,23 @@ export function normalAt(x, z, out = { x: 0, y: 1, z: 0 }) {
 export function inCrater(x, z) { return Math.hypot(x - CRATER.x, z - CRATER.z) < CRATER.r; }
 export function onLane(x, z, pad = 0) { return x > RANGE.x0 - 20 && x < RANGE.x1 + 20 && Math.abs(z - RANGE.z) < RANGE.half + pad; }
 export const roads = []; // filled by the layout: [{ax,az,bx,bz,w}]
-export function roadDist(x, z) {
-  let best = 1e9;
+// roads are looked up through a 100 m grid (there are hundreds of road pieces on the big maps)
+const RG = 100; let rgrid = null, rgridN = -1;
+function roadGrid() {
+  rgrid = new Map(); rgridN = roads.length;
   for (const r of roads) {
+    const pad = r.w + 32;
+    for (let i = Math.floor((Math.min(r.ax, r.bx) - pad) / RG); i <= Math.floor((Math.max(r.ax, r.bx) + pad) / RG); i++)
+      for (let j = Math.floor((Math.min(r.az, r.bz) - pad) / RG); j <= Math.floor((Math.max(r.az, r.bz) + pad) / RG); j++) {
+        const k = i * 4096 + j; let l = rgrid.get(k); if (!l) rgrid.set(k, l = []); l.push(r);
+      }
+  }
+}
+const NOROADS = [];
+export function roadDist(x, z) {
+  if (rgridN !== roads.length) roadGrid();
+  let best = 1e9;
+  for (const r of rgrid.get(Math.floor(x / RG) * 4096 + Math.floor(z / RG)) || NOROADS) {
     if (x < Math.min(r.ax, r.bx) - 30 || x > Math.max(r.ax, r.bx) + 30 || z < Math.min(r.az, r.bz) - 30 || z > Math.max(r.az, r.bz) + 30) continue;
     const dx = r.bx - r.ax, dz = r.bz - r.az, L = dx * dx + dz * dz || 1;
     const t = Math.max(0, Math.min(1, ((x - r.ax) * dx + (z - r.az) * dz) / L));

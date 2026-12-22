@@ -88,10 +88,11 @@ export function buildTerrain(progress) {
   }
   const ncx = Math.ceil((NX - 1) / CH), ncz = Math.ceil((NZ - 1) / CH);
   for (let cj = 0; cj < ncz; cj++) for (let ci = 0; ci < ncx; ci++) {
-    const hi = new THREE.Mesh(chunkGeo(ci, cj, 1), terrainMat), lo = new THREE.Mesh(chunkGeo(ci, cj, 4), terrainMat);
-    hi.receiveShadow = true; lo.receiveShadow = true; lo.visible = false; hi.matrixAutoUpdate = lo.matrixAutoUpdate = false;
-    scene.add(hi, lo);
-    tchunks.push({ hi, lo, x: X0 + (ci + 0.5) * CH * STEP, z: Z0 + (cj + 0.5) * CH * STEP });
+    // the far version of every patch is built now; the close-up one only when you get near it (and freed when you leave)
+    const lo = new THREE.Mesh(chunkGeo(ci, cj, 4), terrainMat);
+    lo.receiveShadow = true; lo.matrixAutoUpdate = false;
+    scene.add(lo);
+    tchunks.push({ hi: null, lo, ci, cj, x: X0 + (ci + 0.5) * CH * STEP, z: Z0 + (cj + 0.5) * CH * STEP });
   }
   const wg = new THREE.PlaneGeometry(SX, SZ, 1, 1); wg.rotateX(-Math.PI / 2);
   const water = new THREE.Mesh(wg, new THREE.MeshStandardMaterial({ color: 0x3f6a6e, roughness: 0.15, metalness: 0.1, transparent: true, opacity: 0.82 }));
@@ -175,8 +176,8 @@ export function buildVegetation() {
   for (const c of bucket(live, BIG)) {
     const cell = { x: c.x, z: c.z, lo: loPieces(c.items), subs: [] };
     for (const s of bucket(c.items, VCH)) {
-      const hi = Object.keys(KINDS).map(k => split(s.items, t => t.kk === k)).map((l, i) => l.length ? inst(KINDS[Object.keys(KINDS)[i]][0], l, true, true) : null).filter(Boolean);
-      cell.subs.push({ x: s.x, z: s.z, hi, lo: loPieces(s.items) });
+      const mk = () => Object.keys(KINDS).map(k => split(s.items, t => t.kk === k)).map((l, i) => l.length ? inst(KINDS[Object.keys(KINDS)[i]][0], l, true, true) : null).filter(Boolean);
+      cell.subs.push({ x: s.x, z: s.z, hi: null, mk, lo: loPieces(s.items) });
     }
     cells.push(cell);
   }
@@ -188,15 +189,29 @@ export function buildVegetation() {
 export const gfx = { grassRadius: 90, grassDensity: 1, view: 1 };
 export const lodStats = { veg: 0 };
 const show = (m, v) => { m.visible = v; return v ? 1 : 0; };
+let lodX = 1e9, lodZ = 1e9;
 export function updateLOD(px, pz) {
-  for (const t of tchunks) { const d = Math.hypot(t.x - px, t.z - pz); t.hi.visible = d < 650; t.lo.visible = !t.hi.visible; }
-  const HI = 200 * gfx.view, FAR = 1600 * gfx.view; let n = 0;
+  // a big jump (a respawn, the first frame): build everything nearby at once instead of a little each frame
+  const jump = Math.hypot(px - lodX, pz - lodZ) > 250; lodX = px; lodZ = pz;
+  // terrain: close-up patches near you (a couple built per frame, nearest first), simple ones further out
+  let build = jump ? 1e9 : 2;
+  const near = tchunks.map(t => [t, Math.hypot(t.x - px, t.z - pz)]).sort((a, b) => a[1] - b[1]);
+  for (const [t, d] of near) {
+    if (d < 650 && !t.hi && build > 0) { build--; t.hi = new THREE.Mesh(chunkGeo(t.ci, t.cj, 1), terrainMat); t.hi.receiveShadow = true; t.hi.matrixAutoUpdate = false; scene.add(t.hi); }
+    if (d > 900 && t.hi) { scene.remove(t.hi); t.hi.geometry.dispose(); t.hi = null; }
+    const hiOn = !!t.hi && d < 650; if (t.hi) t.hi.visible = hiOn; t.lo.visible = !hiOn;
+  }
+  const HI = 200 * gfx.view, FAR = 1600 * gfx.view; let n = 0, vegBuild = jump ? 1e9 : 3;
   for (const c of cells) {
     const d = Math.max(0, Math.hypot(c.x - px, c.z - pz) - BIG * 0.71), near = d < HI;
     for (const m of c.lo) n += show(m, !near && d < FAR);
     for (const s of c.subs) {
-      const ds = Math.max(0, Math.hypot(s.x - px, s.z - pz) - VCH * 0.71), hi = near && ds < HI;
-      for (const m of s.hi) { n += show(m, hi); m.castShadow = hi && ds < 60; } // only nearby trees need to cast shadows
+      const ds = Math.max(0, Math.hypot(s.x - px, s.z - pz) - VCH * 0.71);
+      // detailed trees: built when you come close, freed when you've gone well past
+      if (!s.hi && near && ds < HI && vegBuild > 0) { vegBuild--; s.hi = s.mk(); }
+      if (s.hi && ds > HI + 300) { for (const m of s.hi) { scene.remove(m); m.dispose(); } s.hi = null; }
+      const hi = near && ds < HI && !!s.hi;
+      if (s.hi) for (const m of s.hi) { n += show(m, hi); m.castShadow = hi && ds < 60; } // only nearby trees need to cast shadows
       for (const m of s.lo) n += show(m, near && !hi);
     }
   }
