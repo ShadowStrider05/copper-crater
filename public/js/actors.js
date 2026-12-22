@@ -241,14 +241,14 @@ export function damage(a, info) {
   return dmg;
 }
 function down(a, info) {
-  a.hp = 0; a.downed = 30; a.action = null; a.p.stance = 'prone'; a.p.slide = null; a.p.vault = null;
+  a.hp = 0; a.downed = 30; a.stab = false; releaseDrag(a); a.action = null; a.p.stance = 'prone'; a.p.slide = null; a.p.vault = null;
   a.bleed = Math.max(a.bleed, 0.8);
   hooks.onDown?.(a, info);
 }
 export function kill(a, info = a.lastHitBy || {}, head = false) {
   if (!a.alive) return;
   if (NETF.client) { if (a.isPlayer) hooks.onNetGiveUp?.(); return; }
-  a.alive = false; a.downed = 0; a.deadT = 0; a.hp = 0; a.action = null; a.deaths++;
+  a.alive = false; a.downed = 0; a.deadT = 0; a.hp = 0; a.action = null; a.deaths++; a.stab = false; releaseDrag(a);
   a.anim.fall = 0.001; a.anim.fallDir = Math.random() < 0.5 ? 1 : -1;
   if (info.dir) { const fwdx = -Math.sin(a.p.yaw), fwdz = -Math.cos(a.p.yaw); a.anim.fallDir = (info.dir.x * fwdx + info.dir.z * fwdz) > 0 ? 1 : -1; }
   for (let k = 0; k < 3; k++) bloodDrop(a.p.x, a.p.z, 0.5);
@@ -380,8 +380,36 @@ function finishAction(a) {
   if (k === 'plate') { const w = PLATE_AREAS.reduce((m, q) => a.plates[q] < a.plates[m] ? q : m, 'front'); a.plates[w] = 1; a.armor = PLATE_AREAS.reduce((s, q) => s + a.plates[q], 0) / 4 * 100; }
   a.action = null;
 }
+// stabilising a downed teammate stops them bleeding out; they stay down until someone revives them
+export function stabilise(a, by) {
+  if (NETF.client) { hooks.onNetStab?.(a); return; }
+  if (!a.alive || a.downed <= 0 || a.stab) return;
+  a.stab = true; a.bleed = Math.min(a.bleed, 0.15); a.downed = Math.max(a.downed, 5);
+  by.score += 25; hooks.onStab?.(a, by);
+}
+// dragging: a downed teammate is pulled along on a short rope behind you, slowly
+export function startDrag(a, t) {
+  if (!a.alive || a.downed > 0 || a.veh || !t || t === a || !t.alive || t.downed <= 0 || t.team !== a.team) return false;
+  if (Math.hypot(t.p.x - a.p.x, t.p.z - a.p.z) > 2.4) return false;
+  releaseDrag(a); if (t.dragBy) releaseDrag(t.dragBy);
+  a.dragging = t; t.dragBy = a; return true;
+}
+export function releaseDrag(a) {
+  if (!a) return;
+  if (a.dragging) { a.dragging.dragBy = null; a.dragging = null; }
+  if (a.dragBy) { a.dragBy.dragging = null; a.dragBy = null; }
+}
+export function updateDrag(a) {
+  const t = a.dragging; if (!t) return;
+  if (!a.alive || a.downed > 0 || a.veh || !t.alive || t.downed <= 0 || Math.hypot(t.p.x - a.p.x, t.p.z - a.p.z) > 4) { releaseDrag(a); return; }
+  const dx = t.p.x - a.p.x, dz = t.p.z - a.p.z, d = Math.hypot(dx, dz) || 1, L = 1.15;
+  if (d > L) { t.p.x = a.p.x + dx / d * L; t.p.z = a.p.z + dz / d * L; }
+  t.p.y = Math.max(heightAt(t.p.x, t.p.z), a.p.y - 0.4); t.p.vx = a.p.vx; t.p.vz = a.p.vz;
+  t.p.yaw = Math.atan2(dx, dz); // head towards whoever is pulling
+}
 export function revive(a, by) {
   if (NETF.client) { hooks.onNetRevive?.(a); return; }
+  releaseDrag(a); a.stab = false;
   a.downed = 0; a.hp = 30; a.bleed = Math.min(a.bleed, 0.3); a.p.stance = 'crouch'; a.spawnProt = 1;
   by.score += 50; hooks.onRevive?.(a, by);
 }
@@ -400,7 +428,7 @@ export function updateVitals(a, dt) {
     if (a.hp <= 0 && a.downed <= 0) { a.hp = 0; down(a, a.lastHitBy || {}); }
   }
   if (a.downed > 0) {
-    a.downed -= dt;
+    if (!a.stab) a.downed -= dt; // stabilised: no longer bleeding out
     if (a.reviveT > 0 && a.revivedBy) { if (!a.revivedBy.alive || a.revivedBy.downed > 0) { a.reviveT = 0; a.revivedBy = null; } }
     if (a.downed <= 0) kill(a);
   }
@@ -413,6 +441,7 @@ export function speedMul(a) {
   let m = 1;
   if (a.legHurt) m *= 0.72;
   if (a.action) m *= 0.5;
+  if (a.dragging) m *= 0.38;
   m *= a.wmul || 1;
   return m;
 }

@@ -3,7 +3,7 @@
 // sends back where everyone is about 15 times a second. Joiners also fly every bullet and grenade locally so
 // tracers, impacts, cracks and blasts look and sound right, but only the host's copies can hurt anyone.
 import * as THREE from 'three';
-import { actors, makeActor, spawnActor, setLoadout, hooks, NETF, defaultLoadout, startAction, revive, kill, sever, HELM_AREAS, PLATE_AREAS, BODY_PARTS, ragdollNet } from './actors.js';
+import { actors, makeActor, spawnActor, setLoadout, hooks, NETF, defaultLoadout, startAction, revive, kill, sever, stabilise, startDrag, releaseDrag, HELM_AREAS, PLATE_AREAS, BODY_PARTS, ragdollNet } from './actors.js';
 import { bhooks, fireBullet } from './bullets.js';
 import { thooks, throwNade, fireRocket } from './throwables.js';
 import { GAME, startNetClient, spawnRemote, placeRally, refreshLeader as frontLeader, castVote, startRange, ATT_LIVES, DEF_LIVES, HOLD, respawnAt, refreshCommanders } from './mode.js';
@@ -152,6 +152,7 @@ function hostMsg(rec, m) {
     case 'st': { // where the player is: movement belongs to their own game
       const s = m.s; if (!Array.isArray(s) || !a.alive || s[12] !== a.spawnSeq) return;
       const p = a.p;
+      if (a.dragBy) { p.yaw = num(s[3], p.yaw); return; } // someone is dragging them: the host says where they are
       p.x = num(s[0], p.x); p.y = num(s[1], p.y); p.z = num(s[2], p.z); p.yaw = num(s[3], p.yaw);
       a.netPitch = p.pitch = Math.max(-1.6, Math.min(1.6, num(s[4]))); p.h = Math.max(0.4, Math.min(1.9, num(s[5], 1.8))); p.eye = Math.max(0.2, Math.min(1.8, num(s[6], 1.62)));
       p.lean = Math.max(-1, Math.min(1, num(s[7]))); p.vx = num(s[8]); p.vz = num(s[9]);
@@ -178,6 +179,8 @@ function hostMsg(rec, m) {
     case 'act': if (['bandage', 'medkit', 'plate'].includes(m.k)) startAction(a, m.k); return;
     case 'rev': { const t = actors.find(x => x.id === m.id); if (t && t.team === a.team && t.alive && t.downed > 0 && a.alive && a.downed <= 0 && Math.hypot(t.p.x - a.p.x, t.p.z - a.p.z) < 2.6) revive(t, a); return; }
     case 'giveup': if (a.alive) kill(a); return;
+    case 'stab': { const t = actors.find(x => x.id === m.id); if (t && t.team === a.team && t.alive && t.downed > 0 && a.alive && a.downed <= 0 && Math.hypot(t.p.x - a.p.x, t.p.z - a.p.z) < 2.6) stabilise(t, a); return; }
+    case 'drag': { if (!m.id) { releaseDrag(a); return; } const t = actors.find(x => x.id === m.id); if (!startDrag(a, t)) send(rec, { t: 'msg', text: 'Get closer to drag them' }); return; }
     case 'spawn':
       if (!a.alive && (!a.anim || a.deadT > 4)) {
         rec.lo = cleanLoadout(m.lo);
@@ -244,7 +247,7 @@ function gameState() {
 }
 function vitals(a) {
   return { hp: Math.round(a.hp * 10) / 10, ar: Math.round(a.armor), bl: r2(a.bleed), al: a.alive ? 1 : 0, dn: r2(a.downed), hm: Math.round(a.helmet * 100) / 100, pt: BODY_PARTS.map(k => Math.round((a.parts?.[k] || 0) * 100)), pz: PLATE_AREAS.reduce((m, k, i) => m | ((a.plates?.[k] ?? 1) <= 0 ? 1 << i : 0), 0), hz: HELM_AREAS.reduce((m, k, i) => m | ((a.helm?.[k] ?? 1) <= 0 ? 1 << i : 0), 0), lh: a.legHurt ? 1 : 0, ah: a.armHurt ? 1 : 0,
-    li: Number.isFinite(a.lives) ? a.lives : -1, eq: a.eq, sp: r2(a.supp), ss: a.spawnSeq || 0 };
+    li: Number.isFinite(a.lives) ? a.lives : -1, sb: a.stab ? 1 : 0, eq: a.eq, sp: r2(a.supp), ss: a.spawnSeq || 0 };
 }
 function ballot(a) {
   const E = GAME.state === 'play' && GAME.front?.election;
@@ -260,6 +263,7 @@ function hostTick(dt) {
   if (GAME.msg && /captured/.test(GAME.msg)) toAll({ t: 'msg', text: GAME.msg, big: 1 });
   // spawns the host decided (joining, the squad-leader vote, a requested respawn)
   for (const r of NET.peers) { const a = r.actor; if (a && a.alive && a.spawnSeq !== r.sentSeq) { r.sentSeq = a.spawnSeq; send(r, { t: 'sp', x: r2(a.p.x), z: r2(a.p.z), yaw: r3(a.p.yaw), ss: a.spawnSeq, li: Number.isFinite(a.lives) ? a.lives : -1, lo: a.loadout }); } }
+  for (const r of NET.peers) if (r.actor?.dragBy && (r.dragT = (r.dragT || 0) - dt) <= 0) { r.dragT = 0.08; send(r, { t: 'dp', x: r2(r.actor.p.x), z: r2(r.actor.p.z) }, false); }
   if ((snapT -= dt) <= 0) {
     snapT = 1 / 15;
     const A = actors.filter(a => a.anim || a.alive).map(packActor), g = gameState();
@@ -366,6 +370,7 @@ function clientMsg(m) {
       else throwNade(a, m.k === 'smoke' ? 'smoke' : 'frag', o, d, num(m.p, 1));
       return;
     }
+    case 'dp': if (ME.alive && ME.downed > 0) { ME.p.x = num(m.x, ME.p.x); ME.p.z = num(m.z, ME.p.z); ME.draggedT = performance.now(); } return;
     case 'ops': GAME.opsView = m.v || null; syncClientWorld(GAME.opsView); return;
     case 'b': for (const [id, k, d, s, li] of m.r || []) { const a = id === NET.myId ? ME : puppets.get(id); if (a) { a.kills = k; a.deaths = d; a.score = s; a.lives = li === -1 ? Infinity : li; } } return;
   }
@@ -448,7 +453,7 @@ function applyMe(v) {
   const wasDown = ME.downed > 0;
   ME.hp = v.hp; ME.armor = v.ar; ME.bleed = v.bl; ME.helmet = v.hm; ME.helm = Object.fromEntries(HELM_AREAS.map((k, i) => [k, (v.hz | 0) & (1 << i) ? 0 : 1])); if (Array.isArray(v.pt)) { ME.parts ||= {}; ME.partHit ||= {}; BODY_PARTS.forEach((k, i) => { const n = (+v.pt[i] || 0) / 100; if (n > (ME.parts[k] || 0) + 0.01) ME.partHit[k] = 1; ME.parts[k] = n; }); }
   ME.plates = Object.fromEntries(PLATE_AREAS.map((k, i) => [k, (v.pz | 0) & (1 << i) ? 0 : 1])); ME.legHurt = v.lh; ME.armHurt = v.ah; ME.supp = Math.max(ME.supp, v.sp);
-  ME.lives = v.li === -1 ? Infinity : v.li;
+  ME.lives = v.li === -1 ? Infinity : v.li; ME.stab = !!v.sb;
   if (v.eq && typeof v.eq === 'object') for (const k of ['frag', 'smoke', 'bandage', 'medkit', 'plate']) if (typeof v.eq[k] === 'number') ME.eq[k] = v.eq[k];
   if (!v.al && ME.alive && v.ss === NET.ss) { ME.alive = false; ME.deadT = 0; ME.downed = 0; if (GAME.respawnT <= 0) GAME.respawnT = 5; }
   if (ME.alive && v.ss === NET.ss) {
@@ -528,6 +533,7 @@ function installHooks() {
   hooks.onGore = (a, parts, dir) => { if (NET.role === 'host' && NET.peers.length) toAll({ t: 'gore', id: a.id, p: parts, d: [r3(dir.x || 0), r3(dir.z || 0)] }); };
   // joiner actions that only the host may carry out
   hooks.onNetRevive = t => { if (t.netId) NET.peer?.send({ t: 'rev', id: t.netId }); };
+  hooks.onNetStab = t => { if (t.netId) NET.peer?.send({ t: 'stab', id: t.netId }); };
   hooks.onNetGiveUp = () => NET.peer?.send({ t: 'giveup' });
   GAME.netRespawn = opt => { const now = performance.now(); if (now - lastReq < 800) return; lastReq = now; NET.peer?.send({ t: 'spawn', o: opt | 0, lo: UI.loadout?.() }); };
   GAME.netRally = () => NET.peer?.send({ t: 'rally' });
@@ -615,3 +621,5 @@ export function lobbyLaunch(plan) {
   for (const r of NET.peers) if (r.actor) byLobby[r.lobId] = r.actor;
   return byLobby;
 }
+
+export function netDrag(t) { NET.peer?.send({ t: 'drag', id: t ? t.netId : 0 }); }

@@ -10,7 +10,7 @@ import { clearGore } from './fx.js';
 import { updatePlayer } from './player.js';
 import { WEAPONS, OPTICS, ATTACH, TEAMS, ZEROS, build, loadWeight, weightMul } from './data.js';
 import { KIT_SLOTS, stockedAttachment, supplyCaliber } from './supplies.js';
-import { actors, makeActor, updateVitals, animate, wep, ammo, speedMul, kill, revive, setLoadout, hooks, updateGibs , HELM_AREAS, PLATE_AREAS, chestPos } from './actors.js';
+import { actors, makeActor, updateVitals, animate, wep, ammo, speedMul, kill, revive, stabilise, startDrag, releaseDrag, updateDrag, setLoadout, hooks, updateGibs , HELM_AREAS, PLATE_AREAS, chestPos } from './actors.js';
 import { VM, gunScene, gunCam, equip, updateViewmodel, lookLag, landImpulse, zeroDist, fireMode, zoomOf, scoped, vmCamera, holdMils } from './viewmodel.js';
 import { updateBullets, bhooks } from './bullets.js';
 import { updateNades, thooks } from './throwables.js';
@@ -24,7 +24,7 @@ import { opsView, setUsing, drawOps, OTYPES, R_USE, R_HOLD, T as OPT, DIFFS, LIV
 import { initOpsUI, openOpsScreen, closeOpsScreen, opsScreenOpen, updateOpsScreen, opsAnswer, objLine } from './opsui.js';
 import { buildNav } from './nav.js';
 import { initAudio, sfx, setVolume, setListener, startAmbience, setMicStyle, setEars } from './audio.js';
-import { NET, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh, netVote, openLobby, closeLobby, lobbyState, lobbyHost, lobbySet, lobbyRemap, lobbyPlan, lobbyLaunch, lobbyListed, lobbyRename, opsAct, netOps, myNetId, netActor } from './netgame.js';
+import { NET, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh, netVote, openLobby, closeLobby, lobbyState, lobbyHost, lobbySet, lobbyRemap, lobbyPlan, lobbyLaunch, lobbyListed, lobbyRename, netDrag, opsAct, netOps, myNetId, netActor } from './netgame.js';
 import { onlineAvailable, listMatches, PROTO } from './net.js';
 import { loadBrain, learnInfo } from './learn.js';
 
@@ -164,6 +164,7 @@ const ACTIONS = [
   ['use', 'Revive · use supplies · get in a vehicle · give up when downed', ['KeyF']], ['rally', 'Place a spawn point (squad leader)', ['KeyT']], ['board', 'Scoreboard', ['Tab']], ['map', 'Map', ['KeyM']],
   ['binos', 'Binoculars (click to range)', ['KeyN']],
   ['command', 'Command map · objectives, orders, respawn (Operations)', ['KeyJ']],
+  ['drag', 'Drag a downed teammate (press again to let go)', ['KeyY']],
 ];
 const KB = {};
 function resetKB() { for (const [id, , d] of ACTIONS) KB[id] = [...d]; }
@@ -507,7 +508,7 @@ function updateHud(dt) {
   // action progress
   const ac = ME.action || (ME.reviving && { kind: 'revive', t: ME.reviving.reviveT, dur: 4 }) || opsAction();
   $('act').style.display = ac ? 'block' : 'none';
-  if (ac) { setT('actT', { bandage: 'Bandaging', medkit: 'Using medkit', plate: 'Fitting armor plate', revive: 'Reviving' }[ac.kind] || ac.kind); $('actB').style.width = Math.min(100, ac.t / ac.dur * 100) + '%'; }
+  if (ac) { setT('actT', { bandage: 'Bandaging', medkit: 'Using medkit', plate: 'Fitting armor plate', revive: ME.reviving && ME.reviving.reviveT < 1.5 && !ME.reviving.stab ? 'Stabilising' : 'Reviving' }[ac.kind] || ac.kind); $('actB').style.width = Math.min(100, ac.t / ac.dur * 100) + '%'; }
   // score and feed
   if (GAME.mode === 'tdm') {
     setT('scA', `${TEAMS.A.short} ${GAME.score.A}`); setT('scB', `${GAME.score.B} ${TEAMS.B.short}`);
@@ -531,7 +532,8 @@ function updateHud(dt) {
     } else setT('overQ', GAME.respawnT > 0 ? `Respawn in ${Math.ceil(GAME.respawnT)} s` : `Press ${kn('jump')} to respawn · Esc to change loadout`);
   } else if (ME.downed > 0) {
     over.style.display = 'grid'; setT('overH', 'Downed');
-    setT('overP', ME.reviveT > 0 ? `Being revived… ${Math.round(ME.reviveT / 4 * 100)}%` : `Bleeding out in ${Math.ceil(ME.downed)} s · a teammate can revive you`);
+    const dragger = ME.dragBy || (performance.now() - (ME.draggedT || 0) < 400 ? { name: 'a teammate' } : null);
+    setT('overP', ME.reviveT > 0 ? `Being treated… ${Math.round(ME.reviveT / 4 * 100)}%` : dragger ? `${dragger.name} is dragging you to cover${ME.stab ? ' · stabilised' : ` · bleeding out in ${Math.ceil(ME.downed)} s`}` : ME.stab ? 'Stabilised: you won\'t bleed out · wait for a teammate to revive you' : `Bleeding out in ${Math.ceil(ME.downed)} s · a teammate can stabilise or revive you`);
     setT('overQ', `Crawl with ${['fwd', 'left', 'back', 'right'].map(kn).join(' ')} · hold ${kn('use')} to give up`);
   } else over.style.display = 'none';
   // prompts: revive, ammo crate
@@ -540,7 +542,10 @@ function updateHud(dt) {
   if (GAME.mode === 'range' && a && Math.hypot(P.x - (a.x0 + a.x1) / 2, P.z - (a.z0 + a.z1) / 2) < 2.2) { hint = `Press ${kn('use')} to refill ammo`; if (KP('use')) { ME.ammo.forEach((m, i) => { m.reserve = ME.weps[i].reserve; }); ME.eq = { frag: 2, smoke: 1, bandage: 3, medkit: 1, plate: 2 }; sfx('ammo'); msg('Ammo and gear refilled', 1.2); } }
   if (GAME.mode === 'front' && ME.leader && ME.alive && GAME.front.rallies.length === 0) hint = `You are squad leader · press ${kn('rally')} to place a spawn point`;
   const rt = reviveTarget();
-  if (rt) hint = `Hold ${kn('use')} to revive ${rt.name}`;
+  const dn = !rt && !ME.dragging && ME.alive && ME.downed <= 0 ? downedNear(2.2) : null;
+  if (dn) hint = `${kn('drag')} to drag ${dn.name} · get close and hold ${kn('use')} to treat`;
+  if (rt) hint = `Hold ${kn('use')} to ${rt.stab ? 'revive' : 'stabilise (1.5 s) and revive (4 s)'} ${rt.name} · ${kn('drag')} to ${ME.dragging === rt ? 'let go' : 'drag'}`;
+  if (ME.dragging && !K('use')) hint = `Dragging ${ME.dragging.name} · ${kn('drag')} to let go · hold ${kn('use')} to treat`;
   $('hint').style.display = hint ? 'block' : 'none'; setT('hint', hint);
   // out of bounds
   $('oob').style.display = ME.alive && ME.oobT > 0 ? 'grid' : 'none';
@@ -651,6 +656,7 @@ function drawBoard() {
   if (GAME.state === 'end' && GAME.taught && !$('bH').textContent.includes('·')) $('bH').textContent += ' · the bots learned from this match';
   if (GAME.state === 'end' && playing) { playing = false; document.exitPointerLock?.(); }
 }
+function downedNear(r) { let best = null, bd = r; for (const a of actors) if (a !== ME && a.team === ME.team && a.alive && a.downed > 0) { const d = Math.hypot(a.p.x - P.x, a.p.z - P.z); if (d < bd) { bd = d; best = a; } } return best; }
 function reviveTarget() {
   if (!ME.alive || ME.downed > 0 || ME.veh) return null;
   let best = null;
@@ -1043,10 +1049,23 @@ function frameBody(now) {
       // Operations: hold Use at an objective (plant, defuse, pick up, free, take apart an enemy spawn point)
       if (GAME.mode === 'ops') { const on = K('use') && ME.downed <= 0 && !ME.veh; if (on !== opsUseOn) { opsUseOn = on; if (isClient()) netOps({ a: 'use', on }); else setUsing(ME, on); } }
       if (ME.downed > 0) { inp.downed = true; if (K('use')) { fHold += dt; if (fHold > 1.2) { kill(ME); fHold = 0; } } else fHold = 0; }
-      // revive a teammate by holding F
+      // being dragged: you go where they pull you
+      if (ME.downed > 0 && (ME.dragBy || performance.now() - (ME.draggedT || 0) < 400)) inp.f = inp.b = inp.l = inp.r = false;
+      // drag a downed teammate to cover (press again to let go)
+      if (ME.dragging && (!ME.dragging.alive || ME.dragging.downed <= 0 || Math.hypot(ME.dragging.p.x - P.x, ME.dragging.p.z - P.z) > 4 || ME.downed > 0)) { if (isClient()) { netDrag(null); ME.dragging = null; } else releaseDrag(ME); }
+      if (KP('drag') && ME.downed <= 0 && !ME.veh) {
+        if (ME.dragging) { if (isClient()) { netDrag(null); ME.dragging = null; } else releaseDrag(ME); msg('Let go', 1); }
+        else { const t = downedNear(2.2); if (!t) msg('No downed teammate close enough to drag', 1.4); else if (isClient()) { netDrag(t); ME.dragging = t; msg(`Dragging ${t.name} · ${kn('drag')} to let go`, 2); } else if (startDrag(ME, t)) msg(`Dragging ${t.name} · ${kn('drag')} to let go`, 2); }
+      }
+      if (ME.dragging) { inp.sprint = false; inp.fire = false; inp.firePressed = false; inp.ads = false; }
+      // treat a downed teammate by holding F: stabilised after 1.5 s (no more bleeding out), up on their feet at 4 s
       const rt = reviveTarget();
-      if (rt && K('use')) { rt.reviveT = (rt.reviveT || 0) + dt; rt.revivedBy = ME; ME.reviving = rt; inp.f = inp.b = inp.l = inp.r = false; if (rt.reviveT >= 4) { rt.reviveT = 0; revive(rt, ME); ME.reviving = null; } }
-      else { if (ME.reviving) ME.reviving.reviveT = 0; ME.reviving = null; }
+      if (rt && K('use')) {
+        rt.reviveT = (rt.reviveT || 0) + dt; rt.revivedBy = ME; ME.reviving = rt; inp.f = inp.b = inp.l = inp.r = false;
+        if (rt.reviveT >= 1.5 && !rt.stab && !rt.stabSent) { rt.stabSent = true; stabilise(rt, ME); if (isClient()) rt.stab = true; }
+        if (rt.reviveT >= 4) { rt.reviveT = 0; rt.stabSent = false; revive(rt, ME); ME.reviving = null; }
+      }
+      else { if (ME.reviving) { ME.reviving.reviveT = 0; ME.reviving.stabSent = false; } ME.reviving = null; }
       if (KP('rally') && GAME.mode === 'front') { const r = placeRally(ME); if (r) msg(r, 1.6); }
       // get in a vehicle with F (reviving a teammate comes first)
       if (KP('map')) toggleMap();
@@ -1071,7 +1090,7 @@ function frameBody(now) {
     if (!ME.veh) updateViewmodel(ME, dt, camera, inp, {});
     updateBullets(dt, camera.position);
     updateNades(dt);
-    if (!isClient()) { for (const a of actors) updateVitals(a, dt); tickAI(dt); updateMode(dt); }
+    if (!isClient()) { for (const a of actors) updateVitals(a, dt); for (const a of actors) updateDrag(a); tickAI(dt); updateMode(dt); }
     netTick(dt);
     updateVehicles(dt, vctl);
     updateHud(dt); vehicleHud(); updateMap(dt, ME, GAME);

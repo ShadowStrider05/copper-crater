@@ -5,7 +5,7 @@ import { segment, isFree, near } from './collide.js';
 import { heightAt, grassCover, roadDist, PLAYX } from './terrain.js';
 import { bushes, trees } from './layout.js';
 import { updatePlayer } from './player.js';
-import { actors, eyePos, wep, ammo, startAction, revive, speedMul, hitSpheres, chestPos } from './actors.js';
+import { actors, eyePos, wep, ammo, startAction, revive, speedMul, hitSpheres, chestPos, stabilise, startDrag, releaseDrag } from './actors.js';
 import { fireBullet } from './bullets.js';
 import { zeroFor, OPTICS } from './data.js';
 import { inSmoke, puff } from './fx.js';
@@ -172,12 +172,15 @@ export class Brain {
         else { this.state = 'advance'; this.goal = { x: v.x, z: v.z, key: 'board' }; return; }
       }
     }
-    if (!this.tVis || a.role === 'medic') {
-      let best = null, bd = (a.role === 'medic' ? 70 : 35) * (this.obj && !this.obj.push ? 0.5 : 1);
-      for (const f of actors) if (f.team === a.team && f.alive && f.downed > 0 && f !== a && (!f.revivedBy || f.revivedBy === a)) { const d = Math.hypot(f.p.x - p.x, f.p.z - p.z); if (d < bd) { bd = d; best = f; } }
-      if (best) { this.state = 'revive'; this.reviveTarget = best; best.revivedBy = a; return; }
+    // a buddy is down: go and get them, unless we can't get there in time or it would get us killed too
+    {
+      const cur = this.reviveTarget;
+      if (cur && cur.alive && cur.downed > 0 && (this.rescue?.committed || this.rescueOk(cur))) { this.state = 'revive'; return; }
+      const plan = this.pickRescue();
+      if (plan) { if (cur && cur !== plan.f && cur.revivedBy === a) cur.revivedBy = null; this.state = 'revive'; this.reviveTarget = plan.f; plan.f.revivedBy = a; this.rescue = plan; return; }
     }
     if (this.reviveTarget) { if (this.reviveTarget.revivedBy === a) this.reviveTarget.revivedBy = null; this.reviveTarget = null; }
+    if (this.rescue) { if (this.a.dragging) releaseDrag(this.a); this.rescue = null; }
     this.obj = aiCfg.goalFor ? aiCfg.goalFor(a, this) : null;
     if (this.tVis) {
       const t = this.target, d = Math.hypot(t.p.x - p.x, t.p.z - p.z);
@@ -248,6 +251,49 @@ export class Brain {
     const g = this.obj;
     if (g) { if (!this.goal || this.goal.key !== g.key || Math.hypot(this.goal.x - p.x, this.goal.z - p.z) < 3) this.goal = g; }
     else if (!this.goal || Math.hypot(this.goal.x - p.x, this.goal.z - p.z) < 6) this.goal = this.pickGoal();
+  }
+  // how many enemies we know about can see a spot right now
+  exposure(x, y, z) {
+    let n = 0;
+    for (const [, o] of intel[this.a.team]) {
+      if (clock - o.t > 6 || !o.e.alive || o.e.downed > 0) continue;
+      const d = Math.hypot(o.x - x, o.z - z); if (d > 160) continue;
+      if (!segment(o.e.p.x, o.e.p.y + 1.5, o.e.p.z, x, y + 0.4, z)) n++;
+    }
+    return n;
+  }
+  // is going to this downed teammate worth it? (time to reach them before they bleed out, and the risk)
+  rescueOk(f) {
+    const a = this.a, p = a.p, d = Math.hypot(f.p.x - p.x, f.p.z - p.z);
+    const left = f.stab ? 999 : f.downed, need = d / 5.2 + 1.6;
+    if (need > left) return false; // can't get there in time
+    const ex = this.exposure(f.p.x, f.p.y, f.p.z);
+    if (ex >= 3 || (ex >= 2 && (a.hp < 60 || d > 25)) || (ex >= 1 && a.hp < 35)) return false; // we'd be next
+    return true;
+  }
+  pickRescue() {
+    const a = this.a, p = a.p;
+    if (a.veh || a.downed > 0 || a.dragging) return null;
+    const R = (a.role === 'medic' ? 90 : 45) * (this.obj && !this.obj.push ? 0.6 : 1) * (this.tVis && a.role !== 'medic' ? 0.5 : 1);
+    let best = null, bs = 1e9;
+    for (const f of actors) {
+      if (f === a || f.team !== a.team || !f.alive || f.downed <= 0 || (f.revivedBy && f.revivedBy !== a && f.revivedBy.alive)) continue;
+      const d = Math.hypot(f.p.x - p.x, f.p.z - p.z); if (d > R || !this.rescueOk(f)) continue;
+      const ex = this.exposure(f.p.x, f.p.y, f.p.z), s = d + ex * 40;
+      if (s < bs) { bs = s; best = { f, ex, phase: 'reach', smoke: false, cover: null, t0: clock }; }
+    }
+    return best;
+  }
+  // somewhere near the casualty that the enemies we know of can't see
+  coverNear(f) {
+    let best = null, bd = 1e9;
+    for (let r = 3; r <= 15; r += 3) for (let k = 0; k < 12; k++) {
+      const an = k / 12 * Math.PI * 2, x = f.p.x + Math.cos(an) * r, z = f.p.z + Math.sin(an) * r, g = heightAt(x, z);
+      if (!isFree(x, z, 0.4, g + 0.3, g + 1.6) || g < 0.2) continue;
+      if (this.exposure(x, g, z) > 0) continue;
+      if (r < bd) { bd = r; best = { x, z }; }
+    }
+    return best;
   }
   knownThreat() {
     let best = null, bd = 1e9; const p = this.a.p;
@@ -384,12 +430,36 @@ export class Brain {
     let lean = 0;
     if (a.action) stance = 'crouch';
     else if (this.state === 'revive' && this.reviveTarget) {
-      const f = this.reviveTarget, d = Math.hypot(f.p.x - p.x, f.p.z - p.z);
-      if (d > 1.3) { moveTo = f.p; run = d > 12 ? 'sprint' : 'run'; if (d < 5) stance = 'crouch'; }
-      else {
-        stance = 'crouch'; f.reviveT = (f.reviveT || 0) + dt; f.revivedBy = a;
-        wantYaw = yawTo(f.p.x - p.x, f.p.z - p.z); wantPitch = -0.5;
-        if (f.reviveT > 4) { f.reviveT = 0; revive(f, a); this.reviveTarget = null; this.state = 'advance'; }
+      const f = this.reviveTarget, d = Math.hypot(f.p.x - p.x, f.p.z - p.z), R = this.rescue || (this.rescue = { f, ex: 0, phase: 'reach', t0: clock });
+      if (R.phase === 'reach') {
+        // in the open and being watched: smoke between them and the enemy first
+        if (!R.smoke && R.ex > 0 && a.eq.smoke > 0 && d < 35 && d > 6) {
+          R.smoke = true; a.eq.smoke--;
+          const hx = (f.p.x - p.x) / d, hz = (f.p.z - p.z) / d, eye = eyePos(a, _e);
+          throwNade(a, 'smoke', eye.clone().add(_v.set(hx * 0.4, 0, hz * 0.4)), new THREE.Vector3(hx * 0.8, 0.5, hz * 0.8), throwPower(p, { x: f.p.x + hx * 4, z: f.p.z + hz * 4 }));
+        }
+        if (d > 1.6) { moveTo = f.p; run = d > 12 ? 'sprint' : 'run'; if (d < 5) stance = 'crouch'; }
+        else {
+          R.committed = true;
+          // still exposed where they lie: drag them somewhere the enemy can't see
+          const ex = this.exposure(f.p.x, f.p.y, f.p.z);
+          R.cover = ex > 0 ? this.coverNear(f) : null;
+          if (R.cover && startDrag(a, f)) { R.phase = 'drag'; R.dragT = clock; } else R.phase = 'treat';
+        }
+      }
+      if (R.phase === 'drag') {
+        const dc = Math.hypot(R.cover.x - p.x, R.cover.z - p.z);
+        if (!a.dragging || dc < 1.2 || clock - R.dragT > 12) { releaseDrag(a); R.phase = 'treat'; }
+        else { moveTo = R.cover; run = 'walk'; stance = 'crouch'; }
+      }
+      if (R.phase === 'treat') {
+        if (d > 1.6) { moveTo = f.p; run = 'run'; stance = 'crouch'; }
+        else {
+          stance = 'crouch'; f.reviveT = (f.reviveT || 0) + dt; f.revivedBy = a;
+          wantYaw = yawTo(f.p.x - p.x, f.p.z - p.z); wantPitch = -0.5;
+          if (f.reviveT > 1.5 && !f.stab) stabilise(f, a);
+          if (f.reviveT > 4) { f.reviveT = 0; revive(f, a); this.reviveTarget = null; this.rescue = null; this.state = 'advance'; }
+        }
       }
     } else if (this.state === 'engage' && t) {
       const d = Math.hypot(t.p.x - p.x, t.p.z - p.z);
