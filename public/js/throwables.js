@@ -42,6 +42,8 @@ function indoors(x, y, z) {
   let w = 0; for (let k = 0; k < 4; k++) { const a = k * Math.PI / 2; if (segment(x, y + 1, z, x + Math.cos(a) * 9, y + 1, z + Math.sin(a) * 9)) w++; }
   return w >= 2 ? roof.obj : null;
 }
+// a demolition charge going off (Operations)
+export function bigBlast(x, y, z, owner) { blast({ x, y, z, r: 16, dmg: 420, kind: 'rocket', owner, wname: 'Demolition charge', hitMat: 'concrete' }); }
 function blast(n) {
   const x = n.x, y = n.y, z = n.z, W = n.wh;
   // the warhead decides the danger zones: deadly inside `lethal`, wounding out to R
@@ -58,7 +60,7 @@ function blast(n) {
   if (kind === 'tbx') { for (let k = 0; k < 3; k++) explosionFx(x + (Math.random() - .5) * 6, y + 1 + Math.random() * 2, z + (Math.random() - .5) * 6, 1.6); }
   VEH.blast?.(x, y, z, R, D, n.owner, n.kind || 'frag', n.hitVeh || null, W);
   blastBodies(x, y, z, Math.min(R, 14), D, L || 4);
-  if (handFrag) { fragGrenade(n, x, y, z, room); thooks.onBlast?.(x, y, z); return; }
+  if (handFrag) { fragGrenade(n, x, y, z, room); thooks.onBlast?.(x, y, z, 8, n.owner); return; }
   for (const a of actors) {
     if (!a.alive) continue;
     const c = chestPos(a, _c), d = c.distanceTo(new THREE.Vector3(x, y, z));
@@ -75,7 +77,7 @@ function blast(n) {
     const dl = Math.max(0.1, d);
     damage(a, { zone: Math.random() < 0.5 ? 'chest' : 'leg', dmg, explosive: true, attacker: n.owner, weapon: n.wname || 'Frag grenade', dist: d, dir: { x: (c.x - x) / dl, y: 0.3, z: (c.z - z) / dl }, x: c.x, y: c.y, z: c.z });
   }
-  thooks.onBlast?.(x, y, z);
+  thooks.onBlast?.(x, y, z, R, n.owner);
 }
 
 // A fragmentation grenade (M67 / F1 class): deadly within ~5 m, casualties to ~15 m, stray pieces further.

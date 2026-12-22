@@ -7,11 +7,15 @@ import { actors } from './actors.js';
 import { seenEnemies } from './ai.js';
 import { vehicles } from './vehicles.js';
 import { TEAMS } from './data.js';
+import { OTYPES } from './ops.js';
+import { crates } from './vehicles.js';
 
 const PX = 5; // metres per pixel of the background
 let bg = null, wrap = null, cv = null, open = false, drawT = 0;
 const W = Math.round(PLAYX * 2 / PX), H = Math.round(PLAYZ * 2 / PX);
-const toC = (x, z) => [(x + PLAYX) / PX, (z + PLAYZ) / PX];
+export const toC = (x, z) => [(x + PLAYX) / PX, (z + PLAYZ) / PX];
+export const fromC = (cx, cz) => [cx * PX - PLAYX, cz * PX - PLAYZ];
+export const MAPW = W, MAPH = H;
 
 function buildBackground() {
   bg = document.createElement('canvas'); bg.width = W; bg.height = H;
@@ -53,9 +57,14 @@ export const mapOpen = () => open;
 export function updateMap(dt, me, game) {
   if (!open) return;
   if ((drawT -= dt) > 0) return; drawT = 0.1;
-  const g = cv.getContext('2d'); g.drawImage(bg, 0, 0);
+  wrap.style.setProperty('--a', TEAMS[me.team].css);
+  drawMap(cv.getContext('2d'), me, game, game.opsNow?.());
+}
+// the map onto any canvas of MAPW x MAPH (the M map, the command screen); view: this side's Operations picture
+export function drawMap(g, me, game, view, extra = {}) {
+  if (!bg) buildBackground();
+  g.drawImage(bg, 0, 0);
   const team = me.team, col = TEAMS[team].css, ecol = '#e04030';
-  wrap.style.setProperty('--a', col);
   // the fight area
   if (game.mode === 'tdm' && TDM.zone) { const z = TDM.zone, [a, c] = toC(z.x0, z.z0); g.strokeStyle = 'rgba(255,255,255,.6)'; g.setLineDash([6, 4]); g.lineWidth = 2; g.strokeRect(a, c, (z.x1 - z.x0) / PX, (z.z1 - z.z0) / PX); g.setLineDash([]); }
   if (game.mode === 'front' && game.front) {
@@ -73,6 +82,7 @@ export function updateMap(dt, me, game) {
       for (const r of F.rallies) { const [a, c] = toC(r.x, r.z); g.fillStyle = col; g.fillRect(a - 4, c - 4, 8, 8); g.strokeStyle = '#111'; g.strokeRect(a - 4, c - 4, 8, 8); }
     }
   }
+  if (game.mode === 'ops' && view) drawOps(g, me, view, col, extra);
   // your side's vehicles
   for (const v of vehicles) if (v.alive && v.team === team) {
     const [a, c] = toC(v.x, v.z); g.save(); g.translate(a, c); g.rotate(-v.yaw); g.fillStyle = col; g.fillRect(-3, -5, 6, 10); g.strokeStyle = '#111'; g.strokeRect(-3, -5, 6, 10); g.restore();
@@ -88,9 +98,32 @@ export function updateMap(dt, me, game) {
   }
   for (const e of shown) { const [x, y] = toC(e.p.x, e.p.z); g.beginPath(); g.arc(x, y, 3.5, 0, 7); g.fillStyle = ecol; g.fill(); g.strokeStyle = '#111'; g.lineWidth = 1; g.stroke(); }
   // you: an arrow pointing where you face
+  if (extra.spec) { const [x, y] = toC(extra.spec.x, extra.spec.z); g.beginPath(); g.arc(x, y, 6, 0, 7); g.strokeStyle = '#fff'; g.lineWidth = 2; g.stroke(); }
   if (me.alive) {
     const [x, y] = toC(me.p.x, me.p.z), yaw = me.veh ? me.veh.v.yaw : me.p.yaw;
     g.save(); g.translate(x, y); g.rotate(-yaw); g.beginPath(); g.moveTo(0, -8); g.lineTo(5, 5); g.lineTo(0, 2); g.lineTo(-5, 5); g.closePath();
     g.fillStyle = '#fff'; g.fill(); g.strokeStyle = '#111'; g.lineWidth = 1.5; g.stroke(); g.restore();
   }
+}
+
+const label = (g, t, x, y, c = '#fff') => { g.font = 'bold 12px Barlow, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'top'; g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,.8)'; g.strokeText(t, x, y); g.fillStyle = c; g.fillText(t, x, y); };
+function drawOps(g, me, V, col, extra) {
+  const amAtt = me.team === V.att;
+  // HQs
+  for (const t of ['A', 'B']) { const h = V.hq[t]; if (!h) continue; const [x, y] = toC(h.x, h.z); g.fillStyle = TEAMS[t].css; g.fillRect(x - 12, y - 8, 24, 16); g.strokeStyle = '#111'; g.lineWidth = 1.5; g.strokeRect(x - 12, y - 8, 24, 16); g.fillStyle = '#111'; g.font = 'bold 10px Barlow, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('HQ', x, y + 0.5); }
+  // the objectives this side can see
+  for (const s of V.sites) {
+    const [x, y] = toC(s.x, s.z), done = s.st === 'done', hot = !done && (s.al || s.st === 'planted' || s.st === 'taken' || s.st === 'dropped');
+    g.beginPath(); g.arc(x, y, 11, 0, 7);
+    g.fillStyle = done ? 'rgba(60,60,60,.85)' : hot ? '#e04030' : amAtt ? '#e8c070' : 'rgba(230,220,200,.9)'; g.fill();
+    g.strokeStyle = '#111'; g.lineWidth = 2; g.stroke();
+    g.fillStyle = done ? '#bbb' : '#111'; g.font = 'bold 9px Barlow, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(done ? '✓' : OTYPES[s.type]?.icon || '?', x, y + 0.5);
+    if (extra.labels !== false) label(g, s.n, x, y + 13, done ? '#aaa' : '#fff');
+    // something carried or lying about
+    if ((s.st === 'taken' || s.st === 'dropped') && (Math.abs(s.ix - s.x) > 5 || Math.abs(s.iz - s.z) > 5)) { const [a, b] = toC(s.ix, s.iz); g.beginPath(); g.arc(a, b, 5, 0, 7); g.fillStyle = '#ffd040'; g.fill(); g.strokeStyle = '#111'; g.stroke(); g.setLineDash([3, 3]); g.beginPath(); g.moveTo(x, y); g.lineTo(a, b); g.strokeStyle = 'rgba(255,208,64,.7)'; g.stroke(); g.setLineDash([]); }
+  }
+  // this side's spawn points, calls on their way, and supply crates
+  for (const p of V.sp) if (p.team === me.team) { const [x, y] = toC(p.x, p.z); g.fillStyle = col; g.fillRect(x - 7, y - 7, 14, 14); g.strokeStyle = extra.pick && !p.blocked ? '#fff' : '#111'; g.lineWidth = extra.pick ? 2.5 : 1.5; g.strokeRect(x - 7, y - 7, 14, 14); g.fillStyle = '#111'; g.font = 'bold 10px Barlow, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(p.n), x, y + 0.5); }
+  for (const c of V.calls) { const [x, y] = toC(c.x, c.z); g.strokeStyle = col; g.lineWidth = 2; g.beginPath(); g.moveTo(x - 7, y - 7); g.lineTo(x + 7, y + 7); g.moveTo(x + 7, y - 7); g.lineTo(x - 7, y + 7); g.stroke(); label(g, `${c.kind === 'jeep' ? '4x4' : 'Drop'} ${c.t}s`, x, y + 9, col); }
+  for (const c of crates) if (c.team === me.team) { const [x, y] = toC(c.x, c.z); g.fillStyle = '#c8b070'; g.fillRect(x - 5, y - 4, 10, 8); g.strokeStyle = '#111'; g.lineWidth = 1; g.strokeRect(x - 5, y - 4, 10, 8); }
 }

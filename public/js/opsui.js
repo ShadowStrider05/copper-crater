@@ -1,0 +1,145 @@
+// Operations screens: the command map (commander and officers spend the budget, appoint officers; everyone sees the
+// operation), choosing where to respawn, and the drop builder. Works the same for the host and for joiners.
+import { drawMap, fromC, MAPW, MAPH } from './bigmap.js';
+import { OTYPES, COST, dropCost, cleanOrder, STD_DROP, T } from './ops.js';
+import { WEAPONS, TEAMS, PRIMARIES, LAUNCHERS, PISTOLS } from './data.js';
+import { actors } from './actors.js';
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let C = null, root = null, cv = null, open = false, mode = 'command', tool = 'none', note = '', drawT = 0;
+const order = { guns: { ...STD_DROP.guns }, ammo: STD_DROP.ammo, gear: { ...STD_DROP.gear } };
+// ctx from main.js: me, view(), act(m) -> answer (host) or sends it (joiner), myId(), hostId(a), respawn(i), close(), game, kn(id), msg(t)
+export function initOpsUI(ctx) { C = ctx; }
+function ensure() {
+  if (root) return;
+  root = document.createElement('div'); root.id = 'cmdScr';
+  root.innerHTML = `<div class="cmdMap"><canvas width="${MAPW}" height="${MAPH}"></canvas><div class="cmdTip" id="cmdTip"></div></div><div class="cmdSide" id="cmdSide"></div>`;
+  document.body.appendChild(root);
+  cv = root.querySelector('canvas');
+  const st = document.createElement('style');
+  st.textContent = `#cmdScr{position:fixed;inset:0;z-index:40;display:none;gap:14px;padding:14px;background:rgba(12,11,9,.92);color:var(--ink,#e8e0cc);font:15px Barlow,sans-serif}
+#cmdScr .cmdMap{position:relative;flex:1;display:flex;align-items:center;justify-content:center;min-width:0}
+#cmdScr canvas{max-width:100%;max-height:calc(100vh - 28px);aspect-ratio:1;border:2px solid #4a4334;border-radius:6px;cursor:crosshair;background:#222}
+#cmdScr .cmdTip{position:absolute;left:10px;top:10px;background:rgba(0,0,0,.6);padding:6px 10px;border-radius:5px;font-size:14px;max-width:60%}
+#cmdScr .cmdSide{width:340px;flex:none;overflow:auto;display:flex;flex-direction:column;gap:10px}
+#cmdScr h3{margin:0;font:700 24px 'Barlow Condensed',sans-serif;letter-spacing:.5px}#cmdScr h4{margin:6px 0 2px;font:600 16px 'Barlow Condensed',sans-serif;letter-spacing:.5px;opacity:.85}
+#cmdScr .big{font:700 30px 'Barlow Condensed',sans-serif;color:#e8c070}
+#cmdScr button{font:600 14px Barlow,sans-serif;padding:7px 10px;border-radius:5px;border:1px solid #6a5e44;background:#2e2a22;color:inherit;cursor:pointer;text-align:left}
+#cmdScr button.on{background:#7a5a2e;border-color:#e8c070}#cmdScr button:disabled{opacity:.4;cursor:default}
+#cmdScr .tools{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+#cmdScr .row{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:2px 0}
+#cmdScr .row span{flex:1}#cmdScr .row b{min-width:22px;text-align:center}#cmdScr .row button{padding:2px 9px}
+#cmdScr .note{font-size:13px;opacity:.75}#cmdScr .warn{color:#f0a070}
+#cmdScr .obj{padding:5px 8px;border-radius:5px;background:rgba(255,255,255,.05);margin:3px 0}#cmdScr .obj.done{opacity:.5;text-decoration:line-through}#cmdScr .obj.hot{background:rgba(224,64,48,.25)}`;
+  document.head.appendChild(st);
+  cv.addEventListener('click', e => {
+    const r = cv.getBoundingClientRect(), [x, z] = fromC((e.clientX - r.left) / r.width * MAPW, (e.clientY - r.top) / r.height * MAPH);
+    click(x, z);
+  });
+  cv.addEventListener('mousemove', e => {
+    const r = cv.getBoundingClientRect(), [x, z] = fromC((e.clientX - r.left) / r.width * MAPW, (e.clientY - r.top) / r.height * MAPH);
+    hover = { x, z };
+  });
+}
+let hover = null;
+export const opsScreenOpen = () => open;
+export function openOpsScreen(m = 'command') {
+  ensure(); mode = m; open = true; root.style.display = 'flex'; note = ''; drawT = 0;
+  if (m === 'respawn') tool = 'none';
+  render();
+}
+export function closeOpsScreen() { if (!open) return; open = false; root.style.display = 'none'; tool = 'none'; }
+const me = () => C.me;
+function role(V) { const id = C.myId(); return V.cmd === id ? 'commander' : V.off.includes(id) ? 'officer' : 'soldier'; }
+function teamList() { return actors.filter(a => a.team === me().team && !/^(Colonel|Driver) /.test(a.name)); }
+function answer(r) { if (r === undefined) return; note = r ? `<span class="warn">${esc(r)}</span>` : 'Done'; render(); }
+function act(m) { const r = C.act(m); if (r !== undefined) answer(r); else { note = 'Sent…'; render(); } }
+function click(x, z) {
+  const V = C.view(); if (!V) return;
+  if (mode === 'respawn') {
+    // the nearest spawn point you clicked
+    const opts = spawnList(V); let best = -1, bd = 200;
+    opts.forEach((o, i) => { const d = Math.hypot(o.x - x, o.z - z); if (d < bd) { bd = d; best = i; } });
+    if (best >= 0) { C.respawn(best); return; }
+  }
+  if (tool === 'spawn') act({ a: 'spawn', x, z });
+  else if (tool === 'jeep') act({ a: 'jeep', x, z });
+  else if (tool === 'drop') act({ a: 'drop', x, z, o: cleanOrder(order) });
+  else if (tool === 'remove') {
+    let best = null, bd = 120; for (const p of V.sp) if (p.team === me().team) { const d = Math.hypot(p.x - x, p.z - z); if (d < bd) { bd = d; best = p; } }
+    if (best) act({ a: 'rmspawn', id: best.id }); else answer('Click one of your spawn points');
+  }
+}
+function spawnList(V) { return [{ x: V.hq[me().team].x, z: V.hq[me().team].z, name: 'HQ' }, ...V.sp.filter(p => p.team === me().team).sort((a, b) => a.id - b.id).map(p => ({ x: p.x, z: p.z, name: `Spawn point ${p.n}` }))]; }
+const fmt = t => `${Math.floor(Math.max(0, t) / 60)}:${String(Math.floor(Math.max(0, t) % 60)).padStart(2, '0')}`;
+const STATUS = { idle: '', planted: 'charge planted', taken: 'on the move', dropped: 'dropped', done: 'done' };
+export function objLine(s, amAtt) {
+  const st = s.st === 'planted' && s.fuse != null ? `charge · ${s.fuse} s` : s.m === 'hold' && s.held ? `held ${s.held}/${T.hold} s` : STATUS[s.st] || '';
+  return `${esc(OTYPES[s.type].n)} · ${esc(s.n)}${st ? ` <span class="note">(${esc(st)})</span>` : ''}`;
+}
+function render() {
+  if (!open) return;
+  const V = C.view(), side = document.getElementById('cmdSide');
+  if (!V) { side.innerHTML = '<h3>Operation</h3><p>Waiting for the host…</p>'; return; }
+  const amAtt = me().team === V.att, r = role(V), T_ = TEAMS[me().team];
+  const canSpawn = r !== 'soldier', isCmd = r === 'commander', cost = dropCost(cleanOrder(order));
+  const objs = V.sites.map(s => `<div class="obj ${s.st === 'done' ? 'done' : s.al || s.st === 'planted' || s.st === 'taken' || s.st === 'dropped' ? 'hot' : ''}">${objLine(s, amAtt)}</div>`).join('');
+  let h = `<h3>${mode === 'respawn' ? 'Choose where to respawn' : 'Command'} · ${esc(T_.short)} ${amAtt ? 'attacking' : 'defending'}</h3>
+    <div class="row"><span>Budget</span><span class="big">${V.budget}</span></div>
+    <div class="note">You are ${r === 'commander' ? '<b>the commander</b>' : r === 'officer' ? 'an <b>officer</b> (you can set spawn points)' : 'a soldier'} · time left ${fmt(V.time)} · ${amAtt ? `objectives ${V.done} of ${V.of}` : `${V.sites.filter(s => s.st !== 'done').length} sites to defend`} · lives ${me().lives === Infinity ? 'unlimited' : me().lives}</div>`;
+  if (mode === 'respawn') {
+    const L = spawnList(V);
+    h += `<h4>Spawn at</h4>${L.map((o, i) => `<button data-sp="${i}">${i < 9 ? `<b>${i + 1}</b> · ` : ''}${esc(o.name)}</button>`).join('')}<div class="note">Or click a spawn point on the map. Spawn points with enemies close by can't be used.</div>`;
+  }
+  if (mode === 'command' && me().alive) {
+    const L = spawnList(V);
+    h += `<h4>Redeploy</h4><div class="tools">${L.map((o, i) => `<button data-rd="${i}">${esc(o.name)}</button>`).join('')}</div><div class="note">Moves you to a spawn point without using a life: out of danger, stand still for 10 s.</div>`;
+  }
+  if (canSpawn || isCmd) {
+    h += `<h4>Orders</h4><div class="tools">
+      ${canSpawn ? `<button data-t="spawn" class="${tool === 'spawn' ? 'on' : ''}">Spawn point · ${COST.spawn}</button><button data-t="remove" class="${tool === 'remove' ? 'on' : ''}">Remove a spawn point</button>` : ''}
+      ${isCmd ? `<button data-t="jeep" class="${tool === 'jeep' ? 'on' : ''}">Call a 4x4 · ${COST.jeep}</button><button data-t="drop" class="${tool === 'drop' ? 'on' : ''}">Supply drop · ${cost}</button>` : ''}
+    </div><div class="note">${tool === 'none' ? 'Pick an order, then click the map.' : tool === 'spawn' ? 'Click anywhere on land. The enemy can shoot, blow up or take apart spawn points they find.' : tool === 'remove' ? 'Click one of your spawn points (no refund).' : tool === 'jeep' ? `Click a place your team controls: HQ, a spawn point${amAtt ? ' or a finished objective' : ' or one of your sites'}. It leaves HQ after 30 s with a driver.` : `Click a place your team controls. It lands after 20 s.`}</div>`;
+  }
+  if (isCmd && tool === 'drop') {
+    const row = (label, val, key, sub) => `<div class="row"><span>${esc(label)}</span><button data-d="${key}" data-s="${sub}" data-v="-1">−</button><b>${val}</b><button data-d="${key}" data-s="${sub}" data-v="1">+</button></div>`;
+    h += `<h4>In the drop</h4>${[...PRIMARIES, ...LAUNCHERS, ...PISTOLS].map(id => row(WEAPONS[id].name, order.guns[id] || 0, 'gun', id)).join('')}
+      ${row('Ammo boxes (every calibre)', order.ammo, 'ammo', '')}
+      ${[['frag', 'Frag grenades'], ['smoke', 'Smoke grenades'], ['bandage', 'Bandages'], ['medkit', 'Medkits'], ['plate', 'Armour plates']].map(([k, n]) => row(n, order.gear[k] || 0, 'gear', k)).join('')}
+      <div class="note">Crate ${COST.drop} + ${COST.gun} a weapon (with its attachments) + ${COST.ammo} an ammo box + ${COST.gear} an item · total <b>${cost}</b></div>`;
+  }
+  if (isCmd) {
+    const team = teamList().filter(a => C.hostId(a) !== V.cmd);
+    h += `<h4>Officers · ${V.off.length} of ${V.offMax}</h4>${team.map(a => { const on = V.off.includes(C.hostId(a)); return `<div class="row"><span>${esc(a.name)}${a === me() ? ' (you)' : ''}</span><button data-o="${C.hostId(a)}">${on ? 'Officer ✓' : 'Appoint'}</button></div>`; }).join('')}`;
+  } else {
+    const cmd = teamList().find(a => C.hostId(a) === V.cmd);
+    h += `<div class="note">Commander: ${cmd ? esc(cmd.name) : '—'} · officers: ${teamList().filter(a => V.off.includes(C.hostId(a))).map(a => esc(a.name)).join(', ') || '—'}</div>`;
+  }
+  h += `<h4>${amAtt ? 'Your objectives' : 'Sites to defend (you don\'t know which ones they\'re after)'}</h4>${objs}
+    <div class="note">${note}</div><button id="cmdClose">${mode === 'respawn' ? 'Close (watch)' : `Back to the fight (${esc(C.kn('command'))} or Esc)`}</button>`;
+  side.innerHTML = h;
+  side.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { tool = tool === b.dataset.t ? 'none' : b.dataset.t; note = ''; render(); });
+  side.querySelectorAll('[data-sp]').forEach(b => b.onclick = () => C.respawn(+b.dataset.sp));
+  side.querySelectorAll('[data-rd]').forEach(b => b.onclick = () => { const r = C.act({ a: 'redeploy', i: +b.dataset.rd }); if (r) answer(r); else { C.msg?.(r === null ? 'Redeploying in 10 s: stay still' : 'Asking to redeploy…'); C.close(); } });
+  side.querySelectorAll('[data-o]').forEach(b => b.onclick = () => act({ a: 'off', id: +b.dataset.o }));
+  side.querySelectorAll('[data-d]').forEach(b => b.onclick = () => {
+    const k = b.dataset.d, sub = b.dataset.s, v = +b.dataset.v;
+    if (k === 'gun') order.guns[sub] = Math.max(0, Math.min(8, (order.guns[sub] || 0) + v));
+    else if (k === 'ammo') order.ammo = Math.max(0, Math.min(10, order.ammo + v));
+    else order.gear[sub] = Math.max(0, Math.min(20, (order.gear[sub] || 0) + v));
+    render();
+  });
+  document.getElementById('cmdClose').onclick = () => C.close();
+}
+// once a frame while open
+export function updateOpsScreen(dt) {
+  if (!open) return;
+  if ((drawT -= dt) > 0) return; drawT = 0.15;
+  const V = C.view(); if (!V) return;
+  drawMap(cv.getContext('2d'), me(), C.game, V, { pick: mode === 'respawn', spec: C.spec?.() });
+  const tip = document.getElementById('cmdTip');
+  tip.textContent = hover ? `${Math.round(hover.x)}, ${Math.round(hover.z)}` + (tool !== 'none' ? ` · click to ${({ spawn: 'set a spawn point', jeep: 'send a 4x4', drop: 'drop supplies', remove: 'remove a spawn point' })[tool]}` : mode === 'respawn' ? ' · click a spawn point' : '') : '';
+  if ((renT -= dt * 6.6) <= 0) { renT = 1; const k = JSON.stringify([V.budget, V.off, V.sp.length, V.sites.map(s => s.st + s.fuse + s.held), V.time >> 2, me().lives]); if (k !== lastK) { lastK = k; render(); } }
+}
+let renT = 0, lastK = '';
+export function opsAnswer(text) { if (open) { note = esc(text); render(); } }

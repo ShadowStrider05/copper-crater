@@ -130,6 +130,7 @@ function impact(b, h, camPos, through) {
   const viewD = camPos.distanceTo(_v.set(h.x, h.y, h.z)), big = Math.max(0.3, viewD * 0.006);
   const mat = h.obj ? h.mat : surfaceAt(h.x, h.z);
   const dist = Math.hypot(h.x - b.ox, h.z - b.oz), speed = Math.hypot(b.vx, b.vy, b.vz);
+  if (h.obj && h.obj.ops) bhooks.onObjHit?.(h.obj.ops, b);
   if (h.obj && h.obj.target) {
     const t = h.obj.target; hitTarget(t, 1);
     for (let k = 0; k < 6; k++) puff(h.x - 0.05, h.y, h.z, 0xffc070, 0.08 + Math.random() * 0.1 + viewD * 0.0015, 0.18, -1.5 - Math.random() * 3, Math.random() * 2, (Math.random() - 0.5) * 3, true);

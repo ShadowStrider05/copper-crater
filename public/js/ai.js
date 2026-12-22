@@ -2,7 +2,7 @@
 // cover, peeking, bursts, suppression, grenades, healing, reviving, and squad-leader spawn points.
 import * as THREE from 'three';
 import { segment, isFree, near } from './collide.js';
-import { heightAt, grassCover, roadDist } from './terrain.js';
+import { heightAt, grassCover, roadDist, PLAYX } from './terrain.js';
 import { bushes, trees } from './layout.js';
 import { updatePlayer } from './player.js';
 import { actors, eyePos, wep, ammo, startAction, revive, speedMul, hitSpheres, chestPos } from './actors.js';
@@ -17,6 +17,7 @@ import { sfx } from './audio.js';
 import { chooseTactic, tacticResult, watched, threatNear, danger, hotSpot, learnTick, wclass, band } from './learn.js';
 
 export const intel = { A: new Map(), B: new Map() };
+const RIDE_MAX = PLAYX > 4000 ? 480 : 150; // the 10 km map has long drives
 export const aiCfg = { skill: 1, listener: null, zone: null, goals: [], goalFor: null, onLeader: null };
 let clock = 0;
 
@@ -552,7 +553,9 @@ export class Brain {
     }
     if (seat === 0) this.driveVehicle(dt);
     // told to get out (stopped at the destination, or under fire), or the ride has gone on too long
-    if (this.dismount || (seat !== 1 && clock - (this.ridingSince || clock) > 150)) {
+    // a gunner left in a jeep with nobody driving gets out after a while and walks
+    if (seat === 1 && !v.seats[0]) { this.noDrv = (this.noDrv || 0) + dt; if (this.noDrv > 20 && !this.tVis) this.dismount = true; } else this.noDrv = 0;
+    if (this.dismount || (seat !== 1 && clock - (this.ridingSince || clock) > RIDE_MAX)) {
       this.dismount = false;
       if (Math.abs(v.speed) < 2.5) { leaveSeat(a); this.route = null; this.goal = null; this.state = 'advance'; this.decideT = 0; v.aiCd = clock + 30; }
     }
@@ -572,7 +575,7 @@ export class Brain {
     if (clock - (this.ridingSince || 0) < 25 && actors.some(o => o.alive && o.ai?.board?.v === v)) { inp.throttle = 0; inp.steer = 0; inp.brake = true; return; }
     if (this.vprog === undefined || clock - this.vprogT > 12) { if (this.vprog !== undefined && Math.hypot(v.x - this.vprogX, v.z - this.vprogZ) < 8) this.vfail = (this.vfail || 0) + 1; this.vprogX = v.x; this.vprogZ = v.z; this.vprogT = clock; this.vprog = 1; }
     const d = Math.hypot(dest.x - v.x, dest.z - v.z);
-    if (d < dest.stop) return park();
+    if (d < dest.stop) { if (this.order === dest) this.order = null; return park(); }
     // follow a route, looking well ahead
     const r = this.vroute;
     if ((!r || clock - r.t > (r.pts.length > 40 ? 60 : 20) || Math.hypot(r.tx - dest.x, r.tz - dest.z) > 25) && clock - (this.vpathT || -9) > 4) {
@@ -700,6 +703,7 @@ export class Brain {
 // where a bot driver takes the vehicle: Frontline attackers to the active point, defenders stay put;
 // in TDM towards the nearest known enemy, or the middle of the area
 function vehicleDest(a, br) {
+  if (br.order) return br.order; // a 4x4 called in by the commander: drive it to the spot
   if (aiCfg.goalFor) { const g = aiCfg.goalFor(a, br); return g && g.push ? { x: g.x, z: g.z, stop: 65 } : null; }
   const k = br.knownThreat(); if (k) return { x: k.x, z: k.z, stop: 80 };
   const z = aiCfg.zone; if (z) { const cx = (z.x0 + z.x1) / 2, cz = (z.z0 + z.z1) / 2; return { x: cx, z: cz, stop: 45 }; }
@@ -715,7 +719,7 @@ function crewPass(initial, passengers) {
   const used = { A: 0, B: 0 }, bots = { A: 0, B: 0 };
   for (const a of actors) if (a.ai && a.alive) { bots[a.team]++; if (a.veh || a.ai.board) used[a.team]++; }
   for (const v of vehicles) {
-    if (!v.alive || clock < (v.aiCd || 0)) continue;
+    if (!v.alive || clock < (v.aiCd || 0) || v.opsSite) continue; // an Operations objective 4x4 stays where it is
     if (v.seats.some(s => s && !s.ai)) continue; // a person is in it: theirs to use
     if (!initial && v.seats[0]) continue;
     if (passengers && !v.seats[0] && !actors.some(a => a.ai?.board?.v === v && a.ai.board.seat === 0)) continue;

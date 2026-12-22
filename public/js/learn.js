@@ -53,7 +53,7 @@ export function learnStart(skill, mode) {
   LEARN.use = s <= 0.8 ? 0.3 : s >= 1.2 ? 1 : 0.75;
   LEARN.rate = s <= 0.8 ? 0.6 : s >= 1.2 ? 2.4 : 1.5;
   LEARN.explore = s <= 0.8 ? 0.3 : s >= 1.2 ? 0.07 : 0.15;
-  LEARN.on = mode === 'tdm' || mode === 'front';
+  LEARN.on = mode === 'tdm' || mode === 'front' || mode === 'ops';
   LEARN.T = 0;
   M = { mode, skill: s, t0: 0, tac: { A: {}, B: {} }, rep: {}, cells: new Map(), fire: { A: new Map(), B: new Map() }, roles: {}, kills: 0, counterT: { A: 0, B: 0 } };
   threatCache.A = threatCache.B = null;

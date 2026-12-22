@@ -22,6 +22,12 @@ export function buildNav() {
   for (let j = 0; j < G.h; j++) for (let i = 0; i < G.w; i++) G.cost[i + j * G.w] = terrainCost(G.x0 + (i + 0.5) * G.cs, G.z0 + (j + 0.5) * G.cs);
   // big things (buildings, rocks, tanks) block coarse cells whose centre they cover
   for (const b of boxes) { const deck = b.y1 - b.y0 <= 0.5 && !b.noClimb; if (!deck && (b.y1 - b.y0 < 1.4 || b.x1 - b.x0 < 3 && b.z1 - b.z0 < 3)) continue; rasterBox(G, b, 0); }
+  // long, tall walls (compounds, depots) block every coarse cell they pass through, so routes go round to the gates
+  for (const b of boxes) {
+    if (b.y1 - b.y0 < 1.8 || Math.max(b.x1 - b.x0, b.z1 - b.z0) < 8 || Math.min(b.x1 - b.x0, b.z1 - b.z0) > 1) continue;
+    const i0 = Math.max(0, Math.floor((b.x0 - G.x0) / G.cs)), i1 = Math.min(G.w - 1, Math.floor((b.x1 - G.x0) / G.cs)), j0 = Math.max(0, Math.floor((b.z0 - G.z0) / G.cs)), j1 = Math.min(G.h - 1, Math.floor((b.z1 - G.z0) / G.cs));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const x = G.x0 + (i + 0.5) * G.cs, z = G.z0 + (j + 0.5) * G.cs; if (b.y1 - heightAt(x, z) > 1.5 && b.y0 < heightAt(x, z) + 1) G.cost[i + j * G.w] = 0; }
+  }
 }
 function rasterBox(G, b, ag) {
   const i0 = Math.max(0, Math.floor((b.x0 - ag - G.x0) / G.cs)), i1 = Math.min(G.w - 1, Math.floor((b.x1 + ag - G.x0) / G.cs));

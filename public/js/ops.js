@@ -1,0 +1,672 @@
+// Operations: the attackers have 3-5 hidden objectives picked from a pool of sites across the map; the defenders can see
+// every site in the pool but not which ones are the real targets. Each side has a commander (voted in the lobby) with a
+// budget the host sets, who appoints officers, calls in 4x4s and supply drops, and (with the officers) sets up spawn
+// points that the enemy can shoot, blow up or dismantle. The host runs all of this; joiners get a view of their own side.
+import * as THREE from 'three';
+import { actors, makeActor, kill, NETF, chestPos, spawnActor } from './actors.js';
+import { Brain, aiCfg } from './ai.js';
+import { spawnVehicle, vehicles, vehicleSpot, spawnCrate, crates, removeCrate, enterSeat } from './vehicles.js';
+import { FRONT, OBJ_SPOTS, HOUSES, WAREHOUSES, BRIDGES, TOWNS } from './layout.js';
+import { SITES, heightAt, normalAt, WATER, PLAYX, PLAYZ, inSea } from './terrain.js';
+import { addBox, isFree } from './collide.js';
+import { bigBlast } from './throwables.js';
+import { walkable } from './nav.js';
+import { burn, explosionFx, puff } from './fx.js';
+import { scene } from './world.js';
+import { sfx } from './audio.js';
+import { WEAPONS, NAMES, TEAMS, PRIMARIES, SECONDARIES, PISTOLS } from './data.js';
+import { supplyCaliber, stockedAttachment } from './supplies.js';
+
+export const OTYPES = {
+  warehouse: { n: 'Blow up the warehouse', m: 'destroy', icon: 'W' },
+  artillery: { n: 'Destroy the artillery gun', m: 'destroy', icon: 'G' },
+  aa: { n: 'Destroy the anti-air gun', m: 'destroy', icon: 'AA' },
+  radar: { n: 'Destroy the radar', m: 'destroy', icon: 'R' },
+  fuel: { n: 'Sabotage the fuel depot', m: 'destroy', icon: 'F' },
+  comms: { n: 'Bring down the radio mast', m: 'destroy', icon: 'M' },
+  bridge: { n: 'Blow the bridge', m: 'destroy', icon: 'B' },
+  hangar: { n: 'Destroy the hangar', m: 'destroy', icon: 'H' },
+  intel: { n: 'Steal the documents', m: 'retrieve', icon: 'D' },
+  blackbox: { n: 'Recover the black box', m: 'retrieve', icon: 'BB' },
+  hostage: { n: 'Rescue the hostage', m: 'rescue', icon: 'HR' },
+  pilot: { n: 'Rescue the downed pilot', m: 'rescue', icon: 'P' },
+  vip: { n: 'Escort the VIP to HQ', m: 'rescue', icon: 'V' },
+  officer: { n: 'Take out the officer', m: 'kill', icon: 'O' },
+  vehicle: { n: 'Capture the enemy 4x4', m: 'steal', icon: '4x4' },
+  bomb: { n: 'Defuse the bomb', m: 'defuse', icon: 'X' },
+  hold: { n: 'Hold the position', m: 'hold', icon: 'HP' },
+};
+// how long each action takes (seconds), how close you have to be
+export const T = { plant: 5, defuse: 6, fuse: 30, take: 3, pick: 2, ret: 3, free: 4, bomb: 8, hold: 60, dismantle: 3 };
+export const R_USE = 3.5, R_HOLD = 20, R_HQ = 35, EXTRACT_D = 1000, EXTRACT_AGE = 60;
+// where things can be brought: HQ, or one of your spawn points a kilometre or more from where it was taken, set up a minute ago
+export function extractions(team, s) { const out = [{ x: O.hq[team].x, z: O.hq[team].z, r: R_HQ, name: 'HQ' }]; for (const p of O.spawns) if (p.team === team && p.hp > 0 && Math.hypot(p.x - s.x, p.z - s.z) >= EXTRACT_D && p.t0 - O.time >= EXTRACT_AGE) out.push({ x: p.x, z: p.z, r: 20, name: `spawn point ${p.n}` }); return out; }
+export const COST = { spawn: 150, jeep: 300, drop: 100, gun: 40, ammo: 25, gear: 10 };
+export const DIFFS = { easy: { n: 'Easy', obj: 3, lives: 20 }, normal: { n: 'Normal', obj: 4, lives: 10 }, hard: { n: 'Hard', obj: 5, lives: 5 } };
+export const LIVES = [1, 2, 3, 5, 10, 15, 20, Infinity];
+export const BUDGETS = [0, 500, 1000, 2000, 3000, 5000, 10000];
+const MAX_SPAWNS = 6, SP_HP = 260, JEEP_DELAY = 30, DROP_DELAY = 20, MAX_CRATES = 6;
+export const officerCount = size => Math.max(2, Math.floor(size / 6));
+
+let O = null, H = null; // the running operation (host), and helpers from mode.js
+export const opsState = () => O;
+export function opsHelpers(h) { H = h; }
+const other = t => t === 'A' ? 'B' : 'A';
+const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+const rnd = a => a[(Math.random() * a.length) | 0];
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+// ---------- where each side's HQ is
+export function opsHQ(attTeam) {
+  const att = SITES.defHQ ? SITES.start : FRONT.start;
+  const def = SITES.defHQ || FRONT.dspawn.at(-1) || FRONT.points.at(-1);
+  return { [attTeam]: { x: att.x, z: att.z }, [other(attTeam)]: { x: def.x, z: def.z } };
+}
+// ---------- the pool of possible objectives
+function placeName(x, z) {
+  let best = null, bd = 1e9;
+  for (const s of [...FRONT.points, ...TOWNS, ...(SITES.ops || [])]) { const d = Math.hypot(s.x - x, s.z - z); if (d < bd) { bd = d; best = s; } }
+  return best ? (bd < 400 ? best.n : 'near ' + best.n) : 'Map';
+}
+function candidates() {
+  const C = {};
+  const add = (type, x, z, n, extra) => (C[type] ||= []).push({ type, x, z, n: n || placeName(x, z), ...extra });
+  for (const [type, list] of Object.entries(OBJ_SPOTS)) if (OTYPES[type]) for (const s of list) add(type, s.x, s.z, s.n, s.site ? { site: s.site } : null);
+  const centres = [...FRONT.points, ...TOWNS];
+  const inTown = (o, r) => centres.some(c => Math.hypot(c.x - o.x, c.z - o.z) < r);
+  for (const w of WAREHOUSES) if (inTown(w, 260)) add('warehouse', w.x, w.z, placeName(w.x, w.z) + ' warehouse');
+  for (const h of shuffle(HOUSES.filter(h => inTown(h, 200) && h.W >= 9))) { if ((C.hostage?.length || 0) < 14) add('hostage', h.x, h.z, placeName(h.x, h.z)); }
+  // maps without the special sites still get documents, an officer, a 4x4 and a bomb, in buildings at the objectives
+  const atPoints = shuffle(HOUSES.filter(h => FRONT.points.some(p => Math.hypot(p.x - h.x, p.z - h.z) < p.r)));
+  if (!C.intel) for (const h of atPoints.slice(0, 3)) add('intel', h.x, h.z);
+  if (!C.officer) for (const h of atPoints.slice(3, 6)) add('officer', h.x, h.z);
+  if (!C.vehicle) for (const t of TOWNS.slice(0, 4)) add('vehicle', t.x + 20, t.z + 20, t.n);
+  if (!C.bomb) for (const w of shuffle(WAREHOUSES.filter(w => inTown(w, 300))).slice(0, 3)) add('bomb', w.x, w.z);
+  for (const b of BRIDGES) if (!C.bridge?.some(o => Math.hypot(o.x - b.x, o.z - b.z) < 30)) add('bridge', b.x, b.z, 'Bridge ' + placeName(b.x, b.z));
+  return C;
+}
+function pickPool(hq, att, size) {
+  const C = candidates(), big = PLAYX > 4000, gap = big ? 550 : 320, away = big ? 900 : 500;
+  const pool = [];
+  const ok = c => dist(c, hq[att]) > away && pool.every(p => dist(p, c) > gap) && Math.abs(c.x) < PLAYX - 60 && Math.abs(c.z) < PLAYZ - 60;
+  for (let pass = 0; pass < 3 && pool.length < size; pass++)
+    for (const type of shuffle(Object.keys(C))) {
+      if (pool.length >= size) break;
+      if (pass === 0 && pool.some(p => p.type === type)) continue;
+      const c = shuffle([...C[type]]).find(ok); if (c) pool.push(c);
+    }
+  return pool;
+}
+
+// ---------- a figure for hostages, pilots and VIPs
+const figMats = { shirt: new THREE.MeshStandardMaterial({ color: 0xc8c0a8, roughness: 0.9 }), pants: new THREE.MeshStandardMaterial({ color: 0x3e4250, roughness: 0.9 }), skin: new THREE.MeshStandardMaterial({ color: 0xc89a7a, roughness: 0.8 }), pilot: new THREE.MeshStandardMaterial({ color: 0x6a7048, roughness: 0.9 }), suit: new THREE.MeshStandardMaterial({ color: 0x24262c, roughness: 0.7 }), hood: new THREE.MeshStandardMaterial({ color: 0x2a2420, roughness: 1 }) };
+export function makeFigure(type) {
+  const g = new THREE.Group(), top = type === 'pilot' ? figMats.pilot : type === 'vip' ? figMats.suit : figMats.shirt;
+  const add = (geo, m, x, y, z) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.castShadow = true; g.add(o); return o; };
+  const legs = [add(new THREE.BoxGeometry(0.16, 0.85, 0.18), type === 'pilot' ? figMats.pilot : figMats.pants, -0.11, 0.43, 0), add(new THREE.BoxGeometry(0.16, 0.85, 0.18), type === 'pilot' ? figMats.pilot : figMats.pants, 0.11, 0.43, 0)];
+  add(new THREE.BoxGeometry(0.42, 0.6, 0.24), top, 0, 1.15, 0);
+  add(new THREE.BoxGeometry(0.11, 0.55, 0.12), top, -0.27, 1.12, 0.06); add(new THREE.BoxGeometry(0.11, 0.55, 0.12), top, 0.27, 1.12, 0.06);
+  const head = add(new THREE.SphereGeometry(0.13, 10, 8), type === 'hostage' ? figMats.hood : figMats.skin, 0, 1.6, 0);
+  scene.add(g); return { g, legs, head, walk: 0 };
+}
+function poseFigure(f, x, z, yaw, moving, dt, hidden) {
+  f.g.visible = !hidden; if (hidden) return;
+  const y = heightAt(x, z);
+  f.walk += moving ? dt * 9 : 0;
+  f.legs[0].rotation.x = Math.sin(f.walk) * 0.5 * (moving ? 1 : 0); f.legs[1].rotation.x = -f.legs[0].rotation.x;
+  // kneeling while waiting
+  f.g.position.set(x, y - (moving ? 0 : 0.42), z); f.g.rotation.y = yaw;
+}
+// planted charges and the bomb: a small box with a blinking light
+const chargeMat = new THREE.MeshStandardMaterial({ color: 0x3a3a30, roughness: 0.7 }), blink = new THREE.MeshBasicMaterial({ color: 0xff3020 });
+export function makeCharge() {
+  const g = new THREE.Group(); const b = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.25, 0.3), chargeMat); b.position.y = 0.13; g.add(b);
+  const l = new THREE.Mesh(new THREE.SphereGeometry(0.04, 6, 4), blink); l.position.set(0.12, 0.28, 0); g.add(l); g.light = l; scene.add(g); return g;
+}
+// spawn points: a radio crate under a tarp, with a mast and a team-coloured light
+const spMat = new THREE.MeshStandardMaterial({ color: 0x4d5236, roughness: 0.85 }), spPole = new THREE.MeshStandardMaterial({ color: 0x5a5a56, roughness: 0.6, metalness: 0.4 });
+const spLight = { A: new THREE.MeshBasicMaterial({ color: 0x6aa8e8 }), B: new THREE.MeshBasicMaterial({ color: 0xee7a5e }) };
+export function makeSpawnMesh(team, x, z) {
+  const g = new THREE.Group(); g.position.set(x, heightAt(x, z), z);
+  const crate = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.55, 0.6), spMat); crate.position.y = 0.27; crate.castShadow = true; g.add(crate);
+  const tarp = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.06, 1.6), spMat); tarp.position.set(-0.7, 0.03, 0); g.add(tarp);
+  const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 2.4, 4), spPole); ant.position.set(0.3, 1.6, 0.18); g.add(ant);
+  const l = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), spLight[team]); l.position.set(0.3, 2.8, 0.18); g.add(l);
+  scene.add(g); return g;
+}
+const rmMesh = m => { if (m) scene.remove(m); };
+
+// ---------- start
+export function startOps(cfg) {
+  clearOps();
+  const att = cfg.attTeam, def = other(att), hq = opsHQ(att);
+  const diff = DIFFS[cfg.diff] || DIFFS.normal, n = diff.obj;
+  const pool = pickPool(hq, att, PLAYX > 4000 ? 12 : 10);
+  // the attackers' targets: as many different kinds as possible
+  const tg = []; for (const s of shuffle([...pool])) if (tg.length < n && !tg.some(t => t.type === s.type)) tg.push(s);
+  for (const s of shuffle([...pool])) if (tg.length < n && !tg.includes(s)) tg.push(s);
+  O = {
+    att, def, hq, diff: cfg.diff || 'normal', livesCfg: cfg.lives ?? diff.lives, time: (cfg.minutes || 45) * 60, size: cfg.teamSize || 8,
+    budget: { A: cfg.budget ?? 2000, B: cfg.budget ?? 2000 }, cmd: { A: null, B: null }, off: { A: new Set(), B: new Set() },
+    sites: pool.map((c, i) => ({ id: i + 1, type: c.type, m: OTYPES[c.type].m, x: c.x, z: c.z, n: c.n, target: tg.includes(c), st: 'idle', prog: 0, user: null, ix: c.x, iz: c.z, held: 0, alert: false })),
+    spawns: [], calls: [], using: new Map(), redeploys: new Map(), spN: 0, callN: 0, cmdT: { A: 4, B: 8 }, done: 0,
+  };
+  for (const s of O.sites) setupSite(s);
+  return O;
+}
+// the spot you interact with has to be somewhere people (and bots) can walk to: just outside a building, not inside a wall
+function reachable(s) {
+  const ok = (x, z) => { const g = heightAt(x, z); return g > WATER + 0.3 && walkable(x, z) && isFree(x, z, 0.5, g + 0.4, g + 1.7); };
+  if (ok(s.x, s.z)) return;
+  for (let r = 2; r <= 30; r += 2) for (let k = 0; k < 16; k++) { const a = k / 16 * Math.PI * 2, x = s.x + Math.cos(a) * r, z = s.z + Math.sin(a) * r; if (ok(x, z)) { s.x = s.ix = x; s.z = s.iz = z; return; } }
+}
+function setupSite(s) {
+  if (s.m !== 'steal' && s.m !== 'kill' && s.m !== 'hold') reachable(s);
+  const g = heightAt(s.x, s.z);
+  if (s.m === 'rescue') { s.fig = makeFigure(s.type); s.yaw = Math.random() * 6.28; }
+  if (s.m === 'defuse') { s.charge = makeCharge(); s.charge.position.set(s.x, g, s.z); }
+  if (s.m === 'retrieve') { s.charge = makeCharge(); s.charge.children[0].material = new THREE.MeshStandardMaterial({ color: s.type === 'blackbox' ? 0xe08020 : 0xd8d0b0 }); s.charge.light.visible = false; s.charge.position.set(s.x, g, s.z); }
+  if (s.m === 'steal' && !NETF.client) spawnGuardVehicle(s);
+  if (s.m === 'kill' && !NETF.client) spawnOfficer(s);
+}
+function spawnGuardVehicle(s) { const p = vehicleSpot(s.x, s.z, 25); s.veh = spawnVehicle(O.def, p.x, p.z, Math.random() * 6.28); s.veh.opsSite = s.id; s.vehT = 0; }
+function spawnOfficer(s) {
+  const a = makeActor({ team: O.def, role: 'marksman', name: `Colonel ${rnd(NAMES)}` }); new Brain(a);
+  a.lives = 0; a.opsOfficer = s.id; s.actor = a;
+  H.spawnAI(a, s.x + 2, s.z + 2, Math.random() * 6.28);
+}
+export function clearOps() {
+  if (!O) return;
+  for (const s of O.sites) { rmMesh(s.fig?.g); rmMesh(s.charge); for (const f of s.fires || []) f.life = 0; }
+  for (const p of O.spawns) { rmMesh(p.mesh); if (p.box) p.box.y1 = p.box.y0 = -100; }
+  O = null;
+}
+
+// ---------- commanders and officers
+export function setCommander(team, a) {
+  if (!O) return; const old = O.cmd[team]; if (old) old.leader = false;
+  O.cmd[team] = a; if (a) { a.leader = true; O.off[team].delete(a); H.feed({ info: `${a.isPlayer ? 'You are' : a.name + ' is'} ${TEAMS[team].short} commander`, t: 8 }); }
+}
+// a team with no commander (or one who left) gets a new one: a human if there is one, else a bot
+export function refreshCommanders() {
+  if (!O) return;
+  for (const t of ['A', 'B']) {
+    const c = O.cmd[t]; if (c && actors.includes(c) && c.team === t && !c.opsDriver && !c.opsOfficer) continue;
+    const team = actors.filter(a => a.team === t && !a.opsOfficer && !a.opsDriver);
+    setCommander(t, team.find(a => a.isPlayer || a.remote) || team[0] || null);
+  }
+  for (const t of ['A', 'B']) for (const a of [...O.off[t]]) if (!actors.includes(a) || a.team !== t) O.off[t].delete(a);
+}
+function autoOfficers(t) {
+  const want = officerCount(O.size), team = actors.filter(a => a.team === t && a !== O.cmd[t] && !a.opsOfficer && !a.opsDriver);
+  const order = [...team.filter(a => a.isPlayer || a.remote), ...team.filter(a => a.ai && ['rifleman', 'marksman', 'gunner'].includes(a.role)), ...team];
+  for (const a of order) { if (O.off[t].size >= want) break; O.off[t].add(a); }
+}
+export const isOfficer = a => !!O && (O.off[a.team]?.has(a) || O.cmd[a.team] === a);
+export function toggleOfficer(by, id) {
+  if (!O || O.cmd[by.team] !== by) return 'Only the commander can appoint officers';
+  const a = actors.find(x => x.id === id && x.team === by.team); if (!a || a === by) return 'Pick someone on your team';
+  const S = O.off[by.team];
+  if (S.has(a)) { S.delete(a); H.feed({ info: `${a.name} is no longer an officer`, t: 5 }); return null; }
+  if (S.size >= officerCount(O.size)) return `You can have ${officerCount(O.size)} officers in this match`;
+  S.add(a); H.feed({ info: `${a.name} is now an officer`, t: 5 }); return null;
+}
+
+// ---------- what a team controls: its HQ, its spawn points, finished objectives (attackers) or every site (defenders)
+export function controlled(t, x, z) {
+  if (!O) return false;
+  const near = (p, r) => Math.hypot(p.x - x, p.z - z) < r;
+  if (near(O.hq[t], 250)) return true;
+  if (O.spawns.some(p => p.team === t && p.hp > 0 && near(p, 200))) return true;
+  if (O.sites.some(s => (t === O.def ? s.st !== 'done' : s.st === 'done') && near(s, 200))) return true;
+  return false;
+}
+const enemyNear = (t, x, z, r) => actors.some(e => e.alive && e.team !== t && e.downed <= 0 && Math.hypot(e.p.x - x, e.p.z - z) < r);
+const landOK = (x, z) => Math.abs(x) < PLAYX - 20 && Math.abs(z) < PLAYZ - 20 && heightAt(x, z) > WATER + 0.4 && !inSea(x, z) && normalAt(x, z).y > 0.8;
+
+// ---------- spending
+export function placeSpawn(by, x, z) {
+  if (!O || !isOfficer(by)) return 'Only the commander and officers can set spawn points';
+  const t = by.team;
+  if (O.budget[t] < COST.spawn) return `Not enough budget (${COST.spawn} needed)`;
+  if (!landOK(x, z)) return 'Pick flat, dry ground';
+  if (O.spawns.filter(p => p.team === t).length >= MAX_SPAWNS) return `Your team already has ${MAX_SPAWNS} spawn points: remove one first`;
+  if (O.spawns.some(p => Math.hypot(p.x - x, p.z - z) < 40)) return 'Too close to another spawn point';
+  if (enemyNear(t, x, z, 60)) return 'Enemies are too close to set one up there';
+  const g = heightAt(x, z);
+  let px = x, pz = z;
+  for (let k = 0; k < 20 && !isFree(px, pz, 0.7, g + 0.2, g + 1.4); k++) { px = x + (Math.random() - .5) * 10; pz = z + (Math.random() - .5) * 10; }
+  O.budget[t] -= COST.spawn;
+  const p = { id: ++O.spN, team: t, x: px, z: pz, hp: SP_HP, by: by.name, n: 0, t0: O.time };
+  p.n = Math.max(0, ...O.spawns.filter(q => q.team === t).map(q => q.n)) + 1;
+  addSpawnBody(p);
+  O.spawns.push(p);
+  H.feed({ info: `${by.isPlayer ? 'You' : by.name} set up spawn point ${p.n}`, t: 6 }, t);
+  return null;
+}
+function addSpawnBody(p) {
+  const g = heightAt(p.x, p.z);
+  p.mesh = makeSpawnMesh(p.team, p.x, p.z);
+  if (!NETF.client) { p.box = addBox({ x0: p.x - 0.45, x1: p.x + 0.45, y0: g - 0.2, y1: g + 0.55, z0: p.z - 0.3, z1: p.z + 0.3, mat: 'wood', noClimb: true }); p.box.ops = p; }
+}
+export function removeSpawn(by, id) {
+  if (!O) return 'No operation running';
+  const p = O.spawns.find(q => q.id === id && q.team === by.team); if (!p) return 'That spawn point is gone';
+  if (!isOfficer(by)) return 'Only the commander and officers can remove spawn points';
+  breakSpawn(p, null, true); return null;
+}
+function breakSpawn(p, by, quiet) {
+  p.hp = 0; rmMesh(p.mesh); if (p.box) p.box.y1 = p.box.y0 = -100;
+  O.spawns.splice(O.spawns.indexOf(p), 1);
+  if (!quiet) { explosionFx(p.x, heightAt(p.x, p.z) + 0.4, p.z, 0.6); H.feed({ info: `${TEAMS[p.team].short} spawn point ${p.n} destroyed${by ? ' by ' + by.name : ''}`, t: 6 }); if (by && by.team !== p.team) { O.budget[by.team] += 50; by.score += 150; } }
+}
+// shots and blasts against spawn points
+export function hitObject(obj, b) {
+  if (!O || NETF.client || !obj || obj.hp === undefined || obj.hp <= 0) return;
+  if (b.shooter && b.shooter.team === obj.team) return;
+  obj.hp -= 6 + b.w.dmg * b.dmgMul * 0.12;
+  if (obj.hp <= 0) breakSpawn(obj, b.shooter);
+}
+export function blastObjects(x, y, z, r, owner) {
+  if (!O || NETF.client) return;
+  for (const p of [...O.spawns]) { const d = Math.hypot(p.x - x, p.z - z); if (d < r && (!owner || owner.team !== p.team)) { p.hp -= 420 * (1 - d / r); if (p.hp <= 0) breakSpawn(p, owner); } }
+}
+export function callJeep(by, x, z) {
+  if (!O || O.cmd[by.team] !== by) return 'Only the commander can call in a 4x4';
+  const t = by.team;
+  if (O.budget[t] < COST.jeep) return `Not enough budget (${COST.jeep} needed)`;
+  if (!landOK(x, z)) return 'Pick somewhere a 4x4 can drive to';
+  if (!controlled(t, x, z)) return 'Pick a place your team controls: HQ, a spawn point' + (t === O.att ? ' or a finished objective' : ' or one of your sites');
+  O.budget[t] -= COST.jeep;
+  O.calls.push({ id: ++O.callN, team: t, kind: 'jeep', x, z, t: JEEP_DELAY });
+  H.feed({ info: `4x4 ordered: it leaves HQ in ${JEEP_DELAY} s`, t: 5 }, t);
+  return null;
+}
+// a supply drop: what goes in it, and what that costs
+export function dropCost(order) {
+  let c = COST.drop;
+  for (const [, n] of Object.entries(order.guns || {})) c += COST.gun * Math.max(0, n | 0);
+  c += COST.ammo * Math.max(0, order.ammo | 0);
+  for (const [, n] of Object.entries(order.gear || {})) c += COST.gear * Math.max(0, n | 0);
+  return c;
+}
+export function cleanOrder(o) {
+  const guns = {}, gear = {};
+  for (const [id, n] of Object.entries(o?.guns || {})) if (WEAPONS[id] && (n | 0) > 0) guns[id] = Math.min(8, n | 0);
+  for (const k of ['frag', 'smoke', 'bandage', 'medkit', 'plate']) if ((o?.gear?.[k] | 0) > 0) gear[k] = Math.min(20, o.gear[k] | 0);
+  return { guns, gear, ammo: Math.max(0, Math.min(10, o?.ammo | 0)) };
+}
+function cargoFor(order) {
+  const c = { guns: {}, attachments: {}, ammo: {}, gear: { frag: 0, smoke: 0, bandage: 0, medkit: 0, plate: 0 } };
+  for (const [id, w] of Object.entries(WEAPONS)) {
+    const n = order.guns[id] || 0; c.guns[id] = n;
+    for (const [slot, values] of Object.entries(w.slots)) for (const v of values) { const k = stockedAttachment(id, slot, v); if (k) c.attachments[k] = (c.attachments[k] || 0) + n; }
+    const cal = supplyCaliber({ id, def: w }); c.ammo[cal] = c.ammo[cal] || 0;
+  }
+  // each ammo box: 400 rounds of every rifle and pistol calibre, 3 rockets for each launcher
+  for (const [id, w] of Object.entries(WEAPONS)) { const cal = supplyCaliber({ id, def: w }); c.ammo[cal] = (w.cal === 'rocket' ? 3 : w.cal === '40mm' ? 6 : w.cal === '.50' || w.cal === '.338' ? 60 : 400) * order.ammo; }
+  for (const [k, n] of Object.entries(order.gear)) c.gear[k] = n;
+  return c;
+}
+export function callDrop(by, x, z, raw) {
+  if (!O || O.cmd[by.team] !== by) return 'Only the commander can call in supply drops';
+  const t = by.team, order = cleanOrder(raw), cost = dropCost(order);
+  if (cost <= COST.drop) return 'Put something in the drop first';
+  if (O.budget[t] < cost) return `Not enough budget (${cost} needed)`;
+  if (!landOK(x, z)) return 'Pick flat, dry ground';
+  if (!controlled(t, x, z)) return 'Pick a place your team controls: HQ, a spawn point' + (t === O.att ? ' or a finished objective' : ' or one of your sites');
+  O.budget[t] -= cost;
+  O.calls.push({ id: ++O.callN, team: t, kind: 'drop', x, z, t: DROP_DELAY, cargo: cargoFor(order) });
+  H.feed({ info: `Supply drop on its way: ${DROP_DELAY} s`, t: 5 }, t);
+  return null;
+}
+export const STD_DROP = { guns: { k7: 2, dmr: 1, l249: 1, rk7: 2 }, ammo: 4, gear: { frag: 6, smoke: 3, bandage: 8, medkit: 4, plate: 8 } };
+
+// ---------- interacting with objectives: hold Use near the site (players), or just being there (bots)
+export function setUsing(a, on) { if (O) { if (on) O.using.set(a, true); else O.using.delete(a); } }
+const busy = a => !a.alive || a.downed > 0 || a.veh || a.action;
+function wants(a) { if (a.isPlayer || a.remote) return O.using.has(a); return a.ai && !a.ai.tVis && a.ai.state !== 'engage'; }
+function usersAt(x, z, r, team) { const out = []; for (const a of actors) if (a.team === team && !busy(a) && Math.hypot(a.p.x - x, a.p.z - z) < r && wants(a)) out.push(a); return out; }
+function progress(s, who, dur, dt, kind) {
+  if (!who.length) { if (s.user && !s.user.isPlayer && !s.user.remote) s.user = null; s.prog = Math.max(0, s.prog - dt * 0.5); if (s.prog === 0) s.act = null; return false; }
+  if (s.act !== kind) { s.act = kind; s.prog = 0; }
+  s.user = who[0]; s.prog += dt; s.dur = dur;
+  if (s.prog >= dur) { s.prog = 0; s.act = null; s.user = null; return true; }
+  return false;
+}
+function alertDefenders(s, text) { if (s.alert === text) return; s.alert = text; H.feed({ info: text, t: 8 }, O.def); H.alert?.(O.def, text); }
+function complete(s, by) {
+  s.st = 'done'; s.prog = 0; s.user = null; s.act = null; O.done++;
+  O.budget[O.att] += 400; if (by) by.score += 500;
+  H.feed({ info: `Objective complete: ${OTYPES[s.type].n} · ${s.n} (+400 budget)`, t: 10 }, O.att);
+  H.feed({ info: `Lost: ${s.n}`, t: 8 }, O.def);
+  H.big?.(O.att, `Objective complete · ${O.sites.filter(x => x.target && x.st === 'done').length} of ${O.sites.filter(x => x.target).length}`);
+  sfx('win');
+}
+function foiled(s, by, text) { O.budget[O.def] += 150; if (by) by.score += 200; H.feed({ info: `${text} (+150 budget)`, t: 8 }, O.def); H.feed({ info: text, t: 8 }, O.att); }
+const carrierOK = a => a && actors.includes(a) && a.alive && a.downed <= 0;
+function updateSite(s, dt) {
+  if (s.st === 'done') return;
+  const A = O.att, D = O.def, hq = O.hq[A];
+  switch (s.m) {
+    case 'destroy': {
+      if (s.st === 'idle') {
+        if (progress(s, s.target ? usersAt(s.x, s.z, R_USE, A) : [], T.plant, dt, 'plant')) {
+          s.st = 'planted'; s.fuse = T.fuse; s.planter = s.lastUser || null;
+          s.charge = s.charge || makeCharge(); s.charge.visible = true; s.charge.position.set(s.x + 0.8, heightAt(s.x + 0.8, s.z), s.z);
+          alertDefenders(s, `Charge planted at ${s.n}! Defuse it`); sfx('ammo');
+        }
+        if (s.user) s.lastUser = s.user;
+      } else if (s.st === 'planted') {
+        s.fuse -= dt;
+        if (progress(s, usersAt(s.x, s.z, R_USE + 1, D), T.defuse, dt, 'defuse')) { const by = s.lastD; s.st = 'idle'; s.charge.visible = false; s.alert = false; foiled(s, by, `Charge at ${s.n} defused`); break; }
+        if (s.user) s.lastD = s.user;
+        if (s.fuse <= 0) {
+          s.charge.visible = false;
+          const g = heightAt(s.x, s.z);
+          bigBlast(s.x, g + 1, s.z, s.planter);
+          for (let k = 0; k < 4; k++) explosionFx(s.x + (Math.random() - .5) * 10, g + 2 + Math.random() * 4, s.z + (Math.random() - .5) * 10, 2.2);
+          s.fires = [burn(s.x, g + 1, s.z, 2.6, 600), burn(s.x + 4, g + 0.5, s.z - 3, 1.6, 400)];
+          complete(s, s.planter);
+        }
+      }
+      return;
+    }
+    case 'retrieve': case 'rescue': {
+      const rescue = s.m === 'rescue';
+      if (s.st === 'idle') {
+        if (progress(s, s.target ? usersAt(s.x, s.z, R_USE, A) : [], rescue ? T.free : T.take, dt, 'take')) { s.st = 'taken'; s.carrier = s.lastUser; alertDefenders(s, rescue ? `The ${s.type === 'vip' ? 'VIP' : s.type} at ${s.n} has been freed!` : `Something was taken from ${s.n}!`); }
+        if (s.user) s.lastUser = s.user;
+      } else if (s.st === 'taken') {
+        const c = s.carrier;
+        if (!carrierOK(c) || c.team !== A) { s.st = 'dropped'; s.carrier = null; break; }
+        const cx = c.veh ? c.veh.v.x : c.p.x, cz = c.veh ? c.veh.v.z : c.p.z;
+        // a bot carrying it home takes any friendly 4x4 close by, and has it driven to HQ
+        if (c.ai && !c.veh && (s.m === 'retrieve' || Math.hypot(s.ix - cx, s.iz - cz) < 6)) {
+          const v = vehicles.find(v => v.alive && v.team === A && Math.hypot(v.x - cx, v.z - cz) < 6 && !v.seats.some(o => o && !o.ai));
+          if (v) { const seat = v.seats[0] ? [2, 3, 1].find(i => !v.seats[i]) : 0; if (seat !== undefined && enterSeat(c, v, seat)) { const drv = v.seats[0]; if (drv?.ai) drv.ai.order = { x: hq.x, z: hq.z, stop: 12 }; } }
+        }
+        if (rescue && !c.veh) {
+          // follows a couple of metres behind, at a jog; too far behind and they stop and wait
+          const d = Math.hypot(cx - s.ix, cz - s.iz);
+          if (d > 45) { s.st = 'dropped'; s.carrier = null; break; }
+          if (d > 2.2) { const k = Math.min(1, (6.2 * dt) / d); s.ix += (cx - s.ix) * k; s.iz += (cz - s.iz) * k; s.yaw = Math.atan2(-(cx - s.ix), -(cz - s.iz)); s.moving = true; } else s.moving = false;
+        } else { s.ix = cx; s.iz = cz; s.moving = false; }
+        if (extractions(A, s).some(e => Math.hypot(cx - e.x, cz - e.z) < e.r)) complete(s, c);
+      } else if (s.st === 'dropped') {
+        s.moving = false;
+        const att = usersAt(s.ix, s.iz, R_USE, A), def = usersAt(s.ix, s.iz, R_USE, D);
+        if (att.length && !def.length) { if (progress(s, att, T.pick, dt, 'pick')) { s.st = 'taken'; s.carrier = s.lastUser; } if (s.user) s.lastUser = s.user; }
+        else if (def.length) { if (progress(s, def, T.ret, dt, 'return')) { const by = s.lastD; s.st = 'idle'; s.ix = s.x; s.iz = s.z; s.alert = false; foiled(s, by, rescue ? `The ${s.type} was recaptured` : `The ${OTYPES[s.type].n.split(' ').pop()} went back to ${s.n}`); } if (s.user) s.lastD = s.user; }
+        else progress(s, [], 1, dt);
+      }
+      return;
+    }
+    case 'kill': {
+      if (s.actor && !s.actor.alive) { complete(s, s.actor.lastAttacker); return; }
+      if (s.actor && s.actor.alive) { s.ix = s.actor.p.x; s.iz = s.actor.p.z; }
+      return;
+    }
+    case 'steal': {
+      const v = s.veh;
+      if (!v || !v.alive) { s.vehT = (s.vehT || 0) + dt; if (s.vehT > 60) spawnGuardVehicle(s); return; }
+      s.ix = v.x; s.iz = v.z;
+      // an attacker bot next to it gets in and drives it home
+      if (!v.seats[0] && s.target) for (const a of actors) if (a.ai && a.team === A && !busy(a) && Math.hypot(a.p.x - v.x, a.p.z - v.z) < 5 && !a.ai.tVis) { if (enterSeat(a, v, 0)) { a.ai.order = { x: hq.x, z: hq.z, stop: 15 }; a.ai.ridingSince = undefined; } break; }
+      const d = v.seats[0];
+      if (d && d.team === A && !s.alert) alertDefenders(s, `The 4x4 at ${s.n} has been stolen!`);
+      if (d && d.team === A && Math.hypot(v.x - hq.x, v.z - hq.z) < R_HQ + 10) { complete(s, d); v.team = A; }
+      return;
+    }
+    case 'defuse': {
+      if (s.charge) s.charge.light.visible = Math.sin(performance.now() / 150) > 0;
+      if (progress(s, s.target ? usersAt(s.x, s.z, R_USE, A) : [], T.bomb, dt, 'bomb')) { if (s.charge) s.charge.visible = false; complete(s, s.lastUser); }
+      if (s.user) { s.lastUser = s.user; alertDefenders(s, `Someone is working on the bomb at ${s.n}!`); }
+      return;
+    }
+    case 'hold': {
+      let att = 0, def = 0;
+      for (const a of actors) if (a.alive && a.downed <= 0 && Math.hypot(a.p.x - s.x, a.p.z - s.z) < R_HOLD) { if (a.team === A) att++; else def++; }
+      s.att = att; s.def = def;
+      if (s.target && att > def) { s.held += dt; if (!s.alert) alertDefenders(s, `${s.n} is being taken!`); }
+      if (s.held >= T.hold) { let by = null; for (const a of actors) if (a.team === A && a.alive && Math.hypot(a.p.x - s.x, a.p.z - s.z) < R_HOLD) by = a; complete(s, by); }
+      return;
+    }
+  }
+}
+// spawn points can be taken apart by an enemy standing next to one
+function updateSpawns(dt) {
+  for (const p of [...O.spawns]) {
+    const who = actors.filter(a => a.team !== p.team && !busy(a) && Math.hypot(a.p.x - p.x, a.p.z - p.z) < 2.6 && (a.ai ? !a.ai.tVis : O.using.has(a)));
+    if (who.length) { p.dis = (p.dis || 0) + dt; p.disBy = who[0]; if (p.dis >= T.dismantle) breakSpawn(p, who[0]); } else p.dis = 0;
+  }
+}
+function updateCalls(dt) {
+  for (const c of [...O.calls]) {
+    c.t -= dt; if (c.t > 0) continue;
+    O.calls.splice(O.calls.indexOf(c), 1);
+    if (c.kind === 'jeep') {
+      const hq = O.hq[c.team], s = vehicleSpot(hq.x + (Math.random() - .5) * 30, hq.z + (Math.random() - .5) * 30, 40);
+      const v = spawnVehicle(c.team, s.x, s.z, Math.atan2(-(c.x - s.x), -(c.z - s.z)));
+      const d = makeActor({ team: c.team, role: 'rifleman', name: `Driver ${rnd(NAMES)}` }); new Brain(d);
+      d.lives = 0; d.opsDriver = true;
+      H.spawnAI(d, s.x + 3, s.z, 0); enterSeat(d, v, 0);
+      d.ai.order = { x: c.x, z: c.z, stop: 18 };
+      H.feed({ info: `4x4 leaving HQ for the marked spot`, t: 5 }, c.team);
+    } else {
+      let cr = crates.filter(k => k.team === c.team); if (cr.length >= MAX_CRATES) removeCrate(cr[0]);
+      spawnCrate(c.team, c.x, c.z, c.cargo);
+      H.feed({ info: `Supply drop coming down`, t: 5 }, c.team);
+    }
+  }
+}
+// ---------- redeploying: on a big map, anyone away from the fight can move to one of their side's spawn points
+// without spending a life. Stand still out of danger for 10 seconds.
+export const REDEPLOY_T = 10;
+export function redeploy(a, idx) {
+  if (!O) return 'No operation running';
+  if (!a.alive || a.downed > 0) return 'You need to be alive';
+  if (a.veh) return 'Get out of the vehicle first';
+  if (enemyNear(a.team, a.p.x, a.p.z, 150)) return 'Enemies are too close to redeploy';
+  if (a.hp < 60 || (a.supp || 0) > 0.15 || a.bleed > 0.05) return 'Patch yourself up and get out of the fire first';
+  const o = opsSpawnOptions(a)[idx]; if (!o) return 'That spawn point is gone';
+  if (o.blocked) return 'Enemies are at that spawn point';
+  if (Math.hypot(o.x - a.p.x, o.z - a.p.z) < 300) return 'You are already close to it';
+  O.redeploys.set(a, { t: REDEPLOY_T, id: o.id, x: a.p.x, z: a.p.z, hp: a.hp });
+  return null;
+}
+const tell = (a, text) => H.tell?.(a, text);
+function updateRedeploys(dt) {
+  for (const [a, r] of [...O.redeploys]) {
+    const o = opsSpawnOptions(a).find(q => q.id === r.id);
+    const why = !a.alive || a.downed > 0 || a.veh ? 'Redeploy cancelled' : !a.ai && Math.hypot(a.p.x - r.x, a.p.z - r.z) > 3 ? 'Redeploy cancelled: you moved' : a.hp < r.hp - 1 ? 'Redeploy cancelled: you were hit' : enemyNear(a.team, a.p.x, a.p.z, 150) ? 'Redeploy cancelled: enemies close' : !o || o.blocked ? 'Redeploy cancelled: the spawn point is gone or under attack' : null;
+    if (why) { O.redeploys.delete(a); if (!a.ai) tell(a, why); continue; }
+    r.t -= dt; a.redeployT = r.t;
+    if (r.t > 0) continue;
+    O.redeploys.delete(a); a.redeployT = 0;
+    const lives = a.lives, eq = { ...a.eq };
+    let x = o.x, z = o.z; for (let k = 0; k < 15; k++) { const g = heightAt(x, z); if (g > WATER + 0.3 && isFree(x, z, 0.45, g + 0.4, g + 1.8)) break; x = o.x + (Math.random() - .5) * 10; z = o.z + (Math.random() - .5) * 10; }
+    const t = O.hq[other(a.team)], yaw = Math.atan2(-(t.x - x), -(t.z - z));
+    if (a.ai) H.spawnAI(a, x, z, yaw); else if (a.isPlayer) H.respawnPlayerAt(x, z, yaw); else spawnActor(a, x, z, yaw);
+    a.lives = lives; Object.assign(a.eq, eq);
+    if (!a.ai) tell(a, `Redeployed to ${o.name}`);
+  }
+}
+// bots far from their job move up to a spawn point near it
+let botRedeployT = 0;
+function botRedeploys(dt) {
+  if ((botRedeployT -= dt) > 0) return; botRedeployT = 4;
+  for (const a of actors) {
+    if (!a.ai || !a.alive || a.veh || a.opsOfficer || a.opsDriver || O.redeploys.has(a) || a.ai.board) continue;
+    if (O.sites.some(x => x.carrier === a && x.st === 'taken')) continue; // taking something home: keep going
+    const s = a.ai.obj || opsGoal(a); if (!s) continue;
+    const d = Math.hypot(s.x - a.p.x, s.z - a.p.z); if (d < 900) continue;
+    const opts = opsSpawnOptions(a); let best = -1, bd = d - 700;
+    opts.forEach((o, i) => { if (o.blocked) return; const e = Math.hypot(o.x - s.x, o.z - s.z); if (e < bd) { bd = e; best = i; } });
+    if (best >= 0) redeploy(a, best);
+  }
+}
+// ---------- the AI commander (when the team's commander is a bot)
+function botCommander(t, dt) {
+  const c = O.cmd[t]; if (!c || c.isPlayer || c.remote) return;
+  if ((O.cmdT[t] -= dt) > 0) return; O.cmdT[t] = 12 + Math.random() * 6;
+  if (O.off[t].size < officerCount(O.size)) autoOfficers(t);
+  const mine = O.spawns.filter(p => p.team === t), B = O.budget[t];
+  const focus = t === O.att ? O.sites.filter(s => s.target && s.st !== 'done').sort((a, b) => dist(a, O.hq[t]) - dist(b, O.hq[t]))
+    : O.sites.filter(s => s.st !== 'done').sort((a, b) => (b.alert ? 1 : 0) - (a.alert ? 1 : 0) || Math.random() - 0.5);
+  // a spawn point within reach of what matters, short of it on the HQ side
+  if (B >= COST.spawn && mine.length < Math.min(MAX_SPAWNS, t === O.att ? 3 : 4)) {
+    for (const s of focus.slice(0, 3)) {
+      if (mine.some(p => dist(p, s) < 450)) continue;
+      const hq = O.hq[t], d = dist(s, hq) || 1, back = t === O.att ? 260 : 120;
+      for (let k = 0; k < 12; k++) {
+        const x = s.x + (hq.x - s.x) / d * back + (Math.random() - .5) * 120, z = s.z + (hq.z - s.z) / d * back + (Math.random() - .5) * 120;
+        if (!placeSpawn(c, x, z)) return;
+      }
+    }
+  }
+  // someone is bringing something home on foot: a spawn point next to them, and a 4x4 sent to it
+  if (t === O.att) for (const st of O.sites.filter(x => x.st === 'taken' && x.carrier && !x.carrier.veh)) {
+    const c2 = st.carrier, far = Math.hypot(c2.p.x - O.hq[t].x, c2.p.z - O.hq[t].z) > 1200; if (!far) continue;
+    // a spawn point a kilometre out on the way home works as an extraction point once it has been up a minute
+    if (!O.spawns.some(q => q.team === t && Math.hypot(q.x - st.x, q.z - st.z) >= EXTRACT_D && Math.hypot(q.x - c2.p.x, q.z - c2.p.z) < 900) && O.budget[t] >= COST.spawn) {
+      const hq = O.hq[t], d = Math.hypot(hq.x - st.x, hq.z - st.z) || 1, k = Math.min(1, (EXTRACT_D + 150) / d);
+      for (let n = 0; n < 8; n++) if (!placeSpawn(c, st.x + (hq.x - st.x) * k + (Math.random() - .5) * 100, st.z + (hq.z - st.z) * k + (Math.random() - .5) * 100)) return;
+    }
+    let p = mine.find(q => Math.hypot(q.x - c2.p.x, q.z - c2.p.z) < 350);
+    if (!p && O.budget[t] >= COST.spawn + COST.jeep && !placeSpawn(c, c2.p.x + 20, c2.p.z + 20)) p = O.spawns.at(-1);
+    if (p && O.budget[t] >= COST.jeep && !O.calls.some(k => k.team === t && k.kind === 'jeep') && !vehicles.some(v => v.alive && v.team === t && Math.hypot(v.x - c2.p.x, v.z - c2.p.z) < 300)) { callJeep(c, p.x + 10, p.z + 10); return; }
+  }
+  // 4x4s to the front spawn point
+  const vs = vehicles.filter(v => v.alive && v.team === t).length;
+  if (B >= COST.jeep + COST.spawn && vs < 3 && mine.length && !O.calls.some(k => k.team === t && k.kind === 'jeep')) {
+    const p = mine.sort((a, b) => dist(a, focus[0] || a) - dist(b, focus[0] || b))[0];
+    if (!callJeep(c, p.x + 15, p.z + 15)) return;
+  }
+  if (O.budget[t] >= 1500 && mine.length && crates.filter(k => k.team === t).length < 2 && O.time < (O.lastDrop?.[t] ?? 1e9) - 180) { if (!callDrop(c, mine[0].x + 8, mine[0].z - 8, STD_DROP)) (O.lastDrop ||= {})[t] = O.time; }
+}
+
+// ---------- per frame (host)
+export function updateOps(dt) {
+  if (!O) return null;
+  O.time -= dt;
+  for (const s of O.sites) updateSite(s, dt);
+  updateSpawns(dt); updateCalls(dt); updateRedeploys(dt); botRedeploys(dt);
+  for (const t of ['A', 'B']) botCommander(t, dt);
+  const targets = O.sites.filter(s => s.target);
+  if (targets.every(s => s.st === 'done')) return O.att;
+  if (O.time <= 0) return O.def;
+  return null;
+}
+// visuals that every computer draws: hostages, charges
+export function drawOps(view, dt) {
+  if (!view) return;
+  for (const s of view.sites) {
+    const L = O && !NETF.client ? O.sites.find(x => x.id === s.id) : localSite(s);
+    if (!L) continue;
+    if (L.fig) poseFigure(L.fig, s.ix, s.iz, s.yaw ?? L.yaw ?? 0, !!s.mv, dt, s.st === 'done' || s.hid);
+    if (L.charge && s.m === 'retrieve') { L.charge.visible = s.st === 'idle' || s.st === 'dropped'; L.charge.position.set(s.ix, heightAt(s.ix, s.iz), s.iz); }
+    if (L.charge && s.m === 'destroy') { L.charge.visible = s.st === 'planted'; L.charge.light.visible = Math.sin(performance.now() / 120) > 0; }
+  }
+}
+// on a joiner's computer: meshes for the sites and spawn points the host told us about
+const local = new Map(), localSp = new Map();
+function localSite(s) {
+  let L = local.get(s.id);
+  if (!L) {
+    L = { id: s.id };
+    if (s.m === 'rescue') L.fig = makeFigure(s.type);
+    if (s.m === 'defuse' || s.m === 'retrieve' || s.m === 'destroy') { L.charge = makeCharge(); L.charge.position.set(s.x + (s.m === 'destroy' ? 0.8 : 0), heightAt(s.x, s.z), s.z); if (s.m === 'retrieve') L.charge.light.visible = false; }
+    local.set(s.id, L);
+  }
+  if (s.st === 'done' && !L.burnt && s.m === 'destroy') { L.burnt = true; const g = heightAt(s.x, s.z); for (let k = 0; k < 3; k++) explosionFx(s.x + (Math.random() - .5) * 8, g + 2, s.z + (Math.random() - .5) * 8, 2.2); L.fires = [burn(s.x, g + 1, s.z, 2.6, 600)]; }
+  return L;
+}
+export function syncClientWorld(view) {
+  const seen = new Set();
+  for (const p of view?.sp || []) { seen.add(p.id); if (!localSp.has(p.id)) localSp.set(p.id, makeSpawnMesh(p.team, p.x, p.z)); }
+  for (const [id, m] of localSp) if (!seen.has(id)) { rmMesh(m); localSp.delete(id); }
+  const ids = new Set((view?.sites || []).map(s => s.id));
+  for (const [id, L] of local) if (!ids.has(id)) { rmMesh(L.fig?.g); rmMesh(L.charge); for (const f of L.fires || []) f.life = 0; local.delete(id); }
+  // supply crates
+  const cs = new Set();
+  for (const c of view?.cr || []) { cs.add(c.id); let k = crates.find(o => o.id === c.id); if (!k) k = spawnCrate(c.team, c.x, c.z, null, c.id, !c.l); }
+  for (const k of [...crates]) if (!cs.has(k.id)) removeCrate(k);
+}
+export function clearClientOps() {
+  for (const [, L] of local) { rmMesh(L.fig?.g); rmMesh(L.charge); for (const f of L.fires || []) f.life = 0; }
+  local.clear(); for (const [, m] of localSp) rmMesh(m); localSp.clear();
+}
+
+// ---------- what one side is allowed to know (sent to joiners, and used by the host's own screens)
+export function opsView(team) {
+  if (!O) return null;
+  const r1 = x => Math.round(x * 10) / 10;
+  const mine = team === O.att;
+  return {
+    att: O.att, def: O.def, hq: O.hq, time: Math.round(O.time), diff: O.diff, lives: Number.isFinite(O.livesCfg) ? O.livesCfg : -1,
+    budget: O.budget[team], cmd: O.cmd[team]?.id || 0, off: [...O.off[team]].map(a => a.id), offMax: officerCount(O.size),
+    sites: O.sites.filter(s => !mine || s.target).map(s => ({ id: s.id, type: s.type, m: s.m, x: r1(s.x), z: r1(s.z), n: s.n, st: s.st, ix: r1(s.ix), iz: r1(s.iz), yaw: r1(s.yaw || 0), mv: s.moving ? 1 : 0, hid: s.st === 'taken' && s.carrier?.veh ? 1 : 0,
+      p: s.dur ? Math.round(s.prog / s.dur * 100) / 100 : 0, act: s.act || null, u: s.user?.id || 0, held: Math.round(s.held || 0), fuse: s.st === 'planted' && (mine || s.alert) ? Math.round(s.fuse) : null,
+      car: s.carrier?.id || 0, al: s.alert ? 1 : 0, ex: mine && (s.m === 'retrieve' || s.m === 'rescue') && s.st !== 'done' ? extractions(team, s).map(e => ({ x: r1(e.x), z: r1(e.z), n: e.name })) : null })),
+    sp: O.spawns.map(p => ({ id: p.id, team: p.team, x: r1(p.x), z: r1(p.z), n: p.n, hp: p.team === team ? Math.round(p.hp / SP_HP * 100) : 0, dis: p.team === team ? 0 : Math.round((p.dis || 0) / T.dismantle * 100) })),
+    calls: O.calls.filter(c => c.team === team).map(c => ({ kind: c.kind, x: r1(c.x), z: r1(c.z), t: Math.ceil(c.t) })),
+    cr: crates.map(c => ({ id: c.id, team: c.team, x: r1(c.x), z: r1(c.z), l: c.landed ? 1 : 0 })),
+    done: O.sites.filter(s => s.target && s.st === 'done').length, of: O.sites.filter(s => s.target).length,
+  };
+}
+// ---------- respawning
+export function opsSpawnOptions(a) {
+  if (!O) return [];
+  const hq = O.hq[a.team];
+  return [{ x: hq.x, z: hq.z, name: 'HQ', id: 0 }, ...O.spawns.filter(p => p.team === a.team).sort((x, y) => x.id - y.id).map(p => ({ x: p.x, z: p.z, name: `Spawn point ${p.n}`, id: p.id, blocked: enemyNear(a.team, p.x, p.z, 40) }))];
+}
+// where each bot should be
+export function opsGoal(a) {
+  if (!O) return null;
+  if (a.opsOfficer) { const s = O.sites.find(x => x.id === a.opsOfficer); return s ? { x: s.x + 3, z: s.z + 3, key: 'off' + s.id, hold: 'crouch' } : null; }
+  const A = O.att, rnd2 = (k, r) => { const h = Math.sin(a.id * 12.9898 + k * 78.233) * 43758.5453; return (h - Math.floor(h) - 0.5) * r; };
+  if (a.team === A) {
+    // carrying something (or leading a hostage) home
+    const carry = O.sites.find(s => s.carrier === a && s.st === 'taken');
+    if (carry) {
+      const v = vehicles.find(v => v.alive && v.team === A && Math.hypot(v.x - a.p.x, v.z - a.p.z) < 160 && v.seats.some(o => !o) && !v.seats.some(o => o && !o.ai));
+      if (v && Math.hypot(O.hq[A].x - a.p.x, O.hq[A].z - a.p.z) > 400) return { x: v.x, z: v.z, key: 'ride' + v.id, push: true };
+      const e = extractions(A, carry).sort((p, q) => Math.hypot(p.x - a.p.x, p.z - a.p.z) - Math.hypot(q.x - a.p.x, q.z - a.p.z))[0];
+      return { x: e.x, z: e.z, key: 'home' + e.name, push: true };
+    }
+    const open = O.sites.filter(s => s.target && s.st !== 'done'); if (!open.length) return null;
+    // things lying on the ground get picked up first
+    const loose = open.find(s => s.st === 'dropped' && Math.hypot(s.ix - a.p.x, s.iz - a.p.z) < 400);
+    let s = loose || open.find(x => x.id === a.ai.opsSite);
+    if (!s) { const team = actors.filter(o => o.team === A && o.ai && !o.opsDriver); const i = team.indexOf(a); s = open[(i < 0 ? 0 : i) % open.length]; }
+    a.ai.opsSite = s.id;
+    // two in each group go right to the spot to do the job; the rest cover from round about
+    const sapper = actors.filter(o => o.team === A && o.ai?.opsSite === s.id && o.alive).slice(0, 2).includes(a);
+    const near = sapper || s.m === 'hold';
+    const tx = s.st === 'dropped' || s.st === 'taken' ? s.ix : s.x, tz = s.st === 'dropped' || s.st === 'taken' ? s.iz : s.z;
+    if (s.m === 'kill' && s.actor?.alive) return { x: s.actor.p.x, z: s.actor.p.z, key: 'hunt' + s.id, push: true };
+    if (s.m === 'steal' && s.veh?.alive) return { x: s.veh.x, z: s.veh.z, key: 'steal' + s.id, push: true };
+    return near ? { x: tx + rnd2(1, 2), z: tz + rnd2(2, 2), key: 'do' + s.id + s.st, push: true } : { x: tx + rnd2(3, 40), z: tz + rnd2(4, 40), key: 'cov' + s.id, push: true };
+  }
+  // defenders: anything under attack first, then everyone spread over the sites
+  const hot = O.sites.filter(s => s.st !== 'done' && (s.st === 'planted' || s.st === 'taken' || s.st === 'dropped' || (s.m === 'defuse' && s.alert) || (s.m === 'hold' && s.att > 0) || (s.m === 'steal' && s.alert)));
+  const nearHot = hot.sort((x, y) => Math.hypot(x.ix - a.p.x, x.iz - a.p.z) - Math.hypot(y.ix - a.p.x, y.iz - a.p.z))[0];
+  if (nearHot && Math.hypot(nearHot.ix - a.p.x, nearHot.iz - a.p.z) < 700) {
+    if (nearHot.st === 'taken' && nearHot.carrier) { const c = nearHot.carrier; return { x: c.p.x, z: c.p.z, key: 'chase' + nearHot.id, push: true }; }
+    return { x: nearHot.ix + rnd2(5, 3), z: nearHot.iz + rnd2(6, 3), key: 'save' + nearHot.id + nearHot.st, push: true };
+  }
+  const open = O.sites.filter(s => s.st !== 'done'); if (!open.length) return null;
+  let s = open.find(x => x.id === a.ai.opsSite);
+  if (!s) { const team = actors.filter(o => o.team !== A && o.ai && !o.opsOfficer && !o.opsDriver); const i = team.indexOf(a); s = open[(i < 0 ? 0 : i) % open.length]; a.ai.opsSite = s.id; }
+  const far = Math.hypot(s.x - a.p.x, s.z - a.p.z) > 120;
+  return { x: s.x + rnd2(7, 50), z: s.z + rnd2(8, 50), key: 'guard' + s.id, hold: far ? undefined : a.role === 'marksman' ? 'prone' : 'crouch', push: far };
+}
+// where a bot comes back after dying: the spawn point nearest its job, or HQ
+export function opsBotSpawn(a) {
+  const opts = opsSpawnOptions(a).filter(o => !o.blocked);
+  const s = O.sites.find(x => x.id === a.ai?.opsSite) || O.sites.find(x => x.st !== 'done') || opts[0];
+  return opts.sort((x, y) => Math.hypot(x.x - s.x, x.z - s.z) - Math.hypot(y.x - s.x, y.z - s.z))[0] || opts[0];
+}
+export function opsTeamLives(t) { let n = 0; for (const a of actors) if (a.team === t && !a.opsOfficer && !a.opsDriver) n += Math.max(0, a.lives); return n; }
+void chestPos; void kill; void puff; void PRIMARIES; void SECONDARIES; void PISTOLS;

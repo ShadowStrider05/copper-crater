@@ -14,13 +14,17 @@ import { sfx } from './audio.js';
 import { buildFine } from './nav.js';
 import { clearVnav } from './vnav.js';
 import { learnStart, learnKill, learnEnd, tacticResult, roleMix } from './learn.js';
+import { startOps, clearOps, updateOps, opsHelpers, opsGoal, opsSpawnOptions, opsBotSpawn, refreshCommanders, setCommander, opsTeamLives, hitObject, blastObjects, opsState, opsHQ, clearClientOps, DIFFS } from './ops.js';
+import { updateCrates } from './vehicles.js';
 
 export const GAME = { mode: 'range', state: 'play', score: { A: 0, B: 0 }, limit: 40, time: 600, feed: [], deathInfo: null, respawnT: 0, msg: null, teamSize: 8, front: null, clock: 0 };
 let player = null;
 export const RADIUS = 15, HOLD = 30, ATT_LIVES = 25, DEF_LIVES = 50, MAX_RALLY = 2;
 const zoneOf = () => GAME.mode === 'tdm' ? TDM.zone : GAME.mode === 'front' ? FRONT.zone : { x0: -PLAYX, x1: PLAYX, z0: -PLAYZ, z1: PLAYZ };
+const isOps = () => GAME.mode === 'ops';
 export const zone = zoneOf;
-const feed = e => { GAME.feed.unshift({ t: 6, ...e }); if (GAME.feed.length > 6) GAME.feed.pop(); };
+// a feed line for everyone, or for one team only (Operations keeps each side's news to itself)
+const feed = (e, team) => { GAME.feed.unshift({ t: 6, ...e, ...(team ? { team } : {}) }); if (GAME.feed.length > 8) GAME.feed.pop(); };
 
 export function initModes(pl) {
   player = pl;
@@ -47,7 +51,9 @@ export function initModes(pl) {
   };
   hooks.onRevive = (v, by) => { if (v === player) GAME.msg = `Revived by ${by.name}`; if (by === player) GAME.msg = `You revived ${v.name}`; };
   bhooks.onShot = (s, o, w) => { if (!s) return; for (const a of actors) if (a.ai && a.alive && a.team !== s.team) a.ai.heard(s, o.x, o.z, w.loud); };
-  thooks.onBlast = () => { for (const a of actors) if (a.ai && a.alive) a.ai.alert = 1; };
+  thooks.onBlast = (x, y, z, r, owner) => { for (const a of actors) if (a.ai && a.alive) a.ai.alert = 1; if (isOps() && x !== undefined) blastObjects(x, y, z, Math.max(6, r || 8), owner); };
+  bhooks.onObjHit = (obj, b) => { if (isOps()) hitObject(obj, b); };
+  opsHelpers({ feed, spawnAI: (a, x, z, yaw) => spawnAI(a, x, z, yaw), respawnPlayerAt: (x, z, yaw) => { respawnAt(x, z, yaw); GAME.afterSpawn?.(); }, tell: (a, text) => { if (a === player) GAME.msg = text; else if (a.remote) GAME.opsTell?.(a, text); }, alert: (team, text) => { if (player.team === team) GAME.msg = text; GAME.opsAlert?.(team, text); }, big: (team, text) => { if (player.team === team) GAME.msg = text; GAME.opsAlert?.(team, text); } });
 }
 
 function freeSpot(c, spread = 30) {
@@ -68,7 +74,7 @@ function resetWorld() {
   for (const a of actors) if (a !== player) { a.body.root.parent?.remove(a.body.root); disposeTree(a.body.root); }
   actors.splice(0, actors.length, player);
   if (GAME.front) { for (const r of GAME.front.rallies) removeMesh(r.mesh); }
-  GAME.front = null; clearPoints();
+  GAME.front = null; clearPoints(); clearOps(); clearClientOps(); GAME.ops = null; GAME.opsView = null;
   aiCfg.goalFor = null; aiCfg.onLeader = null; player.leader = false; player.lives = Infinity;
   GAME.feed.length = 0; GAME.state = 'play'; clearIntel();
 }
@@ -96,7 +102,7 @@ export function startRange() { resetWorld(); GAME.mode = 'range'; player.team = 
 // a destroyed jeep stays as a wreck; a new one turns up at the team's HQ 45 seconds later
 const HQV = { spots: null, face: null, due: { A: [], B: [] } };
 function replaceVehicles(dt) {
-  if (NETF.client || !HQV.spots || GAME.state !== 'play') return;
+  if (NETF.client || !HQV.spots || GAME.state !== 'play' || isOps()) return; // in Operations the commander buys new ones
   for (const v of vehicles) if (!v.alive && !v.replaced) { v.replaced = true; HQV.due[v.team].push(45); }
   for (const t of ['A', 'B']) {
     const q = HQV.due[t]; for (let i = 0; i < q.length; i++) q[i] -= dt;
@@ -173,6 +179,44 @@ export function startFront(opts = {}) {
   }
   if (!NETF.client) crewVehicles(true);
 }
+// ---------------- Operations
+export function startOpsMode(opts = {}) {
+  resetWorld();
+  GAME.mode = 'ops'; GAME.clock = 0; GAME.teamSize = opts.teamSize || 8;
+  aiCfg.zone = { x0: -PLAYX, x1: PLAYX, z0: -PLAYZ, z1: PLAYZ }; aiCfg.goals = [];
+  roster(GAME.teamSize, opts.skill, opts.hostTeam);
+  const attTeam = opts.attTeam || (opts.side === 'def' ? 'B' : 'A');
+  const O = GAME.ops = startOps({ attTeam, diff: opts.diff, lives: opts.lives, minutes: opts.minutes, budget: opts.budget, teamSize: GAME.teamSize });
+  for (const a of actors) if (!a.opsOfficer) a.lives = O.livesCfg;
+  aiCfg.goalFor = a => opsGoal(a); aiCfg.onLeader = null;
+  const hq = O.hq, mid = { x: (hq.A.x + hq.B.x) / 2, z: (hq.A.z + hq.B.z) / 2 };
+  teamVehicles(hq, mid);
+  for (const a of actors) {
+    if (a.opsOfficer) continue;
+    const goal = a.team === O.def && a !== player ? opsGoal(a) : null;
+    const s = goal ? freeSpot(goal, 20) : freeSpot(hq[a.team], 26), face = a.team === O.att ? mid : hq[O.att];
+    if (a === player) respawnAt(s.x, s.z, yawTo(s.x, s.z, face.x, face.z));
+    else spawnAI(a, s.x, s.z, yawTo(s.x, s.z, face.x, face.z));
+  }
+  refreshCommanders();
+  if (!NETF.client) crewVehicles(true);
+}
+export function opsCommander(team, a) { if (GAME.ops && a) setCommander(team, a); }
+function updateOpsMode(dt) {
+  const O = GAME.ops; if (!O) return;
+  const w = updateOps(dt);
+  if (w) return end(w);
+  for (const a of actors) {
+    if (a === player || a.remote || a.alive || a.deadT < 6 || a.lives <= 0 || a.opsOfficer || a.opsDriver) continue;
+    const o = opsBotSpawn(a); if (!o) continue;
+    const s = freeSpot(o, 10), t = O.sites.find(x => x.id === a.ai?.opsSite) || hqOf(O, a.team === O.att ? O.def : O.att);
+    spawnAI(a, s.x, s.z, yawTo(s.x, s.z, t.x, t.z)); a.lives--;
+  }
+  const out = t => !actors.some(a => a.team === t && (a.alive || a.lives > 0) && !a.opsOfficer);
+  if (GAME.clock > 5 && out(O.att)) return end(O.def);
+  if (GAME.clock > 5 && out(O.def)) return end(O.att);
+}
+const hqOf = (O, t) => O.hq[t];
 function setLeader(a) {
   const F = GAME.front;
   if (F.leader === a) return;
@@ -269,6 +313,7 @@ function goalFor(a) {
   return { x: t.x, z: t.z, key: t.key, hold: t.hold, face: a.team === F.defTeam ? t.face : undefined, push: a.team === F.attTeam };
 }
 export function spawnOptions(a) {
+  if (isOps()) return opsSpawnOptions(a);
   const F = GAME.front; if (!F) return [];
   if (a.team === F.defTeam) { const d = FRONT.dspawn[Math.min(F.active, FRONT.dspawn.length - 1)]; return [{ x: d.x, z: d.z, name: 'Defender base' }]; }
   return [{ ...FRONT.start, name: 'HQ' }, ...F.rallies.map(r => ({ x: r.x, z: r.z, name: `Spawn point ${r.n}` }))];
@@ -280,6 +325,13 @@ export function respawnAt(x, z, yaw, lo) {
 export function respawnPlayer(opt) {
   if (NETF.client) { GAME.netRespawn?.(opt); return false; }
   if (GAME.mode === 'tdm') { const s = freeSpot(TDM.spawn[player.team]), c = zoneCenter(); respawnAt(s.x, s.z, yawTo(s.x, s.z, c.x, c.z)); return true; }
+  if (isOps()) {
+    if (player.lives <= 0) return false;
+    const o = spawnOptions(player)[opt || 0]; if (!o) return false;
+    if (o.blocked) { GAME.msg = 'Enemies are at that spawn point'; return false; }
+    const s = freeSpot(o, 10), O = GAME.ops, t = O.hq[player.team === O.att ? O.def : O.att];
+    respawnAt(s.x, s.z, yawTo(s.x, s.z, t.x, t.z)); player.lives--; return true;
+  }
   if (GAME.mode === 'front') {
     if (player.lives <= 0) return false;
     const o = spawnOptions(player)[opt || 0]; if (!o) return false;
@@ -291,7 +343,7 @@ export function respawnPlayer(opt) {
 
 // ---------------- per frame
 export function updateMode(dt) {
-  replaceVehicles(dt);
+  replaceVehicles(dt); updateCrates(dt);
   for (const f of GAME.feed) f.t -= dt;
   while (GAME.feed.length && GAME.feed[GAME.feed.length - 1].t <= 0) GAME.feed.pop();
   if (GAME.mode === 'range') { if (!player.alive && (GAME.respawnT -= dt) <= 0) respawnPlayer(); return; }
@@ -299,6 +351,7 @@ export function updateMode(dt) {
   GAME.clock += dt;
   if (!player.alive) GAME.respawnT -= dt;
   if (GAME.mode === 'tdm') return updateTDM(dt);
+  if (isOps()) return updateOpsMode(dt);
   updateFront(dt);
 }
 function updateTDM(dt) {
@@ -354,6 +407,13 @@ export function spawnRemote(a, opt, joining = false) {
     if (a.remote.lo !== a.loadout) setLoadout(a, a.remote.lo);
     spawnActor(a, s.x, s.z, yawTo(s.x, s.z, c.x, c.z)); return true;
   }
+  if (isOps()) {
+    if (a.lives <= 0 && !joining) return false;
+    const o = spawnOptions(a)[opt || 0]; if (!o || o.blocked) return false;
+    const s = freeSpot(o, 10), O = GAME.ops, t = O.hq[a.team === O.att ? O.def : O.att];
+    if (a.remote.lo !== a.loadout) setLoadout(a, a.remote.lo);
+    spawnActor(a, s.x, s.z, yawTo(s.x, s.z, t.x, t.z)); if (!joining) a.lives--; return true;
+  }
   if (GAME.mode === 'front') {
     if (a.lives <= 0 && !joining) return false;
     const o = spawnOptions(a)[opt || 0]; if (!o) return false;
@@ -375,9 +435,10 @@ export function startNetClient(info) {
       points: FRONT.points.map(q => ({ ...q, held: 0, status: 'idle', att: 0, def: 0 })) };
     buildPoints(FRONT.points, RADIUS);
   }
+  if (info.mode === 'ops') GAME.opsAtt = info.att;
 }
 export { feed as pushFeed };
 function end(winner) { if (!NETF.client) GAME.taught = learnEnd(); GAME.state = 'end'; GAME.winner = winner; sfx(winner === player.team ? 'win' : winner ? 'lose' : 'ui'); }
-export function teamLives(t) { let n = 0; for (const a of actors) if (a.team === t) n += Math.max(0, a.lives); return n; }
+export function teamLives(t) { if (isOps() && GAME.ops) return opsTeamLives(t); let n = 0; for (const a of actors) if (a.team === t) n += Math.max(0, a.lives); return n; }
 export function outOfZone(a) { const z = zoneOf(), m = 12; return a.p.x < z.x0 - m || a.p.x > z.x1 + m || a.p.z < z.z0 - m || a.p.z > z.z1 + m; }
-export { intel, kill, setLoadout, aiClock, TEAMS };
+export { intel, kill, setLoadout, aiClock, TEAMS, refreshCommanders, opsState, opsHQ, DIFFS };

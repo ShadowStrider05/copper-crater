@@ -143,6 +143,7 @@ export function spawnVehicle(team, x, z, yaw) {
   return v;
 }
 export function clearVehicles() {
+  clearCrates();
   for (const v of vehicles.splice(0)) { for (let i = 0; i < 4; i++) if (v.seats[i]) leaveSeat(v.seats[i], true); scene.remove(v.root); disposeTree(v.root); v.sound?.stop(); if (v.fire) v.fire.life = 0; }
 }
 function place(v) {
@@ -156,6 +157,7 @@ function toLocal(v, x, z) { const dx = x - v.x, dz = z - v.z, c = Math.cos(v.yaw
 export const seatWorld = (v, i) => { const s = SEATS[i]; return toWorld(v, s.x, s.y, s.z); };
 
 export function atVehicleCargo(a, v) {
+  if (v?.crate) return v.alive && v.landed && a.alive && a.downed <= 0 && !a.veh && v.team === a.team && Math.hypot(a.p.x - v.x, a.p.z - v.z) < 2.4 && Math.abs(a.p.y - v.y) < 2.5;
   if (!v?.alive || !a.alive || a.downed > 0 || a.veh || v.team !== a.team || Math.abs(a.p.y - v.y) >= 2.5) return false;
   const l = toLocal(v, a.p.x, a.p.z);
   return l.z > 1.6 && l.z < 4.6 && Math.abs(l.x) < 1.4;
@@ -461,7 +463,26 @@ export function vehicleSpot(cx, cz, spread = 30) {
 // ------------------------------------------------------------------ online
 export const packVehicle = v => [v.id, v.team, r2(v.x), r2(v.y), r2(v.z), r3(v.yaw), r3(v.pitch), r3(v.roll), r2(v.speed), r3(v.steer), Math.round(v.hp), ...v.seats.map(a => a ? a.id : 0), r3(v.mg.yaw), r3(v.mg.pitch)];
 const r2 = x => Math.round(x * 100) / 100, r3 = x => Math.round(x * 1000) / 1000;
-export function vehicleById(id) { return vehicles.find(v => v.id === id); }
+export function vehicleById(id) { return vehicles.find(v => v.id === id) || crates.find(c => c.id === id); }
+// ---------- supply crates dropped by a commander (Operations): opened like the back of a 4x4
+export const crates = [];
+const crateMat = new THREE.MeshStandardMaterial({ color: 0x4d5236, roughness: 0.85 }), chuteMat = new THREE.MeshStandardMaterial({ color: 0xb8b09a, roughness: 0.9, side: THREE.DoubleSide });
+export function spawnCrate(team, x, z, cargo, id, fall = true) {
+  const g = new THREE.Group(), y = heightAt(x, z);
+  const box = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.9, 0.9), crateMat); box.position.y = 0.45; box.castShadow = true; g.add(box);
+  for (const sx of [-0.45, 0.45]) { const band = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.92, 0.92), mat(0x2e3222)); band.position.set(sx, 0.45, 0); g.add(band); }
+  const chute = new THREE.Mesh(new THREE.SphereGeometry(3, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), chuteMat); chute.position.y = 7; chute.scale.y = 0.5; g.add(chute);
+  g.position.set(x, fall ? y + 120 : y, z); scene.add(g);
+  const c = { id: id ?? 10000 + (nextCrate++), crate: true, team, x, y, z, yaw: 0, alive: true, landed: !fall, cargo: NETF.client ? null : cargo, root: g, chute };
+  if (!fall) chute.visible = false;
+  crates.push(c); return c;
+}
+let nextCrate = 1;
+export function updateCrates(dt) {
+  for (const c of crates) if (!c.landed) { c.root.position.y = Math.max(c.y, c.root.position.y - dt * 9); c.root.rotation.y += dt * 0.3; if (c.root.position.y <= c.y + 0.01) { c.landed = true; c.chute.visible = false; } }
+}
+export function removeCrate(c) { scene.remove(c.root); disposeTree(c.root); const i = crates.indexOf(c); if (i >= 0) crates.splice(i, 1); }
+export function clearCrates() { for (const c of [...crates]) removeCrate(c); }
 export function forceId(v, id) { v.id = id; nextVid = Math.max(nextVid, id + 1); }
 export const localOf = (v, x, z) => toLocal(v, x, z);
 export function removeVehicle(v) { for (let i = 0; i < 4; i++) if (v.seats[i]) leaveSeat(v.seats[i], true); scene.remove(v.root); v.sound?.stop(); if (v.fire) v.fire.life = 0; const i = vehicles.indexOf(v); if (i >= 0) vehicles.splice(i, 1); }
