@@ -7,7 +7,7 @@ import { actors, makeActor, spawnActor, setLoadout, hooks, NETF, defaultLoadout,
 import { bhooks, fireBullet } from './bullets.js';
 import { thooks, throwNade, fireRocket } from './throwables.js';
 import { GAME, startNetClient, spawnRemote, placeRally, refreshLeader as frontLeader, castVote, startRange, ATT_LIVES, DEF_LIVES, HOLD, respawnAt, refreshCommanders } from './mode.js';
-import { opsView, setUsing, placeSpawn, removeSpawn, callJeep, callDrop, toggleOfficer, syncClientWorld, clearClientOps, redeploy, callArty } from './ops.js';
+import { opsView, setUsing, placeSpawn, removeSpawn, callJeep, callDrop, toggleOfficer, syncClientWorld, clearClientOps, redeploy, callArty, rideCall, addMark, removeMark, relayMark, approveReq } from './ops.js';
 import { setPointState, makeRallyMesh, removeMesh } from './objviz.js';
 import { MAPID, MAP } from './terrain.js';
 import { aiCfg, panOf } from './ai.js';
@@ -49,6 +49,10 @@ export function opsAct(a, m) {
     case 'off': return toggleOfficer(a, m.id | 0);
     case 'redeploy': return redeploy(a, m.i | 0);
     case 'arty': return callArty(a, x, z, m.n | 0);
+    case 'mark': return addMark(a, x, z, String(m.k || ''));
+    case 'unmark': return removeMark(a, m.id | 0);
+    case 'relay': return relayMark(a, m.id | 0);
+    case 'approve': return approveReq(a, m.id | 0, m.how === 'drop' ? 'drop' : 'jeep');
   }
   return 'Unknown order';
 }
@@ -196,7 +200,8 @@ function hostMsg(rec, m) {
       send(rec, { t: 'msg', text: error || 'Vote recorded' }); return;
     }
     case 'rally': { const r = placeRally(a); send(rec, { t: 'msg', text: r || 'Spawn point placed' }); return; }
-    case 'ops': { const r = opsAct(a, m); if (m.a !== 'use') send(rec, { t: 'msg', text: r || ({ spawn: 'Spawn point set up', rmspawn: 'Spawn point removed', jeep: '4x4 ordered', drop: 'Supply drop ordered', off: 'Done', redeploy: 'Redeploying in 10 s: stay still', arty: 'Fire mission sent' }[m.a] || 'Done') }); return; }
+    case 'ride': { send(rec, { t: 'msg', text: rideCall(a) }); return; }
+    case 'ops': { const r = opsAct(a, m); if (m.a !== 'use') send(rec, { t: 'msg', text: r || ({ spawn: 'Spawn point set up', rmspawn: 'Spawn point removed', jeep: '4x4 ordered', drop: 'Supply drop ordered', off: 'Done', redeploy: 'Redeploying in 10 s: stay still', arty: 'Fire mission sent', mark: 'Marked', unmark: 'Mark removed', relay: 'Relayed to the commander', approve: 'Sent' }[m.a] || 'Done') }); return; }
     case 'veh': {
       if (m.a === 'cargo' || m.a === 'supply') {
         const v = vehicleById(m.id);
@@ -263,7 +268,7 @@ function hostTick(dt) {
   // new kill-feed lines and big announcements
   for (const f of GAME.feed) if (!sentFeed.has(f)) { sentFeed.add(f); const { t, ...e } = f; for (const r of NET.peers) if (r.actor && (!f.team || r.actor.team === f.team)) send(r, { t: 'feed', e: { ...e, t } }); }
   // Operations: each side's own picture of the operation, four times a second
-  if (GAME.mode === 'ops' && (opsT -= dt) <= 0) { opsT = 0.25; const v = { A: opsView('A'), B: opsView('B') }; for (const r of NET.peers) if (r.actor) send(r, { t: 'ops', v: v[r.actor.team] }); }
+  if (GAME.mode === 'ops' && (opsT -= dt) <= 0) { opsT = 0.25; for (const r of NET.peers) if (r.actor) send(r, { t: 'ops', v: opsView(r.actor.team, r.actor) }); }
   if (GAME.msg && /captured/.test(GAME.msg)) toAll({ t: 'msg', text: GAME.msg, big: 1 });
   // spawns the host decided (joining, the squad-leader vote, a requested respawn)
   for (const r of NET.peers) { const a = r.actor; if (a && a.alive && a.spawnSeq !== r.sentSeq) { r.sentSeq = a.spawnSeq; send(r, { t: 'sp', x: r2(a.p.x), z: r2(a.p.z), yaw: r3(a.p.yaw), ss: a.spawnSeq, li: Number.isFinite(a.lives) ? a.lives : -1, lo: a.loadout }); } }

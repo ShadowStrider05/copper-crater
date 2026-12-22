@@ -14,7 +14,7 @@ import { sfx } from './audio.js';
 import { buildFine } from './nav.js';
 import { clearVnav } from './vnav.js';
 import { learnStart, learnKill, learnEnd, tacticResult, roleMix } from './learn.js';
-import { startOps, clearOps, updateOps, opsHelpers, opsGoal, opsSpawnOptions, opsBotSpawn, refreshCommanders, setCommander, opsTeamLives, hitObject, blastObjects, opsState, opsHQ, clearClientOps, DIFFS } from './ops.js';
+import { startOps, clearOps, updateOps, opsHelpers, opsGoal, opsSpawnOptions, opsBotSpawn, refreshCommanders, setCommander, opsTeamLives, placeName, hitObject, blastObjects, opsState, opsHQ, clearClientOps, DIFFS } from './ops.js';
 import { updateCrates } from './vehicles.js';
 
 export const GAME = { mode: 'range', state: 'play', score: { A: 0, B: 0 }, limit: 40, time: 600, feed: [], deathInfo: null, respawnT: 0, msg: null, teamSize: 8, front: null, clock: 0 };
@@ -53,6 +53,8 @@ export function initModes(pl) {
   bhooks.onShot = (s, o, w) => { if (!s) return; for (const a of actors) if (a.ai && a.alive && a.team !== s.team) a.ai.heard(s, o.x, o.z, w.loud); };
   thooks.onBlast = (x, y, z, r, owner) => { for (const a of actors) if (a.ai && a.alive) a.ai.alert = 1; if (isOps() && x !== undefined) blastObjects(x, y, z, Math.max(6, r || 8), owner); };
   bhooks.onObjHit = (obj, b) => { if (isOps()) hitObject(obj, b); };
+  aiCfg.radio = (team, who, text) => feed({ info: `[Radio] ${who}: ${text}`, t: 9, radio: true }, team);
+  aiCfg.placeName = (x, z) => placeName(x, z);
   opsHelpers({ feed,
     intel: t => [...intel[t].values()].map(o => ({ x: o.x, z: o.z, exact: o.exact, age: aiClock() - o.t, e: o.e })),
     fx: (k, x, y, z) => { GAME.opsFx?.(k, x, y, z); if (k === 'gun') { const L = aiCfg.listener; if (L) { const d = Math.hypot(L.x - x, L.z - z); sfx('boom', { x, y, z, big: 0.9, dist: d, delay: d / 343 }); } } },

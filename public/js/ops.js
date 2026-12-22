@@ -4,7 +4,7 @@
 // points that the enemy can shoot, blow up or dismantle. The host runs all of this; joiners get a view of their own side.
 import * as THREE from 'three';
 import { actors, makeActor, kill, NETF, chestPos, spawnActor } from './actors.js';
-import { Brain, aiCfg } from './ai.js';
+import { Brain, aiCfg, aiClock } from './ai.js';
 import { spawnVehicle, vehicles, vehicleSpot, spawnCrate, crates, removeCrate, enterSeat } from './vehicles.js';
 import { FRONT, OBJ_SPOTS, HOUSES, WAREHOUSES, BRIDGES, TOWNS } from './layout.js';
 import { SITES, heightAt, normalAt, WATER, PLAYX, PLAYZ, inSea } from './terrain.js';
@@ -149,7 +149,7 @@ export function startOps(cfg) {
     att, def, hq, diff: cfg.diff || 'normal', livesCfg: cfg.lives ?? diff.lives, time: (cfg.minutes || 45) * 60, size: cfg.teamSize || 8,
     budget: { A: cfg.budget ?? 2000, B: cfg.budget ?? 2000 }, cmd: { A: null, B: null }, off: { A: new Set(), B: new Set() },
     sites: pool.map((c, i) => ({ id: i + 1, type: c.type, m: OTYPES[c.type].m, x: c.x, z: c.z, n: c.n, target: tg.includes(c), st: 'idle', prog: 0, user: null, ix: c.x, iz: c.z, held: 0, alert: false })),
-    spawns: [], calls: [], using: new Map(), redeploys: new Map(), missions: [], arty: { A: [], B: [] }, artyT: { A: 60, B: 90 }, spN: 0, callN: 0, cmdT: { A: 4, B: 8 }, done: 0,
+    spawns: [], calls: [], using: new Map(), redeploys: new Map(), missions: [], marks: [], markN: 0, radioT: new Map(), arty: { A: [], B: [] }, artyT: { A: 60, B: 90 }, spN: 0, callN: 0, cmdT: { A: 4, B: 8 }, done: 0,
   };
   for (const s of O.sites) setupSite(s);
   for (const t of ['A', 'B']) placeGuns(t);
@@ -273,12 +273,12 @@ export function blastObjects(x, y, z, r, owner) {
   if (!O || NETF.client) return;
   for (const p of [...O.spawns]) { const d = Math.hypot(p.x - x, p.z - z); if (d < r && (!owner || owner.team !== p.team)) { p.hp -= 420 * (1 - d / r); if (p.hp <= 0) breakSpawn(p, owner); } }
 }
-export function callJeep(by, x, z) {
+export function callJeep(by, x, z, force = false) {
   if (!O || O.cmd[by.team] !== by) return 'Only the commander can call in a 4x4';
   const t = by.team;
   if (O.budget[t] < COST.jeep) return `Not enough budget (${COST.jeep} needed)`;
   if (!landOK(x, z)) return 'Pick somewhere a 4x4 can drive to';
-  if (!controlled(t, x, z)) return 'Pick a place your team controls: HQ, a spawn point' + (t === O.att ? ' or a finished objective' : ' or one of your sites');
+  if (!force && !controlled(t, x, z)) return 'Pick a place your team controls: HQ, a spawn point' + (t === O.att ? ' or a finished objective' : ' or one of your sites');
   O.budget[t] -= COST.jeep;
   O.calls.push({ id: ++O.callN, team: t, kind: 'jeep', x, z, t: JEEP_DELAY });
   H.feed({ info: `4x4 ordered: it leaves HQ in ${JEEP_DELAY} s`, t: 5 }, t);
@@ -310,13 +310,13 @@ function cargoFor(order) {
   for (const [k, n] of Object.entries(order.gear)) c.gear[k] = n;
   return c;
 }
-export function callDrop(by, x, z, raw) {
+export function callDrop(by, x, z, raw, force = false) {
   if (!O || O.cmd[by.team] !== by) return 'Only the commander can call in supply drops';
   const t = by.team, order = cleanOrder(raw), cost = dropCost(order);
   if (cost <= COST.drop) return 'Put something in the drop first';
   if (O.budget[t] < cost) return `Not enough budget (${cost} needed)`;
   if (!landOK(x, z)) return 'Pick flat, dry ground';
-  if (!controlled(t, x, z)) return 'Pick a place your team controls: HQ, a spawn point' + (t === O.att ? ' or a finished objective' : ' or one of your sites');
+  if (!force && !controlled(t, x, z)) return 'Pick a place your team controls: HQ, a spawn point' + (t === O.att ? ' or a finished objective' : ' or one of your sites');
   O.budget[t] -= cost;
   O.calls.push({ id: ++O.callN, team: t, kind: 'drop', x, z, t: DROP_DELAY, cargo: cargoFor(order) });
   H.feed({ info: `Supply drop on its way: ${DROP_DELAY} s`, t: 5 }, t);
@@ -567,11 +567,129 @@ function updateArty(dt) {
     if (m.left <= 0) { O.missions.splice(O.missions.indexOf(m), 1); H.feed({ info: 'Fire mission complete', t: 5 }, m.team); }
   }
 }
+// ---------- squads, marks on the map and requests
+// every soldier who isn't the commander or an officer belongs to one officer's squad, shared out in turn
+export function squadOf(a) {
+  if (!O || !a || isOfficer(a)) return null;
+  const offs = [...O.off[a.team]].filter(o => actors.includes(o)).sort((p, q) => p.id - q.id); if (!offs.length) return null;
+  const men = actors.filter(x => x.team === a.team && !isOfficer(x) && !x.opsOfficer && !x.opsDriver).sort((p, q) => p.id - q.id);
+  const i = men.indexOf(a); return i < 0 ? null : offs[i % offs.length];
+}
+const ENEMY_MARK = new Set(['inf', 'veh', 'esp', 'danger', 'pt']);
+export function radio(team, who, text) { H.feed({ info: `[Radio] ${who}: ${text}`, t: 9, radio: true }, team); }
+export { placeName };
+// ---------- riding together (every mode): a driver calls riders in or tells everyone out; anyone on foot asks for a pickup
+export function rideCall(a) {
+  if (!a.alive || a.downed > 0) return 'Not now';
+  const d2 = (v) => Math.hypot(v.x - a.p.x, v.z - a.p.z), v = a.veh?.v;
+  if (v && a.veh.seat === 0) {
+    const riders = v.seats.filter(o => o && o !== a);
+    if (Math.abs(v.speed) < 2 && riders.some(o => o.ai)) { for (const o of riders) if (o.ai) o.ai.dismount = true; radio(a.team, a.name, 'Everyone out!'); return 'Everyone out'; }
+    const free = [1, 2, 3].filter(i => !v.seats[i]); if (!free.length) return 'No free seats';
+    const bots = actors.filter(o => o.ai && o.alive && o.team === a.team && !o.veh && o.downed <= 0 && !o.ai.tVis && !o.ai.board && !o.opsOfficer && !o.dragging && Math.hypot(o.p.x - v.x, o.p.z - v.z) < 70)
+      .sort((p, q) => Math.hypot(p.p.x - v.x, p.p.z - v.z) - Math.hypot(q.p.x - v.x, q.p.z - v.z));
+    let n = 0; for (const o of bots) { if (n >= free.length) break; o.ai.board = { v, seat: free[n], until: aiClock() + 30 }; n++; }
+    radio(a.team, a.name, `4x4 leaving, ${free.length} seat${free.length > 1 ? 's' : ''} free, hop in!`);
+    return n ? `${n} on their way: wait for them` : 'Nobody close enough to ride with you';
+  }
+  if (v) return 'You are a passenger: press F to get out';
+  const cand = vehicles.filter(q => q.alive && q.team === a.team && q.seats[0]?.ai && q.seats.some((o, i) => i > 0 && !o)).sort((p, q) => d2(p) - d2(q))[0];
+  const where = placeName(a.p.x, a.p.z);
+  radio(a.team, a.name, `Need a pickup at ${where}`);
+  if (!cand || d2(cand) > 900) return 'No 4x4 with a driver close enough';
+  const drv = cand.seats[0]; drv.ai.order = { x: a.p.x, z: a.p.z, stop: 10, pickup: a };
+  radio(a.team, drv.name, `${a.name}, on my way to you`);
+  return `${drv.name} is coming for you`;
+}
+export function addMark(by, x, z, k) {
+  if (!O) return 'No operation running';
+  const off = isOfficer(by), cmd = O.cmd[by.team] === by;
+  if (!['inf', 'veh', 'esp', 'danger', 'pt', 'go', 'def', 'rq4', 'rqd'].includes(k)) return 'Unknown mark';
+  if ((k === 'go' || k === 'def') && !off) return 'Only officers and the commander can give orders';
+  if ((k === 'rq4' || k === 'rqd') && (!off || cmd)) return cmd ? 'You are the commander: call it in directly' : 'Only officers can send requests';
+  if (Math.abs(x) > PLAYX || Math.abs(z) > PLAYZ) return 'That is off the map';
+  // a soldier's marks are seen by them and their squad's officer; officers' and the commander's by everyone;
+  // requests go to the commander (and the officers)
+  const scope = k === 'rq4' || k === 'rqd' ? 'cmd' : off ? 'team' : 'self';
+  const mine = O.marks.filter(m => m.by === by.id); if (mine.length >= 12) O.marks.splice(O.marks.indexOf(mine[0]), 1);
+  if (k === 'go' || k === 'def' || k === 'rq4' || k === 'rqd') for (const m of O.marks.filter(m => m.by === by.id && m.k === k)) O.marks.splice(O.marks.indexOf(m), 1); // one standing order or request of each kind
+  const m = { id: ++O.markN, team: by.team, by: by.id, who: by.name, k, x, z, t: O.time, scope };
+  O.marks.push(m);
+  const where = placeName(x, z);
+  if (k === 'go') radio(by.team, by.name, cmd ? `All units, move to ${where}` : `Squad, move to ${where}`);
+  if (k === 'def') radio(by.team, by.name, cmd ? `All units, hold at ${where}` : `Squad, dig in at ${where}`);
+  if (k === 'rq4') radio(by.team, by.name, `Commander, requesting a 4x4 at ${where}`);
+  if (k === 'rqd') radio(by.team, by.name, `Commander, requesting supplies at ${where}`);
+  return null;
+}
+export function removeMark(by, id) {
+  const m = O?.marks.find(q => q.id === id && q.team === by.team); if (!m) return 'That mark is gone';
+  if (m.by !== by.id && O.cmd[by.team] !== by && !(isOfficer(by) && m.scope === 'self')) return 'You can only remove your own marks';
+  O.marks.splice(O.marks.indexOf(m), 1); return null;
+}
+export function relayMark(by, id) {
+  const m = O?.marks.find(q => q.id === id && q.team === by.team); if (!m) return 'That mark is gone';
+  if (!isOfficer(by)) return 'Only officers can relay marks';
+  if (m.scope !== 'self') return 'The commander can already see that';
+  m.scope = 'cmd'; m.who = `${m.who} via ${by.name}`;
+  radio(by.team, by.name, `Commander, ${(MARK_NAMES[m.k] || 'contact').toLowerCase()} reported at ${placeName(m.x, m.z)}`);
+  return null;
+}
+const MARK_NAMES = { inf: 'Enemy infantry', veh: 'Enemy vehicle', esp: 'Enemy spawn point', danger: 'Danger', pt: 'Point of interest' };
+// the commander answers a request: a 4x4 or a standard supply drop, sent there even if it's not ground the team holds
+export function approveReq(by, id, how) {
+  const m = O?.marks.find(q => q.id === id && q.team === by.team); if (!m) return 'That request is gone';
+  if (O.cmd[by.team] !== by) return 'Only the commander can answer requests';
+  const r = how === 'jeep' ? callJeep(by, m.x, m.z, true) : callDrop(by, m.x, m.z, STD_DROP, true);
+  if (!r) { O.marks.splice(O.marks.indexOf(m), 1); radio(by.team, by.name, `${m.who.split(' via ')[0]}, ${how === 'jeep' ? 'a 4x4 is on its way' : 'supplies are on their way'}`); }
+  return r;
+}
+function canSee(m, v) {
+  if (m.team !== v.team) return false;
+  if (m.scope === 'team') return true;
+  if (m.scope === 'cmd') return isOfficer(v);
+  if (m.by === v.id) return true;
+  const owner = actors.find(a => a.id === m.by);
+  return !!owner && squadOf(owner) === v;
+}
+// orders a bot follows: its officer's latest, or the commander's
+export function orderFor(a) {
+  if (!O || a.opsOfficer || a.opsDriver) return null;
+  const off = squadOf(a), cmd = O.cmd[a.team];
+  const pick = who => who && O.marks.filter(m => m.by === who.id && (m.k === 'go' || m.k === 'def') && m.t - O.time < 480).at(-1);
+  return pick(isOfficer(a) && a !== cmd ? cmd : off) || pick(cmd) || null;
+}
+function updateMarks(dt) {
+  for (const m of [...O.marks]) if (ENEMY_MARK.has(m.k) && m.t - O.time > 300) O.marks.splice(O.marks.indexOf(m), 1); // spotted enemies go stale after 5 minutes
+}
+// bot officers report what their squad sees, and ask for a ride when the squad is a long way from its job
+function botOfficers(dt) {
+  if ((O.offT = (O.offT || 0) - dt) > 0) return; O.offT = 6;
+  for (const t of ['A', 'B']) for (const o of O.off[t]) {
+    if (!o.ai || !o.alive || o === O.cmd[t]) continue;
+    const last = O.radioT.get(o) || {}; const now = -O.time;
+    const seen = [...(H.intel?.(t) || [])].filter(q => q.exact && q.age < 8 && Math.hypot(q.x - o.p.x, q.z - o.p.z) < 260 && q.e?.alive);
+    if (seen.length >= 2 && now - (last.c || -999) > 45) {
+      const cx = seen.reduce((s, q) => s + q.x, 0) / seen.length, cz = seen.reduce((s, q) => s + q.z, 0) / seen.length;
+      if (!O.marks.some(m => m.k === 'inf' && m.team === t && O.time - m.t > -60 && Math.hypot(m.x - cx, m.z - cz) < 120)) { addMark(o, cx, cz, 'inf'); radio(t, o.name, `Contact, ${seen.length} infantry near ${placeName(cx, cz)}`); last.c = now; }
+    }
+    const ev = vehicles.find(v => v.alive && v.team !== t && Math.hypot(v.x - o.p.x, v.z - o.p.z) < 300);
+    if (ev && now - (last.v || -999) > 60) { addMark(o, ev.x, ev.z, 'veh'); radio(t, o.name, `Enemy 4x4 near ${placeName(ev.x, ev.z)}`); last.v = now; }
+    const job = o.ai.obj, far = job && Math.hypot(job.x - o.p.x, job.z - o.p.z) > 1200;
+    if (far && !o.veh && now - (last.r || -999) > 180 && !vehicles.some(v => v.alive && v.team === t && Math.hypot(v.x - o.p.x, v.z - o.p.z) < 350)) { addMark(o, o.p.x, o.p.z, 'rq4'); last.r = now; }
+    O.radioT.set(o, last);
+  }
+}
 // ---------- the AI commander (when the team's commander is a bot)
 function botCommander(t, dt) {
   const c = O.cmd[t]; if (!c || c.isPlayer || c.remote) return;
   if ((O.cmdT[t] -= dt) > 0) return; O.cmdT[t] = 12 + Math.random() * 6;
   if (O.off[t].size < officerCount(O.size)) autoOfficers(t);
+  // requests from officers come first
+  for (const m of O.marks.filter(q => q.team === t && (q.k === 'rq4' || q.k === 'rqd'))) {
+    if (m.k === 'rq4' && O.budget[t] >= COST.jeep && !O.calls.some(k => k.team === t && k.kind === 'jeep')) { approveReq(c, m.id, 'jeep'); return; }
+    if (m.k === 'rqd' && O.budget[t] >= dropCost(cleanOrder(STD_DROP))) { approveReq(c, m.id, 'drop'); return; }
+  }
   const mine = O.spawns.filter(p => p.team === t), B = O.budget[t];
   const focus = t === O.att ? O.sites.filter(s => s.target && s.st !== 'done').sort((a, b) => dist(a, O.hq[t]) - dist(b, O.hq[t]))
     : O.sites.filter(s => s.st !== 'done').sort((a, b) => (b.alert ? 1 : 0) - (a.alert ? 1 : 0) || Math.random() - 0.5);
@@ -622,7 +740,7 @@ export function updateOps(dt) {
   if (!O) return null;
   O.time -= dt;
   for (const s of O.sites) updateSite(s, dt);
-  updateSpawns(dt); updateCalls(dt); updateRedeploys(dt); botRedeploys(dt); updateArty(dt);
+  updateSpawns(dt); updateCalls(dt); updateRedeploys(dt); botRedeploys(dt); updateArty(dt); updateMarks(dt); botOfficers(dt);
   for (const t of ['A', 'B']) botCommander(t, dt);
   const targets = O.sites.filter(s => s.target);
   if (targets.every(s => s.st === 'done')) return O.att;
@@ -675,7 +793,7 @@ export function clearClientOps() {
 }
 
 // ---------- what one side is allowed to know (sent to joiners, and used by the host's own screens)
-export function opsView(team) {
+export function opsView(team, viewer = null) {
   if (!O) return null;
   const r1 = x => Math.round(x * 10) / 10;
   const mine = team === O.att;
@@ -689,6 +807,8 @@ export function opsView(team) {
     calls: O.calls.filter(c => c.team === team).map(c => ({ kind: c.kind, x: r1(c.x), z: r1(c.z), t: Math.ceil(c.t) })),
     arty: { left: artyLeft(team), guns: O.arty[team].map(g => g.rounds), max: ARTY_GUNS * ARTY_ROUNDS, pos: O.arty[team].map(g => [r1(g.x), r1(g.z)]) },
     fm: O.missions.filter(m => m.team === team).map(m => ({ x: r1(m.x), z: r1(m.z), n: m.n, left: m.left, t: Math.max(0, Math.ceil(m.t)) })),
+    marks: viewer ? O.marks.filter(m => canSee(m, viewer)).map(m => ({ id: m.id, k: m.k, x: r1(m.x), z: r1(m.z), who: m.who, scope: m.scope, mine: m.by === viewer.id ? 1 : 0 })) : [],
+    squad: viewer ? (squadOf(viewer)?.name || null) : null,
     cr: crates.map(c => ({ id: c.id, team: c.team, x: r1(c.x), z: r1(c.z), l: c.landed ? 1 : 0 })),
     done: O.sites.filter(s => s.target && s.st === 'done').length, of: O.sites.filter(s => s.target).length,
   };
@@ -704,6 +824,9 @@ export function opsGoal(a) {
   if (!O) return null;
   if (a.opsOfficer) { const s = O.sites.find(x => x.id === a.opsOfficer); return s ? { x: s.x + 3, z: s.z + 3, key: 'off' + s.id, hold: 'crouch' } : null; }
   const A = O.att, rnd2 = (k, r) => { const h = Math.sin(a.id * 12.9898 + k * 78.233) * 43758.5453; return (h - Math.floor(h) - 0.5) * r; };
+  // carrying something home always comes first; otherwise an order from the squad's officer (or the commander)
+  const ord = !O.sites.some(s => s.carrier === a && s.st === 'taken') ? orderFor(a) : null;
+  if (ord) return { x: ord.x + rnd2(9, 30), z: ord.z + rnd2(10, 30), key: 'ord' + ord.id, push: ord.k === 'go' || Math.hypot(ord.x - a.p.x, ord.z - a.p.z) > 80, hold: ord.k === 'def' ? 'crouch' : undefined };
   if (a.team === A) {
     // carrying something (or leading a hostage) home
     const carry = O.sites.find(s => s.carrier === a && s.st === 'taken');

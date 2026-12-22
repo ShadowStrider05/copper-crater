@@ -1,25 +1,26 @@
 // Operations screens: the command map (commander and officers spend the budget, appoint officers; everyone sees the
 // operation), choosing where to respawn, and the drop builder. Works the same for the host and for joiners.
-import { drawMap, fromC, MAPW, MAPH } from './bigmap.js';
+import { MapView } from './bigmap.js';
 import { OTYPES, COST, dropCost, cleanOrder, STD_DROP, T } from './ops.js';
 import { WEAPONS, TEAMS, PRIMARIES, LAUNCHERS, PISTOLS } from './data.js';
 import { actors } from './actors.js';
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-let C = null, root = null, cv = null, open = false, mode = 'command', tool = 'none', note = '', drawT = 0, artyN = 4;
+let C = null, root = null, mv = null, open = false, mode = 'command', tool = 'none', note = '', drawT = 0, artyN = 4;
 const order = { guns: { ...STD_DROP.guns }, ammo: STD_DROP.ammo, gear: { ...STD_DROP.gear } };
 // ctx from main.js: me, view(), act(m) -> answer (host) or sends it (joiner), myId(), hostId(a), respawn(i), close(), game, kn(id), msg(t)
 export function initOpsUI(ctx) { C = ctx; }
 function ensure() {
   if (root) return;
   root = document.createElement('div'); root.id = 'cmdScr';
-  root.innerHTML = `<div class="cmdMap"><canvas width="${MAPW}" height="${MAPH}"></canvas><div class="cmdTip" id="cmdTip"></div></div><div class="cmdSide" id="cmdSide"></div>`;
+  root.innerHTML = `<div class="cmdMap"></div><div class="cmdSide" id="cmdSide"></div>`;
   document.body.appendChild(root);
-  cv = root.querySelector('canvas');
+  mv = new MapView(root.querySelector('.cmdMap'));
+  mv.onClick = (x, z) => click(x, z);
   const st = document.createElement('style');
   st.textContent = `#cmdScr{position:fixed;inset:0;z-index:40;display:none;gap:14px;padding:14px;background:rgba(12,11,9,.92);color:var(--ink,#e8e0cc);font:15px Barlow,sans-serif}
 #cmdScr .cmdMap{position:relative;flex:1;display:flex;align-items:center;justify-content:center;min-width:0}
-#cmdScr canvas{max-width:100%;max-height:calc(100vh - 28px);aspect-ratio:1;border:2px solid #4a4334;border-radius:6px;cursor:crosshair;background:#222}
+#cmdScr .cmdMap canvas{border:2px solid #4a4334}
 #cmdScr .cmdTip{position:absolute;left:10px;top:10px;background:rgba(0,0,0,.6);padding:6px 10px;border-radius:5px;font-size:14px;max-width:60%}
 #cmdScr .cmdSide{width:340px;flex:none;overflow:auto;display:flex;flex-direction:column;gap:10px}
 #cmdScr h3{margin:0;font:700 24px 'Barlow Condensed',sans-serif;letter-spacing:.5px}#cmdScr h4{margin:6px 0 2px;font:600 16px 'Barlow Condensed',sans-serif;letter-spacing:.5px;opacity:.85}
@@ -32,14 +33,6 @@ function ensure() {
 #cmdScr .note{font-size:13px;opacity:.75}#cmdScr .warn{color:#f0a070}
 #cmdScr .obj{padding:5px 8px;border-radius:5px;background:rgba(255,255,255,.05);margin:3px 0}#cmdScr .obj.done{opacity:.5;text-decoration:line-through}#cmdScr .obj.hot{background:rgba(224,64,48,.25)}`;
   document.head.appendChild(st);
-  cv.addEventListener('click', e => {
-    const r = cv.getBoundingClientRect(), [x, z] = fromC((e.clientX - r.left) / r.width * MAPW, (e.clientY - r.top) / r.height * MAPH);
-    click(x, z);
-  });
-  cv.addEventListener('mousemove', e => {
-    const r = cv.getBoundingClientRect(), [x, z] = fromC((e.clientX - r.left) / r.width * MAPW, (e.clientY - r.top) / r.height * MAPH);
-    hover = { x, z };
-  });
 }
 let hover = null;
 export const opsScreenOpen = () => open;
@@ -115,6 +108,10 @@ function render() {
       <div class="note">Crate ${COST.drop} + ${COST.gun} a weapon (with its attachments) + ${COST.ammo} an ammo box + ${COST.gear} an item · total <b>${cost}</b></div>`;
   }
   if (isCmd) {
+    const req = (V.marks || []).filter(m => m.k === 'rq4' || m.k === 'rqd');
+    h += `<h4>Requests from officers · ${req.length}</h4>${req.map(m => `<div class="row"><span>${m.k === 'rq4' ? '4x4' : 'Supplies'} · ${esc(m.who || '')}</span><button data-rq="${m.id}" data-how="${m.k === 'rq4' ? 'jeep' : 'drop'}">${m.k === 'rq4' ? `Send · ${COST.jeep}` : 'Send drop'}</button><button data-rx="${m.id}">✕</button></div>`).join('') || '<div class="note">None. Officers can ask for 4x4s and supplies from their map (M).</div>'}`;
+  }
+  if (isCmd) {
     const team = teamList().filter(a => C.hostId(a) !== V.cmd);
     h += `<h4>Officers · ${V.off.length} of ${V.offMax}</h4>${team.map(a => { const on = V.off.includes(C.hostId(a)); return `<div class="row"><span>${esc(a.name)}${a === me() ? ' (you)' : ''}</span><button data-o="${C.hostId(a)}">${on ? 'Officer ✓' : 'Appoint'}</button></div>`; }).join('')}`;
   } else {
@@ -126,6 +123,8 @@ function render() {
   side.innerHTML = h;
   side.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { tool = tool === b.dataset.t ? 'none' : b.dataset.t; note = ''; render(); });
   side.querySelectorAll('[data-sp]').forEach(b => b.onclick = () => C.respawn(+b.dataset.sp));
+  side.querySelectorAll('[data-rq]').forEach(b => b.onclick = () => act({ a: 'approve', id: +b.dataset.rq, how: b.dataset.how }));
+  side.querySelectorAll('[data-rx]').forEach(b => b.onclick = () => act({ a: 'unmark', id: +b.dataset.rx }));
   side.querySelectorAll('[data-an]').forEach(b => b.onclick = () => { artyN = Math.max(1, Math.min(V.arty?.left || 1, artyN + +b.dataset.an)); render(); });
   side.querySelectorAll('[data-rd]').forEach(b => b.onclick = () => { const r = C.act({ a: 'redeploy', i: +b.dataset.rd }); if (r) answer(r); else { C.msg?.(r === null ? 'Redeploying in 10 s: stay still' : 'Asking to redeploy…'); C.close(); } });
   side.querySelectorAll('[data-o]').forEach(b => b.onclick = () => act({ a: 'off', id: +b.dataset.o }));
@@ -141,12 +140,13 @@ function render() {
 // once a frame while open
 export function updateOpsScreen(dt) {
   if (!open) return;
-  if ((drawT -= dt) > 0) return; drawT = 0.15;
+  if ((drawT -= dt) > 0 && !mv.dirty) return; drawT = 0.15;
   const V = C.view(); if (!V) return;
-  drawMap(cv.getContext('2d'), me(), C.game, V, { pick: mode === 'respawn', spec: C.spec?.() });
-  const tip = document.getElementById('cmdTip');
-  tip.textContent = hover ? `${Math.round(hover.x)}, ${Math.round(hover.z)}` + (tool !== 'none' ? ` · click to ${({ spawn: 'set a spawn point', jeep: 'send a 4x4', drop: 'drop supplies', remove: 'remove a spawn point', arty: `fire ${artyN} rounds (splash in ~${Math.round(12 + Math.hypot(hover.x - V.hq[me().team].x, hover.z - V.hq[me().team].z) / 330)} s)` })[tool]}` : mode === 'respawn' ? ' · click a spawn point' : '') : '';
-  if ((renT -= dt * 6.6) <= 0) { renT = 1; const k = JSON.stringify([V.budget, V.off, V.sp.length, V.arty?.left, V.fm?.map(m => m.left + ':' + m.t), V.sites.map(s => s.st + s.fuse + s.held), V.time >> 2, me().lives]); if (k !== lastK) { lastK = k; render(); } }
+  if ((renT -= 0.15 * 6.6) <= 0) { renT = 1; const k = JSON.stringify([V.budget, V.off, V.sp.length, (V.marks || []).filter(m => m.k[0] === 'r').length, V.arty?.left, V.fm?.map(m => m.left + ':' + m.t), V.sites.map(s => s.st + s.fuse + s.held), V.time >> 2, me().lives]); if (k !== lastK) { lastK = k; render(); } }
+  mv.render(me(), C.game, V, { pick: mode === 'respawn', spec: C.spec?.(), marks: V.marks || [], myId: C.myId(), from: me().alive ? me().p : V.hq[me().team], tip: (x, z) => { hover = { x, z }; return tipText(V); } });
+}
+function tipText(V) {
+  return (tool !== 'none' ? `click to ${({ spawn: 'set a spawn point', jeep: 'send a 4x4', drop: 'drop supplies', remove: 'remove a spawn point', arty: `fire ${artyN} rounds (splash in ~${Math.round(12 + Math.hypot(hover.x - V.hq[me().team].x, hover.z - V.hq[me().team].z) / 330)} s)` })[tool]}` : mode === 'respawn' ? 'click a spawn point' : '');
 }
 let renT = 0, lastK = '';
 export function opsAnswer(text) { if (open) { note = esc(text); render(); } }

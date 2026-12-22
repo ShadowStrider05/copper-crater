@@ -17,10 +17,10 @@ import { updateNades, thooks } from './throwables.js';
 import { updateFx, fxHooks } from './fx.js';
 import { segment } from './collide.js';
 import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSeat, switchSeat, aimGun, fireGun, SEATS, VSTAT, atVehicleCargo, useCargo } from './vehicles.js';
-import { toggleMap, updateMap } from './bigmap.js';
+import { toggleMap, updateMap, mapOpen, initMapUI } from './bigmap.js';
 import { tickAI, indexFoliage, aiCfg, clearIntel } from './ai.js';
 import { GAME, initModes, startRange, startTDM, startFront, startOpsMode, opsCommander, refreshCommanders, lobbyLeader, castVote, placeRally, spawnOptions, teamLives, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
-import { opsView, setUsing, drawOps, OTYPES, R_USE, R_HOLD, T as OPT, DIFFS, LIVES, BUDGETS } from './ops.js';
+import { rideCall, opsView, setUsing, drawOps, OTYPES, R_USE, R_HOLD, T as OPT, DIFFS, LIVES, BUDGETS } from './ops.js';
 import { initOpsUI, openOpsScreen, closeOpsScreen, opsScreenOpen, updateOpsScreen, opsAnswer, objLine } from './opsui.js';
 import { buildNav } from './nav.js';
 import { initAudio, sfx, setVolume, setListener, startAmbience, setMicStyle, setEars } from './audio.js';
@@ -80,7 +80,7 @@ let opsCache = null, opsCacheT = -1, opsMode = 'command', opsDismissed = false;
 function opsNow() {
   if (GAME.mode !== 'ops') return null;
   if (isClient()) return GAME.opsView;
-  if (opsCacheT !== time) { opsCacheT = time; opsCache = GAME.ops ? opsView(ME.team) : null; }
+  if (opsCacheT !== time) { opsCacheT = time; opsCache = GAME.ops ? opsView(ME.team, ME) : null; }
   return opsCache;
 }
 function makeMe() {
@@ -95,6 +95,8 @@ addEventListener('keydown', e => {
   if (listening) { e.preventDefault(); if (!e.repeat) finishBind(e.code); return; }
   if (e.code === 'Escape' && supplyOpen()) { closeSupply(); return; }
   if (opsScreenOpen() && !e.repeat && (e.code === 'Escape' || KB.command.includes(e.code))) { closeOps(); return; }
+  if (mapOpen() && !e.repeat && (e.code === 'Escape' || KB.map.includes(e.code))) { closeMap(); return; }
+  if (mapOpen()) return;
   if (opsScreenOpen()) { const n = +e.code.replace(/^Digit/, ''); if (n >= 1 && n <= 9 && opsMode === 'respawn') opsRespawn(n - 1); return; }
   if (!playing) return;
   if (['Tab', 'Space', 'AltLeft', 'AltRight', 'KeyQ'].includes(e.code) || (e.code !== 'Escape' && Object.values(KB).some(l => l.includes(e.code)))) e.preventDefault();
@@ -165,6 +167,7 @@ const ACTIONS = [
   ['binos', 'Binoculars (click to range)', ['KeyN']],
   ['command', 'Command map · objectives, orders, respawn (Operations)', ['KeyJ']],
   ['drag', 'Drag a downed teammate (press again to let go)', ['KeyY']],
+  ['radio', 'Radio: call riders into your 4x4 · everyone out · ask for a pickup', ['KeyK']],
 ];
 const KB = {};
 function resetKB() { for (const [id, , d] of ACTIONS) KB[id] = [...d]; }
@@ -980,6 +983,9 @@ function frame(now) {
   requestAnimationFrame(frame);
   try { frameBody(now); } catch (e) { reportOnce('game loop', e); last = now; }
 }
+// the M map: the mouse is freed to zoom, pan and mark; the match carries on
+function openMap() { if (!toggleMap(true)) return; playing = false; keys.clear(); pressed.clear(); firePressed = mouseL = mouseR = false; document.exitPointerLock?.(); }
+function closeMap() { toggleMap(false); if (GAME.state === 'play' && started) resume(); }
 function openOps(m) {
   if (GAME.mode !== 'ops') return;
   opsMode = m; playing = false; keys.clear(); pressed.clear(); firePressed = mouseL = mouseR = false;
@@ -1012,7 +1018,7 @@ function frameBody(now) {
   if (mapLoading) { netTick(dt); renderer.clear(); renderer.render(scene, camera); return; } // a new map is being made: only keep the connection going
   wind.value = time;
   // online, the match keeps running while the menu is open: other people are still playing
-  if ((playing || NET.role || opsScreenOpen()) && GAME.state === 'play') {
+  if ((playing || NET.role || opsScreenOpen() || mapOpen()) && GAME.state === 'play') {
     if (playing) updateBinos(dt, { binos: KP('binos') }); else BINO.on = P.binos = false;
     const inp = {
       f: K('fwd'), b: K('back'), l: K('left'), r: K('right'),
@@ -1031,7 +1037,7 @@ function frameBody(now) {
     if (opsUseOn && (!ME.alive || GAME.mode !== 'ops')) { opsUseOn = false; if (isClient()) netOps({ a: 'use', on: false }); else setUsing(ME, false); }
     if (KP('command') && GAME.mode === 'ops') openOps(!ME.alive && ME.lives > 0 ? 'respawn' : 'command');
     if (!ME.alive) {
-      if (KP('map')) toggleMap();
+      if (KP('map')) openMap();
       if ((GAME.mode === 'ops' || GAME.mode === 'front') && ME.lives <= 0 && !ME.anim?.fall) spectate(dt); else SPEC.on = false;
       if (GAME.mode === 'ops' && ME.lives > 0 && GAME.respawnT <= 0 && !opsScreenOpen() && !opsDismissed && playing) openOps('respawn');
       if (GAME.respawnT <= 0) {
@@ -1066,9 +1072,10 @@ function frameBody(now) {
         if (rt.reviveT >= 4) { rt.reviveT = 0; rt.stabSent = false; revive(rt, ME); ME.reviving = null; }
       }
       else { if (ME.reviving) { ME.reviving.reviveT = 0; ME.reviving.stabSent = false; } ME.reviving = null; }
+      if (KP('radio') && GAME.mode !== 'range') { if (isClient()) NET.peer?.send({ t: 'ride' }); else msg(rideCall(ME), 2.5); }
       if (KP('rally') && GAME.mode === 'front') { const r = placeRally(ME); if (r) msg(r, 1.6); }
       // get in a vehicle with F (reviving a teammate comes first)
-      if (KP('map')) toggleMap();
+      if (KP('map')) openMap();
       const atBack = !ME.veh && ME.downed <= 0 && !rt ? vehicleRear() : null;
       if (atBack && KP('use')) { if (GAME.mode === 'range') refillAtRangeVehicle(); else { openCargo(atBack); return; } }
       else if (!ME.veh && ME.downed <= 0 && !rt && KP('use')) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); if (i < 0) msg('No free seats', 1); else if (isClient()) netVeh({ a: 'in', id: nv.id, s: i }); else if (enterSeat(ME, nv, i)) msg(`${VSTAT.name} · ${SEATS[i].name}`, 1.4); vehPressT = time; } }
@@ -1395,6 +1402,14 @@ async function boot(saved) {
   await buildWorld((t, k) => step(t, k));
   makeMe(); initModes(ME); initNet(ME, netUI); startRange();
   GAME.opsNow = opsNow; GAME.afterSpawn = () => equip(ME);
+  const opsDo = m => { if (isClient()) { netOps(m); return 'Sent'; } return opsAct(ME, m); };
+  initMapUI({
+    me: () => ME, close: closeMap, myId: myNetId, spec: () => SPEC.on ? SPEC : null,
+    shared: () => GAME.mode === 'ops' && !!opsNow(),
+    role: () => { const V = opsNow(), id = myNetId(); return !V ? 'solo' : V.cmd === id ? 'commander' : V.off.includes(id) ? 'officer' : 'soldier'; },
+    marks: () => opsNow()?.marks || [],
+    mark: (x, z, k) => opsDo({ a: 'mark', x, z, k }), unmark: id => opsDo({ a: 'unmark', id }), relay: id => opsDo({ a: 'relay', id }), approve: (id, how) => opsDo({ a: 'approve', id, how }),
+  });
   initOpsUI({
     get me() { return ME; }, game: GAME, view: opsNow, myId: myNetId, kn,
     hostId: a => isClient() ? (a === ME ? NET.myId : a.netId) : a.id,

@@ -641,12 +641,23 @@ export class Brain {
       inp.throttle = 0; inp.steer = 0; inp.brake = true;
       if (Math.abs(v.speed) < 1.5) for (let i = 0; i < 4; i++) { const o = v.seats[i]; if (o?.ai && i !== 1) o.ai.dismount = true; }
     };
+    // waiting for someone who asked for a pickup: engine running, nobody gets out
+    if (this.waitT && clock < this.waitT) { if (this.waitFor?.veh?.v === v || !this.waitFor?.alive) this.waitT = 0; else { inp.throttle = 0; inp.steer = 0; inp.brake = true; return; } }
     if (!dest || (close && !this.order) || v.hp < 300) return park(); // a 4x4 sent by the commander keeps going through a firefight
+    // a trip starting with seats free: say so on the radio (teammates nearby get in)
+    if (Math.abs(v.speed) < 1 && dest !== this.lastAnn && clock - (v.annT || -99) > 90 && v.seats.some((o, i) => i > 1 && !o) && actors.some(o => o.team === a.team && o.alive && !o.veh && Math.hypot(o.p.x - v.x, o.p.z - v.z) < 60)) {
+      v.annT = clock; this.lastAnn = dest; aiCfg.radio?.(a.team, a.name, `4x4 heading to ${aiCfg.placeName?.(dest.x, dest.z) || 'the front'}, hop in!`);
+    }
     // wait for the rest of the crew to climb in
     if (clock - (this.ridingSince || 0) < 25 && actors.some(o => o.alive && o.ai?.board?.v === v)) { inp.throttle = 0; inp.steer = 0; inp.brake = true; return; }
     if (this.vprog === undefined || clock - this.vprogT > 12) { if (this.vprog !== undefined && Math.hypot(v.x - this.vprogX, v.z - this.vprogZ) < 8) { this.vfail = (this.vfail || 0) + 1; if (this.order && dest === this.order && Math.hypot(dest.x - v.x, dest.z - v.z) < 250) { this.order = null; return park(); } } this.vprogX = v.x; this.vprogZ = v.z; this.vprogT = clock; this.vprog = 1; }
     const d = Math.hypot(dest.x - v.x, dest.z - v.z);
-    if (d < dest.stop) { if (this.order === dest) this.order = null; return park(); }
+    if (d < dest.stop) {
+      if (this.order === dest) { this.order = null; if (dest.pickup) { this.waitT = clock + 30; this.waitFor = dest.pickup; aiCfg.radio?.(a.team, a.name, `${dest.pickup.name}, I'm here, get in`); inp.throttle = 0; inp.brake = true; return; } }
+      if (v.seats.some((o, i) => o && i > 1 && o.ai) && Math.abs(v.speed) < 3 && !this.outSaid) { this.outSaid = true; aiCfg.radio?.(a.team, a.name, 'Everyone out!'); }
+      return park();
+    }
+    this.outSaid = false;
     // follow a route, looking well ahead
     const r = this.vroute;
     if ((!r || clock - r.t > (r.pts.length > 40 ? 60 : 20) || Math.hypot(r.tx - dest.x, r.tz - dest.z) > 25) && clock - (this.vpathT || -9) > 4) {
