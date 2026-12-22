@@ -1,7 +1,7 @@
 // Game modes: firing range, Team Deathmatch, and Frontline (six capture points, lives, squad-leader spawns).
 import { disposeTree } from './bake.js';
 import { actors, makeActor, spawnActor, hooks, kill, wep, setLoadout, NETF, clearBodies } from './actors.js';
-import { spawnVehicle, clearVehicles, vehicleSpot } from './vehicles.js';
+import { spawnVehicle, clearVehicles, vehicleSpot, vehicles, removeVehicle } from './vehicles.js';
 import { Brain, aiCfg, clearIntel, intel, aiClock, crewVehicles } from './ai.js';
 import { bhooks } from './bullets.js';
 import { thooks, nades } from './throwables.js';
@@ -93,7 +93,27 @@ function spawnAI(a, x, z, yaw) { if (a.remote) { spawnActor(a, x, z, yaw); retur
 export function startRange() { resetWorld(); GAME.mode = 'range'; player.team = 'A'; respawnAt(SPAWN.x, SPAWN.z, SPAWN.yaw); if (!NETF.client) { const s = vehicleSpot(SPAWN.x + 14, SPAWN.z + 14, 20); spawnVehicle('A', s.x, s.z, SPAWN.yaw); } }
 // one vehicle for each side at the start of every match, near where that side starts
 // four 4x4s for each side at the start of every match
+// a destroyed jeep stays as a wreck; a new one turns up at the team's HQ 45 seconds later
+const HQV = { spots: null, face: null, due: { A: [], B: [] } };
+function replaceVehicles(dt) {
+  if (NETF.client || !HQV.spots || GAME.state !== 'play') return;
+  for (const v of vehicles) if (!v.alive && !v.replaced) { v.replaced = true; HQV.due[v.team].push(45); }
+  for (const t of ['A', 'B']) {
+    const q = HQV.due[t]; for (let i = 0; i < q.length; i++) q[i] -= dt;
+    while (q.length && q[0] <= 0) {
+      q.shift();
+      if (vehicles.filter(v => v.alive && v.team === t).length >= 4) continue;
+      const c = HQV.spots[t]; let s = null;
+      for (let k = 0; k < 10 && !s; k++) { const a = Math.random() * 6.28, q2 = vehicleSpot(c.x + Math.cos(a) * (14 + k * 4), c.z + Math.sin(a) * (14 + k * 4), 26); if (vehicles.every(o => !o.alive || Math.hypot(o.x - q2.x, o.z - q2.z) > 8)) s = q2; }
+      if (s) { spawnVehicle(t, s.x, s.z, yawTo(s.x, s.z, HQV.face.x, HQV.face.z)); feed({ info: `${TEAMS[t].name}: a new 4x4 has arrived at HQ` }); }
+    }
+  }
+  // keep at most 12 wrecks about
+  const wrecks = vehicles.filter(v => !v.alive);
+  if (wrecks.length > 12) removeVehicle(wrecks.sort((a, b) => b.deadT - a.deadT)[0]);
+}
 function teamVehicles(spots, face) {
+  HQV.spots = spots; HQV.face = face; HQV.due = { A: [], B: [] };
   if (NETF.client) return;
   for (const t of ['A', 'B']) {
     const c = spots[t], placed = [];
@@ -264,6 +284,7 @@ export function respawnPlayer(opt) {
 
 // ---------------- per frame
 export function updateMode(dt) {
+  replaceVehicles(dt);
   for (const f of GAME.feed) f.t -= dt;
   while (GAME.feed.length && GAME.feed[GAME.feed.length - 1].t <= 0) GAME.feed.pop();
   if (GAME.mode === 'range') { if (!player.alive && (GAME.respawnT -= dt) <= 0) respawnPlayer(); return; }

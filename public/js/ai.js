@@ -2,7 +2,7 @@
 // cover, peeking, bursts, suppression, grenades, healing, reviving, and squad-leader spawn points.
 import * as THREE from 'three';
 import { segment, isFree, near } from './collide.js';
-import { heightAt, grassCover } from './terrain.js';
+import { heightAt, grassCover, roadDist } from './terrain.js';
 import { bushes, trees } from './layout.js';
 import { updatePlayer } from './player.js';
 import { actors, eyePos, wep, ammo, startAction, revive, speedMul, hitSpheres, chestPos } from './actors.js';
@@ -562,7 +562,7 @@ export class Brain {
     this.dT = (this.dT || 0) - dt;
     if (this.dT <= 0) { this.dT = 2; this.dest = vehicleDest(a, this); }
     const dest = this.dest, t = this.target, tv = this.tVis && t && t.alive;
-    const close = tv && Math.hypot(t.p.x - v.x, t.p.z - v.z) < 50;
+    const td = tv ? Math.hypot(t.p.x - v.x, t.p.z - v.z) : 1e9, close = td < 50;
     const park = () => {
       inp.throttle = 0; inp.steer = 0; inp.brake = true;
       if (Math.abs(v.speed) < 1.5) for (let i = 0; i < 4; i++) { const o = v.seats[i]; if (o?.ai && i !== 1) o.ai.dismount = true; }
@@ -575,11 +575,20 @@ export class Brain {
     if (d < dest.stop) return park();
     // follow a route, looking well ahead
     const r = this.vroute;
-    if (!r || clock - r.t > 20 || Math.hypot(r.tx - dest.x, r.tz - dest.z) > 25) {
+    if ((!r || clock - r.t > 20 || Math.hypot(r.tx - dest.x, r.tz - dest.z) > 25) && clock - (this.vpathT || -9) > 4) {
+      this.vpathT = clock;
       if (pathBudget > 0) { pathBudget--; const path = vehiclePath(v.x, v.z, dest.x, dest.z); if (!path) this.vfail = (this.vfail || 0) + 1; this.vroute = { pts: path || [dest], i: 0, t: clock, tx: dest.x, tz: dest.z }; }
     }
-    const R = this.vroute; let wp = dest;
-    if (R) { while (R.i < R.pts.length - 1 && Math.hypot(R.pts[R.i].x - v.x, R.pts[R.i].z - v.z) < 7) R.i++; wp = R.pts[Math.min(R.i, R.pts.length - 1)]; }
+    // steer for a point a little way along the route (further ahead the faster we go), and look further still for bends
+    const R = this.vroute, spd = Math.abs(v.speed);
+    let wp = dest, bend = 0;
+    if (R) {
+      while (R.i < R.pts.length - 1 && Math.hypot(R.pts[R.i].x - v.x, R.pts[R.i].z - v.z) < 6) R.i++;
+      wp = alongRoute(R, v, 6 + spd * 0.7);
+      const far = alongRoute(R, v, 18 + spd * 1.6);
+      const a1 = Math.atan2(wp.x - v.x, wp.z - v.z), a2 = Math.atan2(far.x - wp.x, far.z - wp.z);
+      bend = Math.abs(angDiff(a1, a2));
+    }
     const l = localOf(v, wp.x, wp.z), ang = Math.atan2(l.x, -l.z);
     // stuck against something: back up and turn the other way
     this.vstuck = Math.abs(v.speed) < 1 && inp.throttle > 0.3 ? (this.vstuck || 0) + dt : 0;
@@ -587,10 +596,23 @@ export class Brain {
     // no way through: everyone out, the gunner stays on the gun
     if (this.vfail >= 4) { this.vfail = 0; this.dest = null; v.aiCd = clock + 90; return park(); }
     if (this.vrev > 0) { this.vrev -= dt; inp.throttle = -1; inp.steer = ang > 0 ? -1 : 1; inp.brake = false; return; }
-    inp.steer = Math.max(-1, Math.min(1, ang * 1.8));
-    const limit = d < 60 ? 7 : Math.abs(ang) > 0.6 ? 7 : 14;
-    inp.throttle = v.speed > limit ? 0 : Math.abs(ang) > 1.4 ? 0.35 : 1 - Math.abs(ang) * 0.4;
-    inp.brake = v.speed > limit + 3;
+    inp.steer = Math.max(-1, Math.min(1, ang * 1.6));
+    // pick a sensible speed: fast on a straight road, slower off it, slow for bends, slower still near the destination or
+    // when there's shooting, and ease off for anyone (or anything) right in front
+    const onRoad = roadDist(v.x, v.z) < 4;
+    let limit = onRoad ? 18 : 11;
+    limit = Math.min(limit, 18 - bend * 9, 18 - Math.abs(ang) * 12);
+    if (d < 90) limit = Math.min(limit, 4 + (d - dest.stop) * 0.2);
+    if (td < 160) limit = Math.min(limit, 8);
+    const fx = -Math.sin(v.yaw), fz = -Math.cos(v.yaw);
+    for (const o of actors) { if (!o.alive || o.veh) continue; const rx = o.p.x - v.x, rz = o.p.z - v.z, ahead = rx * fx + rz * fz, side = Math.abs(rx * fz - rz * fx); if (ahead > 0 && ahead < 14 && side < 2.2 && o.team === v.team) limit = Math.min(limit, ahead < 6 ? 0 : 3); }
+    for (const o of vehicles) { if (o === v) continue; const rx = o.x - v.x, rz = o.z - v.z, ahead = rx * fx + rz * fz, side = Math.abs(rx * fz - rz * fx); if (ahead > 0 && ahead < 16 && side < 3) limit = Math.min(limit, ahead < 8 ? 0 : 3); }
+    // something has been sitting in the way for a while: back off and go round it
+    this.vblock = limit <= 0 ? (this.vblock || 0) + dt : 0;
+    if (this.vblock > 3) { this.vblock = 0; this.vrev = 1.4; this.vroute = null; }
+    limit = Math.max(limit, this.vblock > 0 ? 0 : 2.5);
+    inp.throttle = v.speed > limit ? 0 : Math.min(1, 0.35 + (limit - v.speed) * 0.25);
+    inp.brake = v.speed > limit + 1.5;
   }
 
   // aim at whatever part of the target we can actually see
@@ -710,6 +732,12 @@ function crewPass(initial, passengers) {
       b.ai.board = { v, seat: s, until: clock + 35 }; used[v.team]++;
     }
   }
+}
+// the point a given distance further along a vehicle route from where the vehicle is now
+function alongRoute(R, v, dist) {
+  const P = R.pts; let i = Math.min(R.i, P.length - 1), px = v.x, pz = v.z, left = dist;
+  while (i < P.length) { const q = P[i], s = Math.hypot(q.x - px, q.z - pz); if (s >= left) return { x: px + (q.x - px) / s * left, z: pz + (q.z - pz) / s * left }; left -= s; px = q.x; pz = q.z; i++; }
+  return P[P.length - 1];
 }
 // how deadly a stretch of ground has been for this team, sampled along the way
 function routeDanger(team, ax, az, bx, bz) { let s = 0; for (let k = 1; k <= 5; k++) { const t = k / 6; s += danger(team, ax + (bx - ax) * t, az + (bz - az) * t); } return s / 5; }

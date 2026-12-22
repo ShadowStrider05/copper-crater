@@ -400,8 +400,8 @@ export function updateVehicles(dt, ctl) {
   const L = listenerPos();
   for (const v of vehicles) {
     if (!v.alive) {
+      // wrecks stay where they died for the rest of the match (only the oldest go, past a dozen)
       v.deadT += dt;
-      if (v.deadT > 70) { scene.remove(v.root); disposeTree(v.root); vehicles.splice(vehicles.indexOf(v), 1); }
       continue;
     }
     if (ctl.simulates(v)) {

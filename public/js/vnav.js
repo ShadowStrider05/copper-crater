@@ -34,7 +34,7 @@ function nearestOpen(x, z) {
   return null;
 }
 const N8 = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 1.414], [1, -1, 1.414], [-1, 1, 1.414], [-1, -1, 1.414]];
-export function vehiclePath(sx, sz, tx, tz, maxNodes = 7000) {
+export function vehiclePath(sx, sz, tx, tz, maxNodes = 3500) {
   const s = nearestOpen(sx, sz), t = nearestOpen(tx, tz); if (!s || !t) return null;
   const tk = key(t[0], t[1]);
   const gS = new Map(), from = new Map(), heap = [];
@@ -50,7 +50,7 @@ export function vehiclePath(sx, sz, tx, tz, maxNodes = 7000) {
     for (const [di, dj, c] of N8) {
       const ni = i + di, nj = j + dj; if (!open(ni, nj)) continue;
       if (di && dj && (!open(i + di, j) || !open(i, j + dj))) continue;
-      const nk = key(ni, nj), road = roadDist(ni * G, nj * G) < 4 ? 0.55 : 1;
+      const nk = key(ni, nj), road = roadDist(ni * G, nj * G) < 4 ? 0.35 : 1; // roads are much quicker: keep to them
       const ng = g0 + c * road;
       if (ng < (gS.get(nk) ?? 1e18)) { gS.set(nk, ng); from.set(nk, k); const hh = h(ni, nj); push(ng + hh, nk, ni, nj); if (hh < bestH) { bestH = hh; best = nk; } }
     }

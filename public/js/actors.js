@@ -24,7 +24,7 @@ const box = (p, m, w, h, d, x, y, z) => { const o = new THREE.Mesh(new THREE.Box
 
 function makeBody(team, skin) {
   const tm = teamMats[team], root = new THREE.Group(), hips = new THREE.Group(), torso = new THREE.Group(), head = new THREE.Group();
-  root.add(hips); hips.add(torso); torso.add(head);
+  root.add(hips); hips.add(torso); torso.add(head); root.rotation.order = 'YXZ'; // face first, then tip over: lying down follows the way they face
   hips.position.y = 0.95;
   const legs = [];
   for (const s of [-1, 1]) {
@@ -137,7 +137,7 @@ export function spawnActor(a, x, z, yaw) {
   a.eq = { frag: 2, smoke: 1, bandage: 3, medkit: a.role === 'medic' ? 2 : 1, plate: 2 };
   a.ammo = a.weps.map(w => ({ mag: w.mag, reserve: w.reserve, chambered: true }));
   a.cur = 0;
-  a.body.root.rotation.set(0, 0, 0); a.body.root.visible = !a.isPlayer;
+  a.body.root.rotation.order = 'YXZ'; a.body.root.rotation.set(0, 0, 0); a.body.root.visible = !a.isPlayer;
   a.body.helm.visible = true; a.body.head.visible = true;
   // straighten the body out again after a ragdoll
   a.rag = null; const B = a.body;
