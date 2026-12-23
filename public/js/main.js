@@ -29,6 +29,7 @@ import { rideCall, opsView, setUsing, drawOps, OTYPES, R_USE, R_HOLD, T as OPT, 
 import { initOpsUI, openOpsScreen, closeOpsScreen, opsScreenOpen, updateOpsScreen, opsAnswer, objLine } from './opsui.js';
 import { buildNav } from './nav.js';
 import { updateDestruct } from './destruct.js';
+import { SOPT } from './structs.js';
 import { initAudio, sfx, setVolume, setListener, startAmbience, setMicStyle, setEars, swapSamples } from './audio.js';
 import { updateCrowd, initCrowd } from './crowd.js';
 import { NET, LOBBY_SIZES, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh, netVote, openLobby, closeLobby, lobbyState, lobbyHost, lobbySet, lobbyRemap, lobbyPlan, lobbyLaunch, lobbyListed, lobbyRename, netDrag, opsAct, netOps, myNetId, netActor, netUpdating } from './netgame.js';
@@ -293,12 +294,16 @@ function resume() { cargoMenu = null; menu.style.display = 'none'; playing = tru
 function showTab(t) { if (t === 'play') lobbyLoadoutSync(); document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t)); document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'p-' + t)); if (t === 'loadout') renderLoadout(); if (listening || t === 'settings') { listening = null; renderBinds(); } }
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { sfx('ui'); showTab(b.dataset.t); });
 $('resume').onclick = resume;
-$('goRange').onclick = () => { netOff(); applyLoadout(); startRange(); started = true; equip(ME); hudMode(); resume(); msg(`${MAP.name} · firing range`, 2.5); };
+// buildings break or not: the host's choice for the match (saved with the settings)
+$('destr').value = S.destr === false ? '0' : '1';
+$('destr').onchange = () => { S.destr = $('destr').value === '1'; saveS(); };
+const setDestr = on => { SOPT.on = on !== false; };
+$('goRange').onclick = () => { netOff(); setDestr(S.destr); applyLoadout(); startRange(); started = true; equip(ME); hudMode(); resume(); msg(`${MAP.name} · firing range`, 2.5); };
 $('goTdm').onclick = () => {
   if (isClient()) leave();
   // listed online: open the pre-match lobby instead of starting straight away
   if (!NET.lobby && !launching) return hostLobby({ mode: 'tdm', size: +$('tsize').value, skill: +$('diff').value, limit: +$('limit').value });
-  applyLoadout(); started = true;
+  applyLoadout(); started = true; setDestr(S.destr);
   startTDM({ skill: +$('diff').value, limit: +$('limit').value, teamSize: +$('tsize').value });
   netAfterStart();
   for (const a of actors) if (a !== ME) animate(a, 0.016, 0);
@@ -314,7 +319,7 @@ $('goOps').onclick = () => {
   if (isClient()) leave();
   const cfg = { side: $('oside').value, skill: +$('odiff').value, teamSize: +$('osize').value, diff: $('oobj').value, lives: $('olives').value === 'inf' ? Infinity : +$('olives').value, minutes: +$('otime').value, budget: +$('obudget').value };
   if (!NET.lobby && !launching) return hostLobby({ mode: 'ops', size: cfg.teamSize, skill: cfg.skill, att: cfg.side === 'def' ? 'B' : 'A', diff: cfg.diff, lives: Number.isFinite(cfg.lives) ? cfg.lives : -1, minutes: cfg.minutes, budget: cfg.budget });
-  applyLoadout(); started = true;
+  applyLoadout(); started = true; setDestr(S.destr);
   startOpsMode(cfg);
   netAfterStart();
   hudMode();
@@ -330,7 +335,7 @@ function opsIntro() {
 $('goFront').onclick = () => {
   if (isClient()) leave();
   if (!NET.lobby && !launching) return hostLobby({ mode: 'front', size: +$('fsize').value, skill: +$('fdiff').value, att: $('fside').value === 'def' ? 'B' : 'A' });
-  applyLoadout(); started = true;
+  applyLoadout(); started = true; setDestr(S.destr);
   startFront({ side: $('fside').value, skill: +$('fdiff').value, teamSize: +$('fsize').value });
   netAfterStart();
   hudMode();
@@ -1459,7 +1464,7 @@ let launching = false, lastLobby = null, lobbyView = null;
 const TN = t => TEAMS[t]?.name || t;
 function hostLobby(s) {
   if (mapLoading) { msg('Wait for the map to finish loading', 2); return; }
-  lastLobby = { ...(lastLobby || {}), ...s };
+  lastLobby = { ...(lastLobby || {}), destr: S.destr !== false, ...s };
   openLobby(lastLobby, S.pname || 'Player', S.mname, onlineOK && !!S.listed);
   started = false; pause(); showLobby(lobbyState('host'));
 }
@@ -1499,6 +1504,7 @@ function showLobby(st) {
       <label>Starting budget (both teams)<select id="lbBudget" ${dis}>${BUDGETS.map(n => opt(n, n, s.budget)).join('')}</select></label>` : ''}
       <label>Teams<select id="lbTeams" ${dis}>${opt('choose', 'Players pick their team', s.teams)}${opt('random', 'Random teams', s.teams)}</select></label>
       <label>Empty places<select id="lbBots" ${dis}>${opt('1', 'Filled with bots', s.bots ? 1 : 0)}${opt('0', 'Left empty (players only)', s.bots ? 1 : 0)}</select></label>
+      <label>Buildings<select id="lbDestr" ${dis}>${opt('1', 'Break under fire', s.destr === false ? 0 : 1)}${opt('0', "Can't be damaged", s.destr === false ? 0 : 1)}</select></label>
     </div>
     <div class="teams">${col('A')}${col('B')}${col('auto')}</div>
     <div class="row">
@@ -1520,6 +1526,7 @@ function showLobby(st) {
     bind('lbAtt', v => { lastLobby.att = v; lobbyHost({ att: v }); });
     bind('lbTeams', v => { lastLobby.teams = v; lobbyHost({ teams: v }); });
     bind('lbBots', v => { lastLobby.bots = v === '1'; lobbyHost({ bots: v === '1' }); });
+    bind('lbDestr', v => { lastLobby.destr = v === '1'; S.destr = v === '1'; saveS(); if ($('destr')) $('destr').value = v; lobbyHost({ destr: v === '1' }); });
     bind('lbDiff', v => { const d = DIFFS[v]; lastLobby.diff = v; lastLobby.lives = d.lives; lobbyHost({ diff: v, lives: d.lives }); });
     bind('lbLives', v => { lastLobby.lives = +v; lobbyHost({ lives: +v }); });
     bind('lbTime', v => { lastLobby.minutes = +v; lobbyHost({ minutes: +v }); });
@@ -1546,7 +1553,7 @@ function launchFromLobby() {
   if (!s.bots) { const n = { A: 0, B: 0 }; for (const t of plan.team.values()) n[t]++; if (!n.A || !n.B) { msg('With bots off, each team needs at least one player', 3); return; } }
   launching = true;
   try {
-    applyLoadout(); started = true;
+    applyLoadout(); started = true; setDestr(s.destr);
     if (s.mode === 'ops') startOpsMode({ attTeam: s.att, skill: s.skill, teamSize: s.size, hostTeam: plan.hostTeam, diff: s.diff, lives: s.lives === -1 ? Infinity : s.lives, minutes: s.minutes, budget: s.budget });
     else if (s.mode === 'front') startFront({ attTeam: s.att, skill: s.skill, teamSize: s.size, hostTeam: plan.hostTeam });
     else startTDM({ skill: s.skill, limit: s.limit, teamSize: s.size, hostTeam: plan.hostTeam });

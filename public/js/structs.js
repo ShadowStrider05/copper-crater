@@ -15,6 +15,7 @@ import { heightAt } from './terrain.js';
 import { patchNav } from './nav.js';
 
 export const BLD = [];             // every building on the map
+export const SOPT = { on: true };  // the host's match setting: buildings break (true) or can't be damaged
 export const SH = { onChange: null, onReset: null, onClear: null, onEvent: null, onCrush: null }; // destruct.js (drawing, debris), netgame.js (events), mode.js (crush damage)
 const LOG = [];                    // events applied since the match began, in order
 let open = null;
@@ -61,6 +62,7 @@ export function structPower(R, D, kind, hand) {
 const r2 = v => Math.round(v * 100) / 100, r1 = v => Math.round(v * 10) / 10;
 // the host (or an offline game) calls this for every blast; returns what changed, or null
 export function structBlast(x, y, z, R, D, kind, hand) {
+  if (!SOPT.on) return null;
   const { rs, s } = structPower(R, D, kind, hand);
   if (s < 5) return null;
   const e = [r2(x), r2(y), r2(z), r1(rs), r1(s)];
@@ -69,7 +71,7 @@ export function structBlast(x, y, z, R, D, kind, hand) {
 }
 // a heavy round (.50 cal, .338) straight into a building's box at (x, y, z): [ 'h', building, piece, damage ]
 export function structHit(box, x, y, z, dmg) {
-  const b = box?.bld; if (!b || box.base || box.rubble || dmg < 1) return null;
+  const b = box?.bld; if (!SOPT.on || !b || box.base || box.rubble || dmg < 1) return null;
   if (!box.cell && (b.cells || dmg < 20)) return null;
   if (!b.cells) materialize(b);
   let c = box.cell; if (!c) { let bd = 1e9; for (const q of b.cells) if (q.part === box && q.alive) { const d = boxDist(q, x, y, z); if (d < bd) { bd = d; c = q; } } }
