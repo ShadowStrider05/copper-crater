@@ -7,7 +7,7 @@ import { actors, makeActor, spawnActor, setLoadout, hooks, NETF, defaultLoadout,
 import { bhooks, fireBullet } from './bullets.js';
 import { thooks, throwNade, fireRocket } from './throwables.js';
 import { GAME, startNetClient, spawnRemote, placeRally, refreshLeader as frontLeader, castVote, startRange, ATT_LIVES, DEF_LIVES, HOLD, respawnAt, refreshCommanders } from './mode.js';
-import { opsView, setUsing, placeSpawn, removeSpawn, callJeep, callJet, callDrop, toggleOfficer, syncClientWorld, clearClientOps, redeploy, callArty, rideCall, addMark, removeMark, relayMark, approveReq } from './ops.js';
+import { opsView, setUsing, placeSpawn, removeSpawn, callJeep, callJet, callDrop, toggleOfficer, syncClientWorld, clearClientOps, redeploy, callArty, rideCall, addMark, removeMark, relayMark, approveReq, callOsprey } from './ops.js';
 import { setPointState, makeRallyMesh, removeMesh } from './objviz.js';
 import { MAPID, MAP } from './terrain.js';
 import { aiCfg, panOf } from './ai.js';
@@ -57,6 +57,7 @@ export function opsAct(a, m) {
     case 'unmark': return removeMark(a, m.id | 0);
     case 'relay': return relayMark(a, m.id | 0);
     case 'approve': return approveReq(a, m.id | 0, m.how === 'drop' ? 'drop' : 'jeep');
+    case 'osprey': return callOsprey(a);
   }
   return 'Unknown order';
 }

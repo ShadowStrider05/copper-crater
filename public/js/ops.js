@@ -3,7 +3,7 @@
 // budget the host sets, who appoints officers, calls in 4x4s and supply drops, and (with the officers) sets up spawn
 // points that the enemy can shoot, blow up or dismantle. The host runs all of this; joiners get a view of their own side.
 import { orderJet, JET_DELAY, jets, jetsOnOrder } from './aircraft.js';
-import { aboard } from './osprey.js';
+import { aboard, freeOsprey, landingSpot, ospreyPickup, pickupHooks } from './osprey.js';
 import * as THREE from 'three';
 import { actors, makeActor, kill, NETF, chestPos, spawnActor } from './actors.js';
 import { Brain, aiCfg, aiClock } from './ai.js';
@@ -723,6 +723,22 @@ export function rideCall(a) {
   radio(a.team, drv.name, `${a.name}, on my way to you`);
   return `${drv.name} is coming for you`;
 }
+// any soldier: call the side's Osprey to come and pick you up. It flies itself (nobody in the seat), lands nearby with
+// the ramp toward you and waits about two and a half minutes with the ramp down; take the pilot's seat to fly it
+export function callOsprey(a) {
+  if (!O) return 'No operation running';
+  if (!a.alive || a.downed > 0) return 'Not now';
+  if (a.jet || a.p.ob) return a.jet?.spec.tilt || a.p.ob ? 'You are already in the Osprey' : 'Not from an aircraft';
+  if (a.veh) return 'Get out of the vehicle first';
+  const t = a.team, busy = jets.find(j => j.alive && j.team === t && j.call && j.call.by !== a && j.call.by?.alive);
+  const j = freeOsprey(t, a.p.x, a.p.z, a);
+  if (!j) return busy ? `The Osprey is already on its way to ${busy.call.by.name}` : jets.some(q => q.alive && q.team === t && q.spec.tilt) ? 'Somebody is flying the Osprey' : 'Your side has no Osprey: the commander can order one';
+  const spot = landingSpot(a.p.x, a.p.z); if (!spot) return 'Nowhere flat and open for the Osprey to land near you';
+  const eta = ospreyPickup(j, a, spot);
+  radio(t, a.name, `Need an Osprey pickup at ${placeName(a.p.x, a.p.z)}`); radio(t, 'Osprey', `${a.name}, on our way, about ${eta} s`);
+  return `The Osprey is coming for you: about ${eta} s. It lands close by with the ramp toward you`;
+}
+pickupHooks.landed = (j, k) => { if (O) radio(j.team, 'Osprey', `${k.by?.name || 'Pickup'}, we're down at ${placeName(k.x, k.z)}, ramp down. Get aboard`); };
 // the Osprey's pilot on the radio: on the ground with the ramp down, soldiers nearby come aboard (up to the seats
 // free); landed again, everyone out; in the air with the ramp down, the green light: they jump one after another
 function ospreyCall(a, j) {

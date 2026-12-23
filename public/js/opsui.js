@@ -91,6 +91,7 @@ function render() {
   if (mode === 'command' && me().alive) {
     const L = spawnList(V);
     h += `<h4>Redeploy</h4><div class="tools">${L.map((o, i) => `<button data-rd="${i}">${esc(o.name)}</button>`).join('')}</div><div class="note">Moves you to a spawn point without using a life: out of danger, stand still for 10 s.</div>`;
+    if (fieldOf(me().team)) h += `<h4>Osprey pickup</h4><div class="tools"><button data-osp="1">Call the Osprey to me</button></div><div class="note">Your side's Osprey flies itself to you, lands close by with the ramp toward you and waits with the ramp down. Walk aboard, or take the pilot's seat to fly it. Or press ${C.kn('osprey')} anywhere.</div>`;
   }
   if (canSpawn || isCmd) {
     h += `<h4>Orders</h4><div class="tools">
@@ -126,6 +127,7 @@ function render() {
     <div class="note">${note}</div><button id="cmdClose">${mode === 'respawn' ? 'Close (watch)' : `Back to the fight (${esc(C.kn('command'))} or Esc)`}</button>`;
   side.innerHTML = h;
   side.querySelectorAll('[data-jet]').forEach(b => b.onclick = () => { act({ a: 'jet', type: b.dataset.jet }); });
+  side.querySelectorAll('[data-osp]').forEach(b => b.onclick = () => { act({ a: 'osprey' }); });
   side.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { tool = tool === b.dataset.t ? 'none' : b.dataset.t; note = ''; render(); });
   side.querySelectorAll('[data-sp]').forEach(b => b.onclick = () => C.respawn(+b.dataset.sp));
   side.querySelectorAll('[data-rq]').forEach(b => b.onclick = () => act({ a: 'approve', id: +b.dataset.rq, how: b.dataset.how }));

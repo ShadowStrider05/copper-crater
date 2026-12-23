@@ -134,7 +134,7 @@ export const agl = j => j.y - Math.max(heightAt(j.x, j.z), WATER);
 export const speedOf = j => j.vel.length();
 function place(j) {
   j.root.position.set(j.x, j.y, j.z); j.root.quaternion.copy(j.q);
-  j.gearMesh.visible = j.gear; if (j.stowed) j.stowed.visible = !j.gear; j.crew.visible = !!j.pilot && j.alive && !j.inCockpit;
+  j.gearMesh.visible = j.gear; if (j.stowed) j.stowed.visible = !j.gear; j.crew.visible = (!!j.pilot || !!j.call || !!j.callVis) && j.alive && !j.inCockpit;
   const ab = j.alive && j.throttle > 0.95 ? 1 : 0; j.flame.material.opacity = ab * (0.55 + Math.random() * 0.2); j.flame.scale.set(1, 0.8 + Math.random() * 0.3, 1);
 }
 

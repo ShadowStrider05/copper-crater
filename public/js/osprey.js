@@ -9,8 +9,8 @@
 // The rotors reach 5.8 m out: with the nacelles below 60° they hit the ground long before the wheels do.
 import * as THREE from 'three';
 import { scene } from './world.js';
-import { heightAt, WATER } from './terrain.js';
-import { segment } from './collide.js';
+import { heightAt, WATER, PLAYX, PLAYZ } from './terrain.js';
+import { segment, isFree } from './collide.js';
 import { actors } from './actors.js';
 import { puff } from './fx.js';
 import { CAB, NAC, ROTOR_R, HUB, poseV22 } from './v22model.js';
@@ -42,14 +42,69 @@ function autopilot(j, dt) {
   if (j.auto > 90 && !j.pilot && heightAt(j.x, j.z) > WATER + 0.5) { c.up = -0.45; } // nobody coming back: let it down gently (not into the water)
   else c.up = clamp((j.holdY - j.y) * 0.25, -0.8, 0.8);
 }
+// ---------- called in for a pickup: it flies itself to a clear spot near whoever called, lands with its tail (and
+// ramp) toward them, lowers the ramp and waits. Anyone who takes the pilot's seat takes it over.
+export const pickupHooks = { landed: null }; // ops.js: the radio call when it's down
+// a flat, dry, open spot 18 to 70 m from (cx, cz), facing so the ramp points back at (cx, cz)
+export function landingSpot(cx, cz) {
+  const flat = (x, z) => { const h = heightAt(x, z); if (h < WATER + 0.6) return null; let lo = h, hi = h; for (const [ox, oz] of [[9, 0], [-9, 0], [0, 10], [0, -10], [7, 7], [-7, -7], [7, -7], [-7, 7]]) { const q = heightAt(x + ox, z + oz); lo = Math.min(lo, q); hi = Math.max(hi, q); if (q < WATER + 0.3) return null; } return hi - lo < 1.4 ? h : null; };
+  for (let r = 18; r <= 70; r += 6) {
+    const n = Math.round(r / 3);
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + r * 0.37, x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
+      if (Math.abs(x) > PLAYX - 30 || Math.abs(z) > PLAYZ - 30) continue;
+      const h = flat(x, z); if (h === null) continue;
+      if (!isFree(x, z, 10, h - 1, h + 40)) continue;
+      return { x, z, face: Math.atan2(-(x - cx), -(z - cz)) };
+    }
+  }
+  return null;
+}
+// the team's Osprey that can come: alive, nobody flying it, nearest first
+export function freeOsprey(team, x, z, by = null) { return jets.filter(j => isTilt(j) && j.alive && j.team === team && !j.pilot && !(j.call && j.call.by !== by && j.call.by?.alive)).sort((p, q) => Math.hypot(p.x - x, p.z - z) - Math.hypot(q.x - x, q.z - z))[0] || null; }
+export function ospreyPickup(j, by, spot) {
+  j.call = { x: spot.x, z: spot.z, face: spot.face, by, phase: j.onGround ? 'start' : 'cruise', t: 0 }; j.hold = false; j.jumpCall = false;
+  return Math.round((j.onGround ? 12 : 0) + Math.hypot(j.x - spot.x, j.z - spot.z) / 55 + 20);
+}
+function callPilot(j, dt) {
+  const k = j.call, c = j.ctl, dx = k.x - j.x, dz = k.z - j.z, d = Math.hypot(dx, dz);
+  c.pitch = c.roll = 0; c.brake = false;
+  if (j.onGround) {
+    c.fwd = c.side = c.yaw = 0; j.nacT = 90;
+    if (k.phase === 'land' || k.phase === 'wait') { // down at the pickup: ramp down, rotors turning, wait a while
+      if (k.phase === 'land') { k.phase = 'wait'; k.t = 0; pickupHooks.landed?.(j, k); }
+      j.rampOpen = true; c.up = 0; k.t += dt; if (k.t > 150) j.call = null; return;
+    }
+    // at the start (the airfield, or wherever it was left): ramp up, rotors up to speed, then up
+    j.rampOpen = false; c.up = j.rpm > 0.95 && j.ramp > CAB.rampUp - 0.05 ? 1 : 0; if (c.up > 0) k.phase = 'cruise'; return;
+  }
+  j.rampOpen = false;
+  const cy = Math.cos(j.yawA), sy = Math.sin(j.yawA), vf = -(j.vel.x * sy + j.vel.z * cy), vs = j.vel.x * cy - j.vel.z * sy;
+  const here = Math.max(heightAt(j.x, j.z), WATER);
+  // the highest ground on the way (so it clears the hills), and how fast to go: slowing down for the spot
+  let hi = here; if (d > 1) for (let s = 40; s <= 440; s += 40) { const t = Math.min(s, d); hi = Math.max(hi, heightAt(j.x + dx / d * t, j.z + dz / d * t), WATER); if (t === d) break; }
+  if (k.phase === 'cruise' && d < 7 && Math.hypot(j.vel.x, j.vel.z) < 2.5) k.phase = 'land';
+  const vT = k.phase === 'land' ? 0 : Math.min(64, d * 0.13), wx = d > 0.5 ? dx / d * vT : 0, wz = d > 0.5 ? dz / d * vT : 0;
+  const vfT = -(wx * sy + wz * cy), vsT = wx * cy - wz * sy;
+  c.fwd = clamp((vfT - vf) * 0.16, -1, 1); c.side = clamp((vsT - vs) * 0.2, -1, 1);
+  const yawT = d > 30 ? Math.atan2(-dx, -dz) : k.face, err = wrap(yawT - j.yawA);
+  c.yaw = clamp(-err * 1.3, -1, 1);
+  j.nacT = Math.abs(err) > 0.35 ? 90 : vT > 45 ? 58 : vT > 22 ? 72 : 90;
+  if (k.phase === 'land') { const a = j.y - GEAR_H - here; c.up = a > 14 ? -0.65 : a > 4 ? -0.35 : -0.22; }
+  else c.up = clamp((hi + (d < 220 ? 30 : 70) + GEAR_H - j.y) * 0.1, -0.7, 1);
+}
 // one step of flight; returns 'crash' or 'land' like the jets' fly()
 export function tiltFly(j, dt) {
   const c = j.ctl, flown = !!j.pilot || j.hold || !j.onGround;
   // engines: running while someone flies it or it's in the air; the rotors spool up over about nine seconds
-  j.rpm = clamp(j.rpm + ((j.pilot || !j.onGround || j.hold) && j.alive ? RPM_UP : -RPM_DN) * dt, 0, 1);
-  if (!j.pilot && !j.onGround && !j.hold) { j.hold = true; j.holdY = j.y; }
-  j.auto = j.pilot ? 0 : j.auto + dt;
-  if (j.hold) autopilot(j, dt);
+  if (j.call && (j.pilot || !j.alive)) j.call = null; // someone took the seat: it's theirs
+  j.rpm = clamp(j.rpm + ((j.pilot || !j.onGround || j.hold || j.call) && j.alive ? RPM_UP : -RPM_DN) * dt, 0, 1);
+  if (j.call) { j.hold = false; callPilot(j, dt); }
+  else {
+    if (!j.pilot && !j.onGround && !j.hold) { j.hold = true; j.holdY = j.y; }
+    j.auto = j.pilot ? 0 : j.auto + dt;
+    if (j.hold) autopilot(j, dt);
+  }
   // nacelles toward their target
   j.nac += clamp(j.nacT - j.nac, -NAC_RATE * dt, NAC_RATE * dt);
   j.turn += j.rpm * (j.nac > 45 ? 41.6 : 34.9) * dt; // 397 / 333 rpm
@@ -289,10 +344,10 @@ export const fallHeight = p => p.y - Math.max(heightAt(p.x, p.z), WATER);
 export const canOpenChute = p => !p.ob && p.para !== 2 && !p.onGround && p.vy < -4 && fallHeight(p) > 12;
 
 // ---------- network: what the host adds for each Osprey, and what the pilot's computer adds
-export const packTilt = j => [Math.round(j.nac * 10) / 10, (j.rampOpen ? 1 : 0) | (j.hold ? 2 : 0), Math.round(j.rpm * 100), Math.round(j.yawA * 1000) / 1000];
+export const packTilt = j => [Math.round(j.nac * 10) / 10, (j.rampOpen ? 1 : 0) | (j.hold ? 2 : 0) | (j.call ? 4 : 0), Math.round(j.rpm * 100), Math.round(j.yawA * 1000) / 1000];
 export function applyTilt(j, e, mine) {
   if (!Array.isArray(e)) return;
-  j.rampOpen = !!(e[1] & 1);
+  j.rampOpen = !!(e[1] & 1); j.callVis = !!(e[1] & 4);
   if (!mine) { j.nac = +e[0] || 0; j.nacT = j.nac; j.hold = !!(e[1] & 2); j.rpm = (+e[2] || 0) / 100; }
 }
 export const tiltState = j => [Math.round(j.nac * 10) / 10, j.hold ? 1 : 0, Math.round(j.rpm * 100), Math.round(j.yawA * 1000) / 1000, Math.round(j.pitchA * 1000) / 1000, Math.round(j.rollA * 1000) / 1000];

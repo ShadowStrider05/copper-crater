@@ -176,6 +176,7 @@ const FOOT_ACTIONS = [
   ['command', 'Command map · objectives, orders, respawn (Operations)', ['KeyJ']],
   ['drag', 'Drag a downed teammate (press again to let go)', ['KeyY']],
   ['radio', 'Radio: call riders into your 4x4 · everyone out · ask for a pickup', ['KeyK']],
+  ['osprey', 'Call the Osprey to pick you up (Operations)', ['KeyO']],
 ];
 const CAR_ACTIONS = [
   ['cFwd', 'Drive forward', ['KeyW']], ['cBack', 'Brake · reverse', ['KeyS']], ['cLeft', 'Steer left', ['KeyA']], ['cRight', 'Steer right', ['KeyD']],
@@ -274,7 +275,7 @@ function renderControls() {
   const e = r(['oFwd', 'oLeft', 'oBack', 'oRight'].map(kn).join(' '), 'Osprey, nacelles up: move like a helicopter · forward: fly like a jet') + r(`Mouse · ${kn('oYawL')} / ${kn('oYawR')}`, 'Osprey: turn (it turns to where you look)')
     + r(`${kn('oUp')} / ${kn('oDown')}`, 'Osprey: climb / descend (it holds its height) · nacelles forward: throttle') + r(`${kn('oNacF')} / ${kn('oNacB')} or wheel`, 'Osprey: nacelles forward / up (60 m/s to fly on the wing)')
     + r(knAll('oHover'), 'Osprey: hover hold') + r(knAll('oRamp'), 'Osprey: ramp up / down') + r(`${kn('oView')} / ${kn('oLook')}`, 'Osprey: cockpit view / look around') + r(knAll('oOut'), 'Osprey: leave the seat and walk around inside')
-    + r(knAll('use'), 'Inside: the ramp switch at the back · the pilot\'s seat · the crew door (landed)') + r(knAll('use'), 'Falling: open your parachute (W/S faster / slower, the mouse steers)');
+    + r(knAll('use'), 'Inside: the ramp switch at the back · the pilot\'s seat · the crew door (landed)') + r(knAll('use'), 'Falling: open your parachute (W/S faster / slower, the mouse steers)') + r(knAll('osprey'), 'Operations: call the Osprey to pick you up (it lands by you, ramp down)');
   $('ctrl').innerHTML = `<table>${a}</table><table>${b}</table><table>${c}</table><table>${d}</table><table>${e}</table>`;
 }
 $('bindReset').onclick = () => { resetKB(); saveKB(); listening = null; sfx('ui'); renderBinds('All keys are back to their defaults.'); };
@@ -1285,6 +1286,7 @@ function frameBody(now) {
         if (rt.reviveT >= 4) { rt.reviveT = 0; rt.stabSent = false; revive(rt, ME); ME.reviving = null; }
       }
       else { if (ME.reviving) { ME.reviving.reviveT = 0; ME.reviving.stabSent = false; } ME.reviving = null; }
+      if (KP('osprey') && GAME.mode === 'ops' && !ME.jet) { if (isClient()) netOps({ a: 'osprey' }); else msg(opsAct(ME, { a: 'osprey' }), 3); }
       if (KP('radio') && GAME.mode !== 'range') { if (isClient()) NET.peer?.send({ t: 'ride' }); else msg(rideCall(ME), 2.5); }
       if (KP('rally') && GAME.mode === 'front') { const r = placeRally(ME); if (r) msg(r, 1.6); }
       // get in a vehicle with F (reviving a teammate comes first)
