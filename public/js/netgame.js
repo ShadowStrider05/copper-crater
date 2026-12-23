@@ -186,9 +186,9 @@ function hostMsg(rec, m) {
     }
     case 'fire': {
       if (!a.alive || a.downed > 0) return;
-      const w = m.s === 9 ? (a.veh?.seat === 1 ? a.veh.v.mg.w : null) : a.weps[m.s | 0], o = V(m.o), d = unit(m.d); if (!w || w.launcher || !d) return;
+      const w = m.s === 9 ? (a.veh?.seat === 1 ? a.veh.v.mg.w : null) : m.s === 8 ? (a.p.ob?.gun ? a.p.ob.j.rgW : null) : a.weps[m.s | 0], o = V(m.o), d = unit(m.d); if (!w || w.launcher || !d) return;
       if (o.distanceTo(new THREE.Vector3(a.p.x, a.p.y + 1.2, a.p.z)) > 4) return;
-      if (m.s !== 9) a.cur = m.s | 0; a.fireT = 0.7; NET.stats.fire++;
+      if (m.s !== 9 && m.s !== 8) a.cur = m.s | 0; a.fireT = 0.7; NET.stats.fire++;
       fireBullet(a, o, d, w, { tracer: !!m.tr });
       const L = aiCfg.listener; if (L) { const ld = Math.hypot(L.x - o.x, L.z - o.z); sfx('shot', { cal: w.def.cal, wid: w.id, loud: w.loud, dist: Math.max(1, ld), delay: ld / 343, at: o, pistol: !!w.def.pistol }); }
       return;
@@ -273,14 +273,14 @@ function packActor(a) {
     (a.alive ? 1 : 0) | (a.downed > 0 ? 2 : 0) | (p.sprinting ? 4 : 0) | (Math.max(0, STANCES.indexOf(p.stance)) << 3), a.cur | 0, ...aboardOf(p)];
 }
 // someone aboard an Osprey: which one, where in its cabin (local metres), and whether they're falling or under a canopy
-const aboardOf = p => p.ob ? [p.ob.j.id, r2(p.ob.x), r2(p.ob.y), r2(p.ob.z), p.para | 0, p.ob.sat ? p.ob.seat ?? -1 : -1] : [0, 0, 0, 0, p.para | 0, -1];
+const aboardOf = p => p.ob ? [p.ob.j.id, r2(p.ob.x), r2(p.ob.y), r2(p.ob.z), p.para | 0, p.ob.gun ? -2 : p.ob.sat ? p.ob.seat ?? -1 : -1] : [0, 0, 0, 0, p.para | 0, -1]; // -2: on the ramp gun
 function setAboard(a, s, i) {
   const id = s[i] | 0, p = a.p; p.para = (s[i + 4] | 0) === 2 ? 2 : (s[i + 4] | 0) === 1 ? 1 : 0;
   if (!id) { p.ob = null; return; }
   const j = jets.find(q => q.id === id && q.spec.tilt && q.alive); if (!j) { p.ob = null; return; }
-  const seat = (s[i + 5] | 0) >= 0 ? s[i + 5] | 0 : null;
+  const sv = s[i + 5] | 0, seat = sv >= 0 ? sv : null;
   if (!p.ob || p.ob.j !== j) p.ob = { j, x: 0, y: 0, z: 0, vx: 0, vz: 0, vy: 0, seat, yawJ: j.yawA };
-  p.ob.x = num(s[i + 1]); p.ob.y = num(s[i + 2]); p.ob.z = num(s[i + 3]); p.ob.seat = seat; p.ob.sat = seat !== null; obWorld(a);
+  p.ob.x = num(s[i + 1]); p.ob.y = num(s[i + 2]); p.ob.z = num(s[i + 3]); p.ob.seat = seat; p.ob.sat = seat !== null; p.ob.gun = sv === -2; obWorld(a);
 }
 function gameState() {
   const F = GAME.front;
@@ -432,7 +432,7 @@ function snapshot(m) {
   // other people's shots: fly them here too, for tracers, impacts and cracks
   for (const s of m.S || []) {
     const a = puppets.get(s[0]); if (!a) continue;
-    const w = s[7] === 9 ? a.veh?.v.mg.w : s[7] >= 10 ? gunWeapon : a.weps[s[7] | 0]; if (!w || w.launcher) continue;
+    const w = s[7] === 9 ? a.veh?.v.mg.w : s[7] === 8 ? a.p.ob?.j?.rgW : s[7] >= 10 ? gunWeapon : a.weps[s[7] | 0]; if (!w || w.launcher) continue;
     if (s[7] >= 10) { const o = V([s[1], s[2], s[3]]), d = unit([s[4], s[5], s[6]]); if (d) fireBullet(a, o, d, w, { tracer: !!s[8], he: s[7] === 11 }); continue; }
     const o = V([s[1], s[2], s[3]]), d = unit([s[4], s[5], s[6]]); if (!d) continue;
     fireBullet(a, o, d, w, { tracer: !!s[8] }); a.fireT = 0.7;
@@ -565,7 +565,7 @@ function installHooks() {
       else if (NET.role === 'host' && NET.peers.length) shotQ.push([s.id, r3(o.x), r3(o.y), r3(o.z), r3(d.x), r3(d.y), r3(d.z), opts?.he ? 11 : 10, opts?.tracer ? 1 : 0]);
       return;
     }
-    const slot = w === s.veh?.v.mg.w ? 9 : s.weps.indexOf(w);
+    const slot = w === s.veh?.v.mg.w ? 9 : w === s.p?.ob?.j?.rgW ? 8 : s.weps.indexOf(w);
     if (NET.role === 'client' && s === ME) NET.peer.send({ t: 'fire', o: arr(o), d: arr(d), s: slot, tr: opts?.tracer ? 1 : 0 });
     else if (NET.role === 'host' && NET.peers.length) shotQ.push([s.id, r3(o.x), r3(o.y), r3(o.z), r3(d.x), r3(d.y), r3(d.z), slot, opts?.tracer ? 1 : (s.ai ? 1 : 0)]);
   };

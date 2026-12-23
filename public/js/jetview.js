@@ -10,7 +10,7 @@ import { sfx, jetEars } from './audio.js';
 import { actors } from './actors.js';
 import { vehicles } from './vehicles.js';
 
-export const VIEW = { cockpit: false, pod: false, ir: false, zoomed: false, free: null, hidden: null, podYaw: 0, podPitch: -0.6, zoom: 1, aim: new THREE.Vector3(0, 0, -1), saved: null, rearmT: 0, ejectT: 0, hintT: 0, spiT: 0, lastR: false, warnT: 0 };
+export const VIEW = { oKeys: (() => { try { return localStorage.getItem('ccOspreyKeys') !== '0'; } catch { return true; } })(), cockpit: false, pod: false, ir: false, zoomed: false, free: null, hidden: null, podYaw: 0, podPitch: -0.6, zoom: 1, aim: new THREE.Vector3(0, 0, -1), saved: null, rearmT: 0, ejectT: 0, hintT: 0, spiT: 0, lastR: false, warnT: 0 };
 const ZOOMS = [2, 5, 12, 30];
 const dirOf = (yaw, pitch, o = new THREE.Vector3()) => o.set(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
 export function enteredJet(P, j) {
@@ -178,6 +178,7 @@ function ospreyControls(j, dt, io) {
   if (kp('oHover')) { j.hold = !j.hold; if (j.hold) j.holdY = j.y; jcfg.msg(j.hold ? `Hover hold: slowing to a hover · ${key('oOut')} to leave the seat` : 'Hover hold off', 1.6); sfx('ui'); }
   if (kp('oRamp')) { const opening = !j.rampOpen; if (io.client) jcfg.send?.({ t: 'jet', a: 'ramp' }); else j.rampOpen = opening; jcfg.msg(opening ? 'Ramp going down' : 'Ramp going up', 1.2); sfx('ui'); }
   if (kp('oView')) VIEW.cockpit = !VIEW.cockpit;
+  if (kp('oKeys')) { VIEW.oKeys = VIEW.oKeys === false; try { localStorage.setItem('ccOspreyKeys', VIEW.oKeys ? '1' : '0'); } catch { /* private mode */ } }
   for (const [code, kind, left] of [['oFlare', 'flare', 'flares']]) if (kd(code) && ((VIEW[kind + 'T'] = (VIEW[kind + 'T'] ?? 0) - dt) <= 0 || kp(code))) { VIEW[kind + 'T'] = 0.4; if (j[left] <= 0) { if (kp(code)) jcfg.msg(`No ${left} left`, 1); } else if (io.client) jcfg.send?.({ t: 'jet', a: kind }); else dropFlares(j); }
   if (io.mouseR && !VIEW.lastR) VIEW.zoomed = !VIEW.zoomed; VIEW.lastR = io.mouseR;
   // hold C: look around without steering
@@ -483,10 +484,26 @@ function drawOspreyHud(j, camera, dt, me) {
   if (!j.onGround && alt < 30 && j.vel.y < -6) warn.push('SINK RATE');
   if (j.warn > 0) warn.push('MISSILE');
   x.font = '700 17px ui-monospace, Menlo, Consolas, monospace'; warn.forEach((t, i) => { x.fillStyle = t === 'MISSILE' || t === 'SINK RATE' ? RED : AMB; txt(t, W / 2, H / 2 - 120 - i * 26, 'center'); }); x.fillStyle = G;
-  // the keys, for the first seconds in the seat
-  VIEW.hintT = Math.max(0, (VIEW.hintT || 0) - dt);
-  if (VIEW.hintT > 0) { x.font = '600 13px ui-monospace, Menlo, Consolas, monospace'; x.globalAlpha = Math.min(1, VIEW.hintT / 2);
-    [`${key('oUp')}/${key('oDown')} climb/descend (nacelles forward: throttle) · ${key('oFwd')}${key('oLeft')}${key('oBack')}${key('oRight')} move · mouse or ${key('oYawL')}/${key('oYawR')} turn`,
-      `${key('oNacF')}/${key('oNacB')} or the wheel: nacelles forward/up · ${key('oHover')} hover hold · ${key('oRamp')} ramp · ${key('oView')} cockpit · ${key('oOut')} leave the seat`].forEach((t, i) => txt(t, W / 2, H - 70 + i * 20, 'center'));
-    x.globalAlpha = 1; }
+  // the keys: a list on the left (I hides it), and a tip for what to do next
+  if (VIEW.oKeys !== false) {
+    const L = [['OSPREY KEYS', `${key('oKeys')} hides`],
+      [`${key('oNacF')} / ${key('oNacB')}`, 'tilt rotors forward / up'], ['wheel', 'tilt rotors 15° a step'],
+      [`${key('oUp')} / ${key('oDown')}`, h > 0.5 ? 'climb / descend' : 'throttle up / down'],
+      [`${key('oFwd')}${key('oLeft')}${key('oBack')}${key('oRight')}`, h > 0.5 ? 'move fwd / left / back / right' : 'nose down / roll / nose up'],
+      [`mouse, ${key('oYawL')} / ${key('oYawR')}`, 'turn'], [key('oHover'), 'hover hold (stops it)'], [key('oRamp'), 'ramp up / down'],
+      [key('oOut'), 'leave seat, walk the cabin'], [`${key('oView')} / ${key('oLook')}`, 'cockpit view / look around'], [key('oFlare'), 'flares']];
+    x.font = '600 13px ui-monospace, Menlo, Consolas, monospace'; const top = H / 2 - L.length * 10 - 30, lh = 19;
+    x.fillStyle = 'rgba(0,0,0,0.38)'; x.shadowBlur = 0; x.fillRect(14, top - 14, 300, L.length * lh + 10); x.shadowBlur = 3;
+    L.forEach(([k, t], i) => { x.fillStyle = i ? AMB : G; txt(k, 24, top + i * lh); x.fillStyle = G; txt(t, 120, top + i * lh); });
+    x.fillStyle = G;
+  }
+  { // what to do next
+    let tip = '';
+    if (j.onGround && j.rpm < 0.92) tip = 'Rotors spooling up…';
+    else if (j.onGround) tip = `Hold ${key('oUp')} to lift off`;
+    else if (j.hold) tip = `Hover hold: ${key('oOut')} to leave the seat and walk the cabin · any flight key takes over`;
+    else if (h > 0.5 && fwdSpeed(j) < 25 && alt > 15) tip = `Faster: hold ${key('oNacF')} to tilt the rotors forward and fly on the wing above 60 m/s`;
+    else if (h < 0.4) tip = `To slow down or land: hold ${key('oNacB')} to tilt the rotors back up`;
+    if (tip) { x.font = '600 14px ui-monospace, Menlo, Consolas, monospace'; txt(tip, W / 2, H - 46, 'center'); }
+  }
 }

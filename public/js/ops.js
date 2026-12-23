@@ -43,7 +43,7 @@ export const T = { plant: 5, defuse: 6, fuse: 30, take: 3, pick: 2, ret: 3, free
 export const R_USE = 3.5, R_HOLD = 20, R_HQ = 35, EXTRACT_D = 1000, EXTRACT_AGE = 60;
 // where things can be brought: HQ, or one of your spawn points a kilometre or more from where it was taken, set up a minute ago
 export function extractions(team, s) { const out = [{ x: O.hq[team].x, z: O.hq[team].z, r: R_HQ, name: 'HQ' }]; for (const p of O.spawns) if (p.team === team && p.hp > 0 && Math.hypot(p.x - s.x, p.z - s.z) >= EXTRACT_D && p.t0 - O.time >= EXTRACT_AGE) out.push({ x: p.x, z: p.z, r: 20, name: `spawn point ${p.n}` }); return out; }
-export const COST = { spawn: 150, jeep: 300, jet: 1500, drop: 100, gun: 40, ammo: 25, gear: 10 };
+export const COST = { spawn: 150, jeep: 300, osprey: 500, jet: 1500, drop: 100, gun: 40, ammo: 25, gear: 10 };
 export const DIFFS = { easy: { n: 'Easy', obj: 3, lives: 20 }, normal: { n: 'Normal', obj: 4, lives: 10 }, hard: { n: 'Hard', obj: 5, lives: 5 } };
 export const LIVES = [1, 2, 3, 5, 10, 15, 20, Infinity];
 export const BUDGETS = [0, 500, 1000, 2000, 3000, 5000, 10000];
@@ -723,7 +723,7 @@ export function rideCall(a) {
   radio(a.team, drv.name, `${a.name}, on my way to you`);
   return `${drv.name} is coming for you`;
 }
-// any soldier: call the side's Osprey to come and pick you up. It flies itself (nobody in the seat), lands nearby with
+// any soldier: call the side's Osprey to come and pick you up, paid from the side's budget (500). It flies itself (nobody in the seat), lands nearby with
 // the ramp toward you and waits about two and a half minutes with the ramp down; take the pilot's seat to fly it
 export function callOsprey(a) {
   if (!O) return 'No operation running';
@@ -733,10 +733,12 @@ export function callOsprey(a) {
   const t = a.team, busy = jets.find(j => j.alive && j.team === t && j.call && j.call.by !== a && j.call.by?.alive);
   const j = freeOsprey(t, a.p.x, a.p.z, a);
   if (!j) return busy ? `The Osprey is already on its way to ${busy.call.by.name}` : jets.some(q => q.alive && q.team === t && q.spec.tilt) ? 'Somebody is flying the Osprey' : 'Your side has no Osprey: the commander can order one';
+  if (j.call?.by !== a && O.budget[t] < COST.osprey) return `Not enough budget for an Osprey pickup (${COST.osprey} needed, ${Math.floor(O.budget[t])} left)`;
   const spot = landingSpot(a.p.x, a.p.z); if (!spot) return 'Nowhere flat and open for the Osprey to land near you';
+  if (j.call?.by !== a) O.budget[t] -= COST.osprey; // calling again (moved on) changes the spot for free
   const eta = ospreyPickup(j, a, spot);
   radio(t, a.name, `Need an Osprey pickup at ${placeName(a.p.x, a.p.z)}`); radio(t, 'Osprey', `${a.name}, on our way, about ${eta} s`);
-  return `The Osprey is coming for you: about ${eta} s. It lands close by with the ramp toward you`;
+  return `The Osprey is coming for you (${COST.osprey} from the budget): about ${eta} s. It lands close by with the ramp toward you`;
 }
 pickupHooks.landed = (j, k) => { if (O) radio(j.team, 'Osprey', `${k.by?.name || 'Pickup'}, we're down at ${placeName(k.x, k.z)}, ramp down. Get aboard`); };
 // the Osprey's pilot on the radio: on the ground with the ramp down, soldiers nearby come aboard (up to the seats

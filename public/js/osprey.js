@@ -13,6 +13,10 @@ import { heightAt, WATER, PLAYX, PLAYZ } from './terrain.js';
 import { segment, isFree } from './collide.js';
 import { actors } from './actors.js';
 import { puff } from './fx.js';
+import { makeGun } from './gunmodel.js';
+import { build } from './data.js';
+import { bakeTree } from './bake.js';
+import { fireBullet } from './bullets.js';
 import { CAB, NAC, ROTOR_R, HUB, poseV22 } from './v22model.js';
 import { jets, jcfg, instructor, GEAR_H } from './aircraft.js';
 
@@ -202,6 +206,7 @@ export function poseTilt(j, dt) {
   if (!j.rampOpen && Math.abs(j.ramp - CAB.rampUp) < 0.05) j.door += clamp(0 - j.door, -dt / 3, dt / 3); // and the door comes down last
   const blur = j.rpm > 0.4 ? sstep(0.4, 0.95, j.rpm) * 0.85 : 0;
   poseV22(j, j.nac, j.turn, blur, j.ramp, j.door);
+  poseRampGun(j, dt);
   j.gearMesh.visible = j.gear; if (j.stowed) j.stowed.visible = !j.gear;
   // rotor wash: dust and spray under the rotors when they're turning hard near the ground
   if (j.rpm > 0.7 && j.alive && j.nac > 50) { const a = agl(j); if (a < 30 && Math.random() < dt * 30 * (1 - a / 30)) { const s = Math.random() < 0.5 ? -1 : 1, an = Math.random() * 6.28, r = 3 + Math.random() * 9, hx = j.x + Math.cos(an) * r + s * Math.cos(j.yawA) * 7, hz = j.z + Math.sin(an) * r - s * Math.sin(j.yawA) * 7, gy = Math.max(heightAt(hx, hz), WATER); const wet = gy <= WATER + 0.05; puff(hx, gy + 0.6, hz, wet ? 0xdfe6ea : 0xb5a78a, 2.2 + Math.random() * 2, 1.4, Math.cos(an) * 9, 1.2, Math.sin(an) * 9); } }
@@ -209,6 +214,53 @@ export function poseTilt(j, dt) {
 // where a point in the cabin (local) is in the world
 export function toWorld(j, x, y, z, o = new THREE.Vector3()) { return o.set(x, y, z).applyQuaternion(j.q).add(_w.set(j.x, j.y, j.z)); }
 export function toLocal(j, x, y, z, o = new THREE.Vector3()) { _q.copy(j.q).invert(); return o.set(x - j.x, y - j.y, z - j.z).applyQuaternion(_q); }
+
+// ---------- the ramp gun: an M240 on a post at the back of the cabin, firing out over the open ramp. Whoever mans it
+// kneels behind it; it covers the arc behind the aircraft (about 70° either side, from well down to a little up)
+export const RG = { x: 0, y: CAB.floor + 0.92, z: CAB.z1 - 0.4, len: 1.15, yawMax: 1.2, pMin: -1.05, pMax: 0.3, stand: CAB.z1 - 1.15 };
+const rgMat = new THREE.MeshStandardMaterial({ color: 0x2a2c2e, roughness: 0.6, metalness: 0.5 });
+export function addRampGun(j) {
+  const yawG = new THREE.Group(); yawG.position.set(RG.x, RG.y, RG.z); yawG.rotation.order = 'YXZ';
+  const pitchG = new THREE.Group(); pitchG.position.set(0, 0.06, 0); yawG.add(pitchG);
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.05, 0.92, 8), rgMat); post.position.set(0, -0.46, 0); yawG.add(post);
+  const cradle = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, 0.22), rgMat); cradle.position.set(0, 0.01, 0); yawG.add(cradle);
+  const w = build('l240', {}); j.rgW = w; j.rgLen = RG.len;
+  try { const gm = makeGun(w, w.att, true), g = bakeTree(gm.root); g.position.set(0, -0.02, -0.12); pitchG.add(g); j.rgLen = Number.isFinite(gm.muzzleZ) ? Math.max(0.8, 0.12 - gm.muzzleZ) : RG.len; }
+  catch { const g = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 1.1), rgMat); g.position.z = -0.45; pitchG.add(g); }
+  j.body.add(yawG); j.rgYaw = yawG; j.rgPitch = pitchG; j.rg = { yaw: 0, pitch: -0.5, cool: 0, ammo: 200, reload: 0, n: 0 };
+}
+// the gun can fire: ramp open and level or down, the upper door up out of the way
+export const rgReady = j => j.rampOpen && j.ramp < 0.12 && j.door > 0.9;
+// a look direction (world yaw and pitch) as the gun's angles, kept inside its arc
+export function rgAim(j, yaw, pitch, out = {}) {
+  const d = _w.set(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)).applyQuaternion(_q.copy(j.q).invert());
+  out.yaw = clamp(Math.atan2(d.x, d.z), -RG.yawMax, RG.yawMax); out.pitch = clamp(Math.atan2(d.y, Math.hypot(d.x, d.z)), RG.pMin, RG.pMax); return out;
+}
+const rgDir = (j, o = new THREE.Vector3()) => o.set(Math.sin(j.rg.yaw) * Math.cos(j.rg.pitch), Math.sin(j.rg.pitch), Math.cos(j.rg.yaw) * Math.cos(j.rg.pitch));
+export const rgGunner = j => aboard(j).find(a => a.p.ob.gun);
+function poseRampGun(j, dt) {
+  if (!j.rgYaw) addRampGun(j);
+  const a = rgGunner(j), g = j.rg;
+  if (a) rgAim(j, a.p.yaw, a.netPitch ?? a.p.pitch ?? 0, _aim); else { _aim.yaw = 0; _aim.pitch = -0.5; }
+  const k = Math.min(1, dt * (a ? 25 : 3)); g.yaw += (_aim.yaw - g.yaw) * k; g.pitch += (_aim.pitch - g.pitch) * k;
+  j.rgYaw.rotation.y = Math.PI + g.yaw; j.rgPitch.rotation.x = g.pitch;
+  if (g.reload > 0 && (g.reload -= dt) <= 0) g.ammo = 200;
+  g.cool -= dt;
+}
+const _aim = { yaw: 0, pitch: 0 };
+// one shot (if it's time for one); returns true when it fired
+export function fireRampGun(j, shooter, trigger) {
+  const g = j.rg; if (!g || !trigger || g.cool > 0 || g.reload > 0 || !rgReady(j)) return false;
+  if (g.ammo <= 0) { g.reload = 6; return false; }
+  g.cool = 60 / (j.rgW.def.rpm || 650); g.ammo--; g.n++;
+  const dl = rgDir(j), o = toWorld(j, RG.x + dl.x * j.rgLen, RG.y + 0.06 + dl.y * j.rgLen, RG.z + dl.z * j.rgLen), d = dl.applyQuaternion(j.q);
+  d.x += (Math.random() - .5) * 0.007; d.y += (Math.random() - .5) * 0.007; d.z += (Math.random() - .5) * 0.007; d.normalize();
+  fireBullet(shooter, o, d, j.rgW, { tracer: g.n % 3 === 0 });
+  puff(o.x + d.x * 0.3, o.y + d.y * 0.3, o.z + d.z * 0.3, 0xffc070, 0.45, 0.05, 0, 0, 0, true, 0.6);
+  return true;
+}
+// take the gun / let it go (someone aboard, standing near it)
+export function manGun(a, on) { const o = a.p.ob; if (!o) return; o.gun = !!on; o.sat = false; o.seat = null; a.p.stance = on ? 'crouch' : 'stand'; if (on) { o.x = RG.x; o.z = RG.stand; o.vx = o.vz = 0; a.p.yaw = o.j.yawA + Math.PI; a.p.pitch = -0.3; } }
 
 // ---------- the cabin floor. Returns the floor's height at a local spot, or null where nobody can stand.
 const RAMP_W = 0.86;
@@ -273,6 +325,8 @@ export function cabinWalk(a, inp, dt) {
 // what's within reach inside: the ramp switch, the pilot's seat, the crew door
 export function cabinUse(a) {
   const o = a.p.ob; if (!o) return null; const j = o.j;
+  if (o.gun) return { k: 'ungun', text: 'leave the ramp gun' };
+  if (Math.hypot(o.x - RG.x, o.z - RG.stand) < 0.6) { const g = rgGunner(j); return g ? { k: 'busy', text: `${g.name} is on the ramp gun` } : { k: 'gun', text: 'man the ramp gun' }; }
   if (Math.hypot(o.x - CAB.btn.x, o.z - CAB.btn.z) < 0.95) return { k: 'ramp', text: j.rampOpen ? 'raise the ramp' : 'lower the ramp' };
   if (Math.hypot(o.x - CAB.pilot.x, o.z - (CAB.pilot.z + 0.5)) < 0.75 || (o.z < -5.5 && Math.abs(o.x) < 0.35)) return j.pilot ? { k: 'busy', text: `${j.pilot.name} is flying` } : { k: 'seat', text: 'take the pilot\'s seat' };
   if (j.onGround && o.z > CAB.door.z - 0.6 && o.z < CAB.door.z + 0.6 && o.x > 0.1) return { k: 'door', text: 'get out by the crew door' };
@@ -374,7 +428,8 @@ export function updateAboard() {
   for (const a of actors) {
     const o = a.p.ob; if (!o) continue;
     if (!a.alive || !o.j.alive || !jets.includes(o.j)) { a.p.ob = null; continue; }
-    if (o.sat && o.seat !== null && o.seat !== undefined) { const st = CAB.seats[o.seat]; if (st) { o.x = st.x; o.z = st.z; o.y = CAB.floor; a.p.yaw = o.j.yawA + (st.side > 0 ? Math.PI / 2 : -Math.PI / 2); } }
+    if (o.gun) { o.x = RG.x; o.z = RG.stand; o.y = CAB.floor; }
+    else if (o.sat && o.seat !== null && o.seat !== undefined) { const st = CAB.seats[o.seat]; if (st) { o.x = st.x; o.z = st.z; o.y = CAB.floor; a.p.yaw = o.j.yawA + (st.side > 0 ? Math.PI / 2 : -Math.PI / 2); } }
     obWorld(a);
   }
 }

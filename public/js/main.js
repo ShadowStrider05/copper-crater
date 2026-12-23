@@ -17,7 +17,7 @@ import { updateNades, thooks } from './throwables.js';
 import { updateFx, fxHooks } from './fx.js';
 import { segment } from './collide.js';
 import { jets, updateJets, nearestJet, enterJet, jcfg } from './aircraft.js';
-import { cabinWalk, cabinUse, carryYaw, tryBoard, board, doorOut, canOpenChute, fallHeight, updateChutes, isTilt, updateAboard, nearOsprey } from './osprey.js';
+import { cabinWalk, cabinUse, carryYaw, tryBoard, board, doorOut, canOpenChute, fallHeight, updateChutes, isTilt, updateAboard, nearOsprey, manGun, fireRampGun, rgReady } from './osprey.js';
 import { jetControls, jetCamera, renderCockpit, drawJetHud, hideJetHud, leftJet, enteredJet, jetFilter, renderWorld } from './jetview.js';
 import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSeat, switchSeat, aimGun, fireGun, atVehicleCargo, useCargo, truckAt, vhooks, TRUCK_FULL } from './vehicles.js';
 import { rearmPulse } from './supplies.js';
@@ -199,7 +199,7 @@ const OSPREY_ACTIONS = [
   ['oUp', 'Climb · throttle up (nacelles forward)', ['ShiftLeft', 'ShiftRight']], ['oDown', 'Descend · throttle down', ['ControlLeft', 'ControlRight']],
   ['oNacF', 'Tilt the nacelles forward (towards aeroplane)', ['KeyR']], ['oNacB', 'Tilt the nacelles up (towards helicopter)', ['KeyT']],
   ['oHover', 'Hover hold (autopilot: stop and hold still)', ['KeyH']], ['oRamp', 'Ramp up / down', ['KeyB']],
-  ['oView', 'Cockpit view', ['KeyV']], ['oLook', 'Look around (hold)', ['KeyC']], ['oFlare', 'Flares (hold for salvos)', ['KeyX']], ['oOut', 'Leave the seat (walk around inside)', ['KeyF']],
+  ['oView', 'Cockpit view', ['KeyV']], ['oLook', 'Look around (hold)', ['KeyC']], ['oKeys', 'Show / hide the key list', ['KeyI']], ['oFlare', 'Flares (hold for salvos)', ['KeyX']], ['oOut', 'Leave the seat (walk around inside)', ['KeyF']],
 ];
 const BIND_SETS = [['foot', 'On foot', FOOT_ACTIONS], ['car', 'Ranger 4x4 and ammo truck', CAR_ACTIONS], ['jet', 'Jets (F-35A and A-10C)', JET_ACTIONS], ['osprey', 'MV-22B Osprey', OSPREY_ACTIONS]];
 const ACTIONS = BIND_SETS.flatMap(([set, , list]) => list.map(([id, label, d]) => [id, label, d, set]));
@@ -275,7 +275,7 @@ function renderControls() {
   const e = r(['oFwd', 'oLeft', 'oBack', 'oRight'].map(kn).join(' '), 'Osprey, nacelles up: move like a helicopter · forward: fly like a jet') + r(`Mouse · ${kn('oYawL')} / ${kn('oYawR')}`, 'Osprey: turn (it turns to where you look)')
     + r(`${kn('oUp')} / ${kn('oDown')}`, 'Osprey: climb / descend (it holds its height) · nacelles forward: throttle') + r(`${kn('oNacF')} / ${kn('oNacB')} or wheel`, 'Osprey: nacelles forward / up (60 m/s to fly on the wing)')
     + r(knAll('oHover'), 'Osprey: hover hold') + r(knAll('oRamp'), 'Osprey: ramp up / down') + r(`${kn('oView')} / ${kn('oLook')}`, 'Osprey: cockpit view / look around') + r(knAll('oOut'), 'Osprey: leave the seat and walk around inside')
-    + r(knAll('use'), 'Inside: the ramp switch at the back · the pilot\'s seat · the crew door (landed)') + r(knAll('use'), 'Falling: open your parachute (W/S faster / slower, the mouse steers)') + r(knAll('osprey'), 'Operations: call the Osprey to pick you up (it lands by you, ramp down)');
+    + r(knAll('use'), 'Inside: the ramp switch at the back · the pilot\'s seat · the crew door (landed)') + r(knAll('use'), 'Falling: open your parachute (W/S faster / slower, the mouse steers)') + r(knAll('use'), 'Inside: man the ramp gun (kneel behind it at the back; left click fires over the open ramp)') + r(knAll('oKeys'), 'Osprey: show / hide the key list') + r(knAll('osprey'), `Operations: call the Osprey to pick you up (it lands by you, ramp down) · 500 from the budget`);
   $('ctrl').innerHTML = `<table>${a}</table><table>${b}</table><table>${c}</table><table>${d}</table><table>${e}</table>`;
 }
 $('bindReset').onclick = () => { resetKB(); saveKB(); listening = null; sfx('ui'); renderBinds('All keys are back to their defaults.'); };
@@ -895,6 +895,12 @@ function placeCamera(dt) {
   setListener(camera.position.x, camera.position.y, camera.position.z, P.yaw, dt);
 }
 
+// the ramp gun's crosshair
+let rgRet = null;
+function rgReticle(on) {
+  if (!rgRet) { if (!on) return; rgRet = document.createElement('div'); rgRet.style.cssText = 'position:fixed;left:50%;top:50%;width:26px;height:26px;margin:-13px 0 0 -13px;pointer-events:none;z-index:5;background:linear-gradient(#ffd040,#ffd040) center/2px 26px no-repeat,linear-gradient(#ffd040,#ffd040) center/26px 2px no-repeat;opacity:.85;border-radius:50%;box-shadow:0 0 0 1px rgba(0,0,0,.4)'; document.body.appendChild(rgRet); }
+  rgRet.style.display = on ? 'block' : 'none';
+}
 // ---------- the Osprey: F next to one (the pilot's seat if it's free, else in by the crew door), F inside it
 function ospreyFromOutside(j) {
   if (!j.pilot && j.onGround) { if (isClient()) NET.peer?.send({ t: 'jet', a: 'in', id: j.id }); else enterJet(ME, j); return; }
@@ -906,6 +912,8 @@ function useInside() {
   const j = P.ob.j;
   if (u.k === 'ramp') { const opening = !j.rampOpen; if (isClient()) NET.peer?.send({ t: 'jet', a: 'ramp', id: j.id }); else j.rampOpen = opening; msg(opening ? 'Ramp going down' : 'Ramp going up', 1.2); sfx('ui'); }
   else if (u.k === 'seat') { if (isClient()) NET.peer?.send({ t: 'jet', a: 'seat', id: j.id }); else enterJet(ME, j); }
+  else if (u.k === 'gun') { manGun(ME, true); sfx('ui'); msg(`Ramp gun · left click to fire · ${kn('use')} to leave it${rgReady(j) ? '' : ' · it fires once the ramp is open'}`, 2.5); }
+  else if (u.k === 'ungun') { manGun(ME, false); sfx('ui'); }
   else if (u.k === 'door') { doorOut(ME); sfx('ui'); }
   else msg(u.text, 1.2);
 }
@@ -1162,6 +1170,8 @@ function vehicleHud() {
     camInit = false; lastVyaw = null;
     if (el.style.display !== 'none') el.style.display = 'none';
     // prompt when standing next to one
+    if (ME.alive && P.ob?.gun && !ME.jet) { const g = P.ob.j.rg; $('hint').style.display = 'block'; setT('hint', `Ramp gun · ${g?.reload > 0 ? 'reloading' : `${g?.ammo ?? 0} rounds`} · left click to fire · ${kn('use')} to leave it${rgReady(P.ob.j) ? '' : ' · ramp closed'}`); rgReticle(true); return; }
+    rgReticle(false);
     if (ME.alive && P.ob && !ME.jet) { const u = cabinUse(ME); $('hint').style.display = 'block'; setT('hint', u ? (u.k === 'busy' ? u.text : `Press ${kn('use')} to ${u.text}`) : `${P.ob.j.spec.name} · walk off the open ramp to get out${P.ob.j.onGround ? '' : ' (jump: then ' + kn('use') + ' opens your parachute)'}`); return; }
     if (ME.alive && !ME.jet && !ME.veh && P.para === 1) { $('hint').style.display = 'block'; setT('hint', canOpenChute(P) ? `Press ${kn('use')} to open your parachute · ${Math.round(fallHeight(P))} m` : `Falling · ${Math.round(fallHeight(P))} m`); return; }
     if (ME.alive && !ME.jet && !ME.veh && P.para === 2) { $('hint').style.display = 'block'; setT('hint', `Parachute · ${Math.round(fallHeight(P))} m · the mouse steers · ${kn('fwd')} faster, ${kn('back')} slower`); return; }
@@ -1278,6 +1288,7 @@ function frameBody(now) {
         else { const t = downedNear(2.2); if (!t) msg('No downed teammate close enough to drag', 1.4); else if (isClient()) { netDrag(t); ME.dragging = t; msg(`Dragging ${t.name} · ${kn('drag')} to let go`, 2); } else if (startDrag(ME, t)) msg(`Dragging ${t.name} · ${kn('drag')} to let go`, 2); }
       }
       if (ME.dragging) { inp.sprint = false; inp.fire = false; inp.firePressed = false; inp.ads = false; }
+      if (P.ob?.gun) { inp.f = inp.b = inp.l = inp.r = inp.sprint = false; inp.jumpPressed = inp.crouchPressed = inp.pronePressed = false; inp.fire = inp.firePressed = inp.ads = inp.reloadPressed = false; inp.fragPressed = inp.smokePressed = false; }
       // treat a downed teammate by holding F: stabilised after 1.5 s (no more bleeding out), up on their feet at 4 s
       const rt = reviveTarget();
       if (rt && K('use')) {
@@ -1301,6 +1312,12 @@ function frameBody(now) {
       if (P.ob) carryYaw(ME);
       const ev = ME.jet ? (jetControls(ME.jet, dt, { kd: K, kp: KP, mouseL, mouseR, wheel, P, firePressed, client: isClient(), me: ME, noUse: time - vehPressT < 0.4 }), []) : ME.veh ? (vehicleControls(dt), []) : P.ob ? cabinWalk(ME, inp, dt) : updatePlayer(P, inp, dt);
       if (!ME.jet && !ME.veh && !P.ob && ME.downed <= 0) tryBoard(ME);
+      if (P.ob?.gun && ME.alive && ME.downed <= 0) { // on the ramp gun: the view stays inside its arc, left click fires
+        const j = P.ob.j; let rel = P.yaw - (j.yawA + Math.PI); while (rel > Math.PI) rel -= 2 * Math.PI; while (rel < -Math.PI) rel += 2 * Math.PI;
+        P.yaw = j.yawA + Math.PI + Math.max(-1.2, Math.min(1.2, rel)); P.pitch = Math.max(-1.05, Math.min(0.3, P.pitch));
+        if (fireRampGun(j, ME, mouseL)) { sfx('shot', { cal: '7.62', wid: 'l240', loud: 1.25 }); shake = Math.min(0.45, shake + 0.035); }
+        else if (firePressed && !rgReady(j)) msg('The ramp is closed: open it to fire (the switch on the right wall, or the pilot presses ' + kn('oRamp') + ')', 2);
+      }
       for (const e of ev) {
         if (e.type === 'step') sfx('step', e);
         else if (e.type === 'land') { sfx('land', e); landImpulse(e.speed); if (e.para === 1 && e.speed > 16) { if (isClient()) NET.peer?.send({ t: 'giveup' }); else kill(ME, { weapon: 'Fell without a parachute' }); } }
@@ -1316,7 +1333,7 @@ function frameBody(now) {
     }
     placeCamera(dt);
     jetSwitch();
-    if (!ME.veh && !ME.jet) updateViewmodel(ME, dt, camera, inp, {});
+    if (!ME.veh && !ME.jet && !P.ob?.gun) updateViewmodel(ME, dt, camera, inp, {});
     updateBullets(dt, camera.position);
     updateNades(dt);
     if (!isClient()) { for (const a of actors) updateVitals(a, dt); for (const a of actors) updateDrag(a); tickAI(dt); updateMode(dt); }
@@ -1344,7 +1361,7 @@ function frameBody(now) {
   renderer.info.reset(); renderer.clear();
   renderWorld(renderer, scene, camera, ME);
   renderer.clearDepth();
-  if (!scoped(ME) && ME.alive && !ME.veh && !ME.jet) renderer.render(gunScene, gunCam);
+  if (!scoped(ME) && ME.alive && !ME.veh && !ME.jet && !P.ob?.gun) renderer.render(gunScene, gunCam);
   if (ME.jet && ME.alive) renderCockpit(renderer, camera, ME.jet);
   if (S.perf) perfTick(dt, t1 - t0, performance.now() - t1);
 }
