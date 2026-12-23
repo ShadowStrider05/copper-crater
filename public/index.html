@@ -264,6 +264,8 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
 .binds{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:2px 24px}
 .bind{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:14px;border-bottom:1px solid #2f2b22;padding:3px 0}
 .bind button{min-width:130px;min-height:36px;padding:6px 12px;font-size:15px}.bind button.on{background:var(--cu);border-color:var(--cu)}
+.bindHead{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;gap:10px;margin:14px 0 4px;border-bottom:1px solid var(--cu)}.bindHead:first-child{margin-top:0}.bindHead h4{margin:0;font:700 19px 'Barlow Condensed',sans-serif;letter-spacing:.04em;text-transform:uppercase}.bindHead button{min-height:30px;padding:4px 10px;font-size:13px}
+.bind small{display:block;color:#ffb36b;font-size:12px}.bind.clash button{border-color:#ffb36b}
 @media (max-width:760px){.lo,.cols{grid-template-columns:minmax(0,1fr)}}
 #board{position:fixed;inset:0;z-index:30;display:none;place-items:center;pointer-events:none;padding:16px}
 #board .in{width:min(900px,100%);background:rgba(20,19,15,.92);border:1px solid #3d382c;border-radius:12px;padding:18px;pointer-events:auto}
@@ -367,7 +369,7 @@ if (location.hostname === 'coppercrater.pages.dev' || location.hostname.endsWith
 addEventListener('error', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Something failed to load: ' + (e.message || e.target?.src || 'unknown error') + '. Try reloading the page.'; });
 addEventListener('unhandledrejection', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Error: ' + (e.reason?.message || e.reason); });
 </script>
-<script>window.CC_BUILD = '1798048785';</script>
+<script>window.CC_BUILD = '1798048844';</script>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
 </script>

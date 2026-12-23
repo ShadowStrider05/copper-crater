@@ -157,7 +157,9 @@ document.addEventListener('pointerlockchange', () => {
 document.addEventListener('pointerlockerror', () => { freeLook = true; });
 
 // ---------- key bindings (saved in this browser)
-const ACTIONS = [
+// Three sets: on foot, the Ranger 4x4 and the jet. A key can only do one thing inside a set; the same key can
+// mean different things in different sets (W walks on foot, drives the 4x4 and pushes the jet's nose down).
+const FOOT_ACTIONS = [
   ['fwd', 'Move forward', ['KeyW']], ['back', 'Move back', ['KeyS']], ['left', 'Move left', ['KeyA']], ['right', 'Move right', ['KeyD']],
   ['sprint', 'Sprint · hold breath while aiming', ['ShiftLeft', 'ShiftRight']], ['walk', 'Walk slowly', ['AltLeft']],
   ['jump', 'Jump · vault · climb · respawn', ['Space']], ['crouch', 'Crouch · slide while sprinting', ['KeyC', 'ControlLeft']], ['prone', 'Prone', ['KeyZ']],
@@ -171,33 +173,73 @@ const ACTIONS = [
   ['drag', 'Drag a downed teammate (press again to let go)', ['KeyY']],
   ['radio', 'Radio: call riders into your 4x4 · everyone out · ask for a pickup', ['KeyK']],
 ];
+const CAR_ACTIONS = [
+  ['cFwd', 'Drive forward', ['KeyW']], ['cBack', 'Brake · reverse', ['KeyS']], ['cLeft', 'Steer left', ['KeyA']], ['cRight', 'Steer right', ['KeyD']],
+  ['cBrake', 'Handbrake', ['Space']], ['cOut', 'Get out', ['KeyF']],
+  ['cSeat1', 'Move to the driver seat', ['Digit1']], ['cSeat2', 'Move to the roof gun', ['Digit2']], ['cSeat3', 'Move to the front passenger seat', ['Digit3']], ['cSeat4', 'Move to the rear passenger seat', ['Digit4']],
+];
+const JET_ACTIONS = [
+  ['jDown', 'Nose down', ['KeyW']], ['jUp', 'Nose up · lift off', ['KeyS']], ['jRollL', 'Roll left', ['KeyA']], ['jRollR', 'Roll right', ['KeyD']],
+  ['jYawL', 'Rudder left', ['KeyQ']], ['jYawR', 'Rudder right', ['KeyE']],
+  ['jThrUp', 'Throttle up (full = afterburner)', ['ShiftLeft', 'ShiftRight']], ['jThrDn', 'Throttle down · brakes at idle', ['ControlLeft', 'ControlRight']],
+  ['jGun', 'Cannon · Strike loadout when rearming', ['Digit1']], ['jAim', 'AIM-120 · Air superiority loadout when rearming', ['Digit2']], ['jGbu', 'GBU-12 · Mixed loadout when rearming', ['Digit3']], ['jBomber', 'Bomber loadout when rearming', ['Digit4']],
+  ['jBomb', 'Drop a bomb', ['Space']], ['jPod', 'Targeting pod (laser)', ['KeyB']], ['jIr', 'Thermal view in the pod', ['KeyT']], ['jLook', 'Look around (hold)', ['KeyC']],
+  ['jView', 'Cockpit view', ['KeyV']], ['jGear', 'Landing gear', ['KeyG']], ['jFlare', 'Flares (hold for salvos)', ['KeyX']], ['jChaff', 'Chaff (hold for salvos)', ['KeyZ']],
+  ['jRearm', 'Rearm and change loadout (on your airfield)', ['KeyR']], ['jOut', 'Get out · hold in the air to eject', ['KeyF']],
+];
+const BIND_SETS = [['foot', 'On foot', FOOT_ACTIONS], ['car', 'Ranger 4x4', CAR_ACTIONS], ['jet', 'F-35A jet', JET_ACTIONS]];
+const ACTIONS = BIND_SETS.flatMap(([set, , list]) => list.map(([id, label, d]) => [id, label, d, set]));
+// on-foot keys that still work while you are in a vehicle, so a vehicle key on them does two things at once
+const IN_VEHICLE = ['board', 'map', 'command', 'radio'];
+// the 4x4 used the on-foot keys until it got its own; someone who moved those keeps their keys in the 4x4
+const CAR_FROM_FOOT = { cFwd: 'fwd', cBack: 'back', cLeft: 'left', cRight: 'right', cBrake: 'jump', cOut: 'use', cSeat1: 'slot1', cSeat2: 'slot2', cSeat3: 'slot3', cSeat4: 'plate' };
 const KB = {};
-function resetKB() { for (const [id, , d] of ACTIONS) KB[id] = [...d]; }
+function resetKB(set) { for (const [id, , d, s] of ACTIONS) if (!set || s === set) KB[id] = [...d]; }
 resetKB();
-try { const s = JSON.parse(localStorage.getItem('cc-keys') || '{}'); for (const k in s) if (KB[k] && Array.isArray(s[k])) KB[k] = s[k].filter(c => typeof c === 'string'); } catch {}
+try {
+  const s = JSON.parse(localStorage.getItem('cc-keys') || '{}');
+  for (const k in s) if (KB[k] && Array.isArray(s[k])) KB[k] = s[k].filter(c => typeof c === 'string');
+  if (Object.keys(s).length && !Object.keys(CAR_FROM_FOOT).some(k => k in s)) for (const [c, f] of Object.entries(CAR_FROM_FOOT)) if (Array.isArray(s[f])) KB[c] = [...KB[f]];
+} catch {}
 const saveKB = () => { try { localStorage.setItem('cc-keys', JSON.stringify(KB)); } catch {} };
 const K = a => KB[a].some(c => keys.has(c)), KP = a => KB[a].some(c => pressed.has(c));
 const KEYN = { Space: 'Space', ShiftLeft: 'Shift', ShiftRight: 'Right Shift', ControlLeft: 'Ctrl', ControlRight: 'Right Ctrl', AltLeft: 'Alt', AltRight: 'Right Alt', BracketLeft: '[', BracketRight: ']', Backquote: '`', Minus: '-', Equal: '=', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', Backslash: '\\', CapsLock: 'Caps Lock', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', PageUp: 'Page Up', PageDown: 'Page Down', MetaLeft: 'Meta', Enter: 'Enter', Backspace: 'Backspace' };
 const codeName = c => KEYN[c] || c.replace(/^Key/, '').replace(/^Digit/, '').replace(/^Numpad/, 'Num ');
 const kn = a => KB[a].length ? codeName(KB[a][0]) : '—';
 const knAll = a => KB[a].length ? KB[a].map(codeName).join(' / ') : 'Unbound';
-const actLabel = id => ACTIONS.find(x => x[0] === id)[1];
+const actOf = id => ACTIONS.find(x => x[0] === id);
+const actLabel = id => actOf(id)[1];
+const setName = set => BIND_SETS.find(x => x[0] === set)[1];
+// keys that do two things at once: a vehicle key that is also a map/scoreboard/command/radio key
+function clashesOf(id) {
+  const set = actOf(id)[3], out = [];
+  for (const c of KB[id]) for (const [o, ol, , os] of ACTIONS) {
+    if (o === id || !KB[o].includes(c)) continue;
+    if (set !== 'foot' && os === 'foot' && IN_VEHICLE.includes(o)) out.push({ short: `${codeName(c)} is also ${ol.split(' · ')[0].toLowerCase()}`, long: `${codeName(c)} is also your ${ol.split(' · ')[0].toLowerCase()} key, so in the ${setName(set)} it will do both.` });
+    else if (set === 'foot' && IN_VEHICLE.includes(id) && os !== 'foot') out.push({ short: `${codeName(c)} is also ${setName(os)}: ${ol.toLowerCase()}`, long: `${codeName(c)} is also the ${setName(os)}'s ${ol.toLowerCase()} key, so there it will do both.` });
+  }
+  return out;
+}
 let listening = null;
 function finishBind(code) {
   const id = listening; listening = null;
   if (code === 'Escape') return renderBinds();
-  const old = KB[id]; let note = '';
-  for (const [o] of ACTIONS) if (o !== id && KB[o].includes(code)) {
+  const old = KB[id], set = actOf(id)[3]; const notes = [];
+  for (const [o, , , os] of ACTIONS) if (o !== id && os === set && KB[o].includes(code)) {
     KB[o] = KB[o].filter(c => c !== code);
     if (!KB[o].length) KB[o] = old.filter(c => c !== code).slice(0, 1);
-    note = `${codeName(code)} was on ${actLabel(o)}, which now uses ${knAll(o)}.`;
+    notes.push(`${codeName(code)} was on ${actLabel(o)}, which now uses ${knAll(o)}.`);
   }
-  KB[id] = [code]; saveKB(); sfx('ui'); renderBinds(note);
+  KB[id] = [code];
+  for (const cl of clashesOf(id)) notes.push(`Heads up: ${cl.long}`);
+  saveKB(); sfx('ui'); renderBinds(notes.join(' '));
 }
 function renderBinds(note = '') {
-  $('binds').innerHTML = ACTIONS.map(([id, label]) => `<div class="bind"><span>${esc(label)}</span><button class="ghost${listening === id ? ' on' : ''}" data-k="${id}">${listening === id ? 'Press a key…' : esc(knAll(id))}</button></div>`).join('');
-  $('binds').querySelectorAll('button').forEach(b => b.onclick = () => { listening = listening === b.dataset.k ? null : b.dataset.k; renderBinds(); });
-  $('bindNote').textContent = note || 'Click an action, then press its new key. Esc cancels. Mouse buttons and Esc stay fixed.';
+  $('binds').innerHTML = BIND_SETS.map(([set, name, list]) => `<div class="bindHead"><h4>${esc(name)}</h4><button class="ghost" data-r="${set}">Reset ${esc(name.toLowerCase())} keys</button></div>`
+    + list.map(([id, label]) => { const cl = clashesOf(id); return `<div class="bind${cl.length ? ' clash' : ''}"><span>${esc(label)}${cl.length ? `<small>${esc(cl.map(x => x.short).join(' · '))}</small>` : ''}</span><button class="ghost${listening === id ? ' on' : ''}" data-k="${id}">${listening === id ? 'Press a key…' : esc(knAll(id))}</button></div>`; }).join('')).join('');
+  $('binds').querySelectorAll('[data-k]').forEach(b => b.onclick = () => { listening = listening === b.dataset.k ? null : b.dataset.k; renderBinds(); });
+  $('binds').querySelectorAll('[data-r]').forEach(b => b.onclick = () => { resetKB(b.dataset.r); saveKB(); listening = null; sfx('ui'); renderBinds(`${setName(b.dataset.r)} keys are back to their defaults.`); });
+  $('bindNote').textContent = note || 'Click an action, then press its new key. Esc cancels. Mouse buttons and Esc stay fixed. On foot, the 4x4 and the jet each have their own keys.';
   renderControls();
 }
 function renderControls() {
@@ -209,7 +251,14 @@ function renderControls() {
     + r(knAll('mode'), 'Fire mode') + r(`${kn('zeroDown')} and ${kn('zeroUp')}`, 'Zero down / up') + r(`${kn('frag')} / ${kn('smoke')}`, 'Frag / smoke grenade')
     + r(`${kn('bandage')} / ${kn('medkit')} / ${kn('plate')}`, 'Bandage / medkit / armor plate') + r(knAll('rally'), 'Place a spawn point (squad leader, Frontline)')
     + r(`${kn('slot1')} / ${kn('slot2')} when dead`, 'Pick a spawn point') + r(knAll('board'), 'Scoreboard') + r('Esc', 'Pause');
-  $('ctrl').innerHTML = `<table>${a}</table><table>${b}</table>`;
+  const c = r(['cFwd', 'cLeft', 'cBack', 'cRight'].map(kn).join(' '), 'Ranger 4x4: drive') + r(knAll('cBrake'), '4x4: handbrake') + r(knAll('cOut'), '4x4: get out')
+    + r(['cSeat1', 'cSeat2', 'cSeat3', 'cSeat4'].map(kn).join(' '), '4x4: driver / roof gun / front / rear seat') + r('Mouse (roof gun)', '4x4: aim and fire the roof gun');
+  const d = r('Mouse', 'Jet: steer (the jet turns to where you look)') + r(`${kn('jDown')} / ${kn('jUp')}`, 'Jet: nose down / up') + r(`${kn('jRollL')} / ${kn('jRollR')}`, 'Jet: roll left / right')
+    + r(`${kn('jYawL')} / ${kn('jYawR')}`, 'Jet: rudder left / right') + r(`${kn('jThrUp')} / ${kn('jThrDn')}`, 'Jet: throttle up / down (idle + down = brakes)')
+    + r(`${kn('jGun')} / ${kn('jAim')} / ${kn('jGbu')}`, 'Jet: cannon / AIM-120 / GBU-12') + r('Left / right click', 'Jet: fire / zoom') + r(knAll('jBomb'), 'Jet: drop a bomb')
+    + r(`${kn('jPod')} / ${kn('jIr')}`, 'Jet: targeting pod / thermal') + r(`${kn('jFlare')} / ${kn('jChaff')}`, 'Jet: flares / chaff') + r(knAll('jLook'), 'Jet: look around (hold)')
+    + r(`${kn('jView')} / ${kn('jGear')}`, 'Jet: cockpit view / gear') + r(knAll('jRearm'), 'Jet: rearm on your airfield') + r(knAll('jOut'), 'Jet: get out · hold in the air to eject');
+  $('ctrl').innerHTML = `<table>${a}</table><table>${b}</table><table>${c}</table><table>${d}</table>`;
 }
 $('bindReset').onclick = () => { resetKB(); saveKB(); listening = null; sfx('ui'); renderBinds('All keys are back to their defaults.'); };
 renderBinds();
@@ -819,7 +868,7 @@ function placeCamera(dt) {
 let jetWas = null;
 function jetSwitch() {
   const j = ME.alive ? ME.jet : null;
-  if (j && j !== jetWas) { jetWas = j; enteredJet(P, j); document.body.classList.add('injet'); BINO.on = false; msg(`F-35A · ${kn('use')} again to get out when stopped`, 2.5); }
+  if (j && j !== jetWas) { jetWas = j; enteredJet(P, j); document.body.classList.add('injet'); BINO.on = false; msg(`F-35A · ${kn('jOut')} to get out when stopped`, 2.5); }
   else if (!j && jetWas) { jetWas = null; leftJet(camera); hideJetHud(); document.body.classList.remove('injet'); if (ME.alive) equip(ME, ME.cur || 0); }
 }
 jcfg.me = () => ME; jcfg.msg = (t, s) => msg(t, s); jcfg.key = a => kn(a); jcfg.send = m => NET.peer?.send(m);
@@ -835,9 +884,9 @@ const vctl = {
 const _cd = new THREE.Vector3();
 function vehicleControls(dt) {
   const s = ME.veh, v = s.v, drv = s.seat === 0;
-  VIN.throttle = drv ? (K('fwd') ? 1 : 0) - (K('back') ? 1 : 0) : 0;
-  VIN.steer = drv ? (K('right') ? 1 : 0) - (K('left') ? 1 : 0) : 0;
-  VIN.brake = drv && K('jump');
+  VIN.throttle = drv ? (K('cFwd') ? 1 : 0) - (K('cBack') ? 1 : 0) : 0;
+  VIN.steer = drv ? (K('cRight') ? 1 : 0) - (K('cLeft') ? 1 : 0) : 0;
+  VIN.brake = drv && K('cBrake');
   if (s.seat === 1) {
     // the roof gun follows the camera: aim at whatever is under the crosshair
     camera.getWorldDirection(_cd);
@@ -846,9 +895,9 @@ function vehicleControls(dt) {
     aimGun(v, h ? h.x : fx, h ? h.y : fy, h ? h.z : fz, dt);
     if (fireGun(v, ME, dt, mouseL)) { sfx('shot', { cal: '7.62', wid: 'l240', loud: 1.25 }); shake = Math.min(0.45, shake + 0.035); }
   } else fireGun(v, ME, dt, false);
-  const want = KP('slot1') ? 0 : KP('slot2') ? 1 : KP('slot3') ? 2 : KP('plate') ? 3 : -1;
+  const want = KP('cSeat1') ? 0 : KP('cSeat2') ? 1 : KP('cSeat3') ? 2 : KP('cSeat4') ? 3 : -1;
   if (want >= 0 && want !== s.seat) { if (isClient()) netVeh({ a: 'seat', s: want }); else if (switchSeat(ME, want)) msg(SEATS[want].name, 1); else msg('That seat is taken', 1); }
-  if (KP('use') && time - vehPressT > 0.3) { if (isClient()) netVeh({ a: 'out' }); else { leaveSeat(ME); equip(ME, ME.cur || 0); } }
+  if (KP('cOut') && time - vehPressT > 0.3) { if (isClient()) netVeh({ a: 'out' }); else { leaveSeat(ME); equip(ME, ME.cur || 0); } }
 }
 const camV = new THREE.Vector3(); let camInit = false;
 function followCam(dt) {
@@ -1009,7 +1058,7 @@ function vehicleHud() {
   setT('vhud', `${VSTAT.name} · ${SEATS[s.seat].name} · ${Math.round(Math.abs(v.speed) * 3.6)} km/h · armour ${Math.max(0, Math.round(v.hp / VSTAT.hp * 100))}%` + (s.seat === 1 ? ` · ${v.mg.reload > 0 ? 'reloading' : v.mg.ammo + ' rounds'}` : ''));
   $('xh').style.opacity = s.seat === 1 ? 0.9 : 0; $('xh').style.transform = 'scale(1)';
   $('hint').style.display = 'block';
-  setT('hint', (s.seat === 0 ? `${kn('fwd')} ${kn('left')} ${kn('back')} ${kn('right')} drive · ${kn('jump')} handbrake · ` : s.seat === 1 ? 'Mouse aims and fires the roof gun · ' : '') + `${kn('use')} get out · 1 2 3 4 change seat`);
+  setT('hint', (s.seat === 0 ? `${kn('cFwd')} ${kn('cLeft')} ${kn('cBack')} ${kn('cRight')} drive · ${kn('cBrake')} handbrake · ` : s.seat === 1 ? 'Mouse aims and fires the roof gun · ' : '') + `${kn('cOut')} get out · ${['cSeat1', 'cSeat2', 'cSeat3', 'cSeat4'].map(kn).join(' ')} change seat`);
 }
 fxHooks.blast = (x, y, z, b) => { const d = Math.hypot(camera.position.x - x, camera.position.z - z); shake = Math.min(1.2, shake + Math.max(0, 1 - d / (20 * b)) * 0.45 * b); };
 
@@ -1126,7 +1175,7 @@ function frameBody(now) {
       if (atBack && KP('use')) { if (GAME.mode === 'range') refillAtRangeVehicle(); else { openCargo(atBack); return; } }
       else if (!ME.veh && !ME.jet && ME.downed <= 0 && !rt && KP('use') && nearestJet(ME)) { const nj = nearestJet(ME); if (isClient()) NET.peer?.send({ t: 'jet', a: 'in', id: nj.id }); else enterJet(ME, nj); vehPressT = time; }
       else if (!ME.veh && !ME.jet && ME.downed <= 0 && !rt && KP('use')) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); if (i < 0) msg('No free seats', 1); else if (isClient()) netVeh({ a: 'in', id: nv.id, s: i }); else if (enterSeat(ME, nv, i)) msg(`${VSTAT.name} · ${SEATS[i].name}`, 1.4); vehPressT = time; } }
-      const ev = ME.jet ? (jetControls(ME.jet, dt, { kd: c => keys.has(c), kp: c => pressed.has(c), mouseL, mouseR, wheel, P, firePressed, client: isClient(), me: ME, noUse: time - vehPressT < 0.4 }), []) : ME.veh ? (vehicleControls(dt), []) : updatePlayer(P, inp, dt);
+      const ev = ME.jet ? (jetControls(ME.jet, dt, { kd: K, kp: KP, mouseL, mouseR, wheel, P, firePressed, client: isClient(), me: ME, noUse: time - vehPressT < 0.4 }), []) : ME.veh ? (vehicleControls(dt), []) : updatePlayer(P, inp, dt);
       for (const e of ev) {
         if (e.type === 'step') sfx('step', e);
         else if (e.type === 'land') { sfx('land', e); landImpulse(e.speed); }
