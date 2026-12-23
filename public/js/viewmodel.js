@@ -135,7 +135,7 @@ function fire(a, cam) {
 function workBolt(w, am) { VM.cycle = w.def.bolt; VM.cycleDur = w.def.bolt; VM.cycleKind = 'bolt'; sfx('bolt'); am.chambered = true; }
 function startReload(a) {
   const w = wep(a), am = ammo(a);
-  if (VM.reload || am.reserve <= 0 || am.mag >= w.mag + (w.def.pump || w.def.bolt ? 0 : 1)) return;
+  if (VM.reload || am.reserve <= 0 || am.mag >= w.mag + (w.def.pump || w.def.bolt || w.launcher ? 0 : 1)) return; // a launcher holds one round, none extra in a chamber
   if (w.def.shellReload) { VM.reload = { kind: 'shell', t: 0, dur: w.def.shellReload, total: w.def.shellReload }; sfx('shell', { delay: 0.25 }); return; }
   const empty = am.mag === 0, dur = empty ? w.reloadEmpty : w.reload;
   VM.reload = { kind: empty ? 'empty' : 'tac', t: 0, dur };
@@ -149,7 +149,7 @@ function finishReload(a) {
     if (am.mag < w.mag && am.reserve > 0) { VM.reload = { kind: 'shell', t: 0, dur: w.def.shellReload }; sfx('shell', { delay: 0.25 }); return; }
     VM.reload = null; sfx('pump'); return;
   }
-  const cap = r.kind === 'tac' && !w.def.bolt ? w.mag + 1 : w.mag;
+  const cap = r.kind === 'tac' && !w.def.bolt && !w.launcher ? w.mag + 1 : w.mag;
   const take = Math.min(cap - am.mag, am.reserve); am.mag += take; am.reserve -= take; VM.reload = null;
   if (r.kind === 'empty') am.chambered = true;
 }
