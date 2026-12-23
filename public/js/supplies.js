@@ -90,3 +90,28 @@ export function planCargo(stock, actor, loadout, reportedAmmo) {
   }
   return { cargo, loadout: next.kit, ammo, eq };
 }
+
+// ---------- the ammo truck: one big pool, counted in rifle rounds; heavier rounds cost more of it
+export const TRUCK_STOCK = 6000;
+const ROUND_COST = { rocket: 60, '40mm': 15, '.50': 3, '.338': 3, '12g': 2 };
+const GEAR_COST = { frag: [2, 25], smoke: [1, 15] }; // most a soldier carries, and what each costs the truck
+export const roundCost = w => ROUND_COST[w.def.cal] ?? 1;
+// one hand-out: up to a magazine for each weapon (a rocket for a launcher) and a grenade if short, as far as the
+// stock goes. Changes nothing: returns { give: [rounds per weapon], gear: { frag: 1 }, cost, needed }.
+export function rearmPulse(weps, ammo, eq, stock) {
+  let left = Math.max(0, Math.floor(stock)), cost = 0, needed = false;
+  const give = weps.map((w, i) => {
+    const r = ammo[i]?.reserve; if (!Number.isFinite(r)) return 0;
+    const want = Math.max(0, Math.min(w.mag, w.reserve - r)); if (!want) return 0;
+    needed = true;
+    const c = roundCost(w), n = Math.min(want, Math.floor(left / c));
+    left -= n * c; cost += n * c; return n;
+  });
+  const gear = {};
+  for (const [k, [max, c]] of Object.entries(GEAR_COST)) {
+    if ((eq?.[k] || 0) >= max) continue;
+    needed = true;
+    if (left >= c) { gear[k] = 1; left -= c; cost += c; }
+  }
+  return { give, gear, cost, needed };
+}

@@ -18,7 +18,8 @@ import { updateFx, fxHooks } from './fx.js';
 import { segment } from './collide.js';
 import { jets, updateJets, nearestJet, enterJet, jcfg } from './aircraft.js';
 import { jetControls, jetCamera, renderCockpit, drawJetHud, hideJetHud, leftJet, enteredJet, jetFilter, renderWorld } from './jetview.js';
-import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSeat, switchSeat, aimGun, fireGun, SEATS, VSTAT, atVehicleCargo, useCargo } from './vehicles.js';
+import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSeat, switchSeat, aimGun, fireGun, atVehicleCargo, useCargo, truckAt, vhooks, TRUCK_FULL } from './vehicles.js';
+import { rearmPulse } from './supplies.js';
 import { EYES } from './rangermodel.js';
 import { toggleMap, updateMap, mapOpen, initMapUI } from './bigmap.js';
 import { tickAI, indexFoliage, aiCfg, clearIntel } from './ai.js';
@@ -189,7 +190,7 @@ const JET_ACTIONS = [
   ['jView', 'Cockpit view', ['KeyV']], ['jGear', 'Landing gear', ['KeyG']], ['jFlare', 'Flares (hold for salvos)', ['KeyX']], ['jChaff', 'Chaff (hold for salvos)', ['KeyZ']],
   ['jRearm', 'Rearm and change loadout (on your airfield)', ['KeyR']], ['jOut', 'Get out · hold in the air to eject', ['KeyF']],
 ];
-const BIND_SETS = [['foot', 'On foot', FOOT_ACTIONS], ['car', 'Ranger 4x4', CAR_ACTIONS], ['jet', 'Jets (F-35A and A-10C)', JET_ACTIONS]];
+const BIND_SETS = [['foot', 'On foot', FOOT_ACTIONS], ['car', 'Ranger 4x4 and ammo truck', CAR_ACTIONS], ['jet', 'Jets (F-35A and A-10C)', JET_ACTIONS]];
 const ACTIONS = BIND_SETS.flatMap(([set, , list]) => list.map(([id, label, d]) => [id, label, d, set]));
 // on-foot keys that still work while you are in a vehicle, so a vehicle key on them does two things at once
 const IN_VEHICLE = ['board', 'map', 'command', 'radio'];
@@ -254,7 +255,7 @@ function renderControls() {
     + r(`${kn('bandage')} / ${kn('medkit')} / ${kn('plate')}`, 'Bandage / medkit / armor plate') + r(knAll('rally'), 'Place a spawn point (squad leader, Frontline)')
     + r(`${kn('slot1')} / ${kn('slot2')} when dead`, 'Pick a spawn point') + r(knAll('board'), 'Scoreboard') + r('Esc', 'Pause');
   const c = r(['cFwd', 'cLeft', 'cBack', 'cRight'].map(kn).join(' '), 'Ranger 4x4: drive') + r(knAll('cBrake'), '4x4: handbrake') + r(knAll('cOut'), '4x4: get out')
-    + r(['cSeat1', 'cSeat2', 'cSeat3', 'cSeat4'].map(kn).join(' '), '4x4: driver / roof gun / front / rear seat') + r(knAll('cView'), '4x4: inside view from your seat / follow camera') + r('Mouse (roof gun)', '4x4: aim and fire the roof gun');
+    + r(['cSeat1', 'cSeat2', 'cSeat3', 'cSeat4'].map(kn).join(' '), '4x4: driver / roof gun / front / rear seat') + r(knAll('cView'), '4x4 and truck: inside view from your seat / follow camera') + r('Stand by its load bed', 'Ammo truck: restocks your ammo and grenades') + r('Mouse (roof gun)', '4x4: aim and fire the roof gun');
   const d = r('Mouse', 'Jet: steer (the jet turns to where you look)') + r(`${kn('jDown')} / ${kn('jUp')}`, 'Jet: nose down / up') + r(`${kn('jRollL')} / ${kn('jRollR')}`, 'Jet: roll left / right')
     + r(`${kn('jYawL')} / ${kn('jYawR')}`, 'Jet: rudder left / right') + r(`${kn('jThrUp')} / ${kn('jThrDn')}`, 'Jet: throttle up / down (idle + down = brakes)')
     + r(`${kn('jGun')} / ${kn('jAim')} / ${kn('jGbu')}`, 'Jet: cannon / AIM-120 / GBU-12') + r(`${kn('jAim')} / ${kn('jBomber')}`, 'A-10C: AGM-65 (press again: AIM-9X) / rockets (again: next kind)') + r('Left / right click', 'Jet: fire / zoom') + r(knAll('jBomb'), 'Jet: drop a bomb')
@@ -902,7 +903,7 @@ function vehicleControls(dt) {
     if (fireGun(v, ME, dt, mouseL)) { sfx('shot', { cal: '7.62', wid: 'l240', loud: 1.25 }); shake = Math.min(0.45, shake + 0.035); }
   } else fireGun(v, ME, dt, false);
   const want = KP('cSeat1') ? 0 : KP('cSeat2') ? 1 : KP('cSeat3') ? 2 : KP('cSeat4') ? 3 : -1;
-  if (want >= 0 && want !== s.seat) { if (isClient()) netVeh({ a: 'seat', s: want }); else if (switchSeat(ME, want)) msg(SEATS[want].name, 1); else msg('That seat is taken', 1); }
+  if (want >= 0 && want !== s.seat) { if (isClient()) netVeh({ a: 'seat', s: want }); else if (switchSeat(ME, want)) msg(v.spec.seats[want].name, 1); else msg('That seat is taken', 1); }
   if (KP('cView')) { vehInside = !vehInside; msg(vehInside ? 'Inside view' : 'Follow camera', 0.8); }
   if (KP('cOut') && time - vehPressT > 0.3) { if (isClient()) netVeh({ a: 'out' }); else { leaveSeat(ME); equip(ME, ME.cur || 0); } }
 }
@@ -911,7 +912,7 @@ const camV = new THREE.Vector3(); let camInit = false;
 let vehInside = false, lastVyaw = null;
 const _qv = new THREE.Quaternion(), _ql = new THREE.Quaternion(), _ev = new THREE.Euler();
 function insideCam(dt) {
-  const v = ME.veh.v, e = EYES[ME.veh.seat];
+  const v = ME.veh.v, e = (v.spec.eyes || EYES)[ME.veh.seat];
   if (lastVyaw !== null) { let d = v.yaw - lastVyaw; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; P.yaw += d; }
   lastVyaw = v.yaw;
   v.root.updateMatrixWorld(true);
@@ -931,9 +932,9 @@ function followCam(dt) {
   ME.body.root.visible = !inside; // your own body would fill the inside view
   if (inside) return insideCam(dt);
   lastVyaw = null;
-  const v = ME.veh.v, cp = Math.cos(P.pitch), dist = ME.veh.seat === 1 ? 6 : 7.5;
+  const v = ME.veh.v, cp = Math.cos(P.pitch), dist = v.spec.camD - (ME.veh.seat === 1 ? 1.5 : 0);
   if (BINO.on) {
-    const st = SEATS[ME.veh.seat], cy = Math.cos(v.yaw), sy = Math.sin(v.yaw);
+    const st = v.spec.seats[ME.veh.seat], cy = Math.cos(v.yaw), sy = Math.sin(v.yaw);
     camV.set(v.x + st.x * cy + st.z * sy, v.y + st.y + 0.72 - st.z * Math.sin(v.pitch) + st.x * Math.sin(v.roll), v.z - st.x * sy + st.z * cy); camInit = false;
     camera.position.copy(camV); camera.rotation.set(P.pitch, P.yaw, 0);
     const bt = fovFor(BINO.zoom); if (Math.abs(camera.fov - bt) > 0.01) { camera.fov += (bt - camera.fov) * Math.min(1, dt * 14); camera.updateProjectionMatrix(); }
@@ -941,7 +942,7 @@ function followCam(dt) {
     aiCfg.listener = { x: camera.position.x, z: camera.position.z, yaw: P.yaw }; setListener(camera.position.x, camera.position.y, camera.position.z, P.yaw, dt);
     return;
   }
-  const tx = v.x, ty = v.y + 2.1, tz = v.z;
+  const tx = v.x, ty = v.y + v.spec.camH, tz = v.z;
   let x = tx + Math.sin(P.yaw) * cp * dist, y = ty - Math.sin(P.pitch) * dist + 0.4, z = tz + Math.cos(P.yaw) * cp * dist;
   y = Math.max(y, heightAt(x, z) + 0.7);
   if (!camInit) { camV.set(x, y, z); camInit = true; } else camV.lerp(new THREE.Vector3(x, y, z), Math.min(1, dt * 14));
@@ -957,6 +958,27 @@ function followCam(dt) {
   setListener(camera.position.x, camera.position.y, camera.position.z, P.yaw, dt);
 }
 const vehicleRear = () => vehicles.find(v => atVehicleCargo(ME, v));
+// ---------- the ammo truck: stand at its load bed and it tops you up, a magazine a weapon each second
+function truckHint(v) {
+  const r = rearmPulse(ME.weps, ME.ammo, ME.eq, v.stock), load = `ammo load ${Math.round(v.stock / TRUCK_FULL * 100)}%`;
+  return !r.needed ? `Ammo truck · you're fully stocked · ${load}` : r.cost ? `Ammo truck · restocking your ammo and grenades · ${load}` : 'Ammo truck · the load is empty: it fills up again at your HQ';
+}
+let truckReqT = 0, truckSaidT = -9;
+function truckGave(give, gear) {
+  // a joiner's computer adds what the host handed out (never past a full reserve)
+  if (give) give.forEach((n, i) => { const w = ME.weps[i], m = ME.ammo[i]; if (w && m && n > 0) m.reserve = Math.min(w.reserve, m.reserve + (n | 0)); });
+  sfx('ammo');
+  if (time - truckSaidT > 4) { truckSaidT = time; msg('Restocking at the ammo truck', 1.2); }
+}
+vhooks.rearmed = (a, v, r) => { if (a === ME && !isClient()) truckGave(null, r.gear); };
+// a joiner asks the host once a second while standing at a truck; the host checks and answers with the rounds
+function truckRequests(dt) {
+  if (!isClient() || (truckReqT -= dt) > 0) return;
+  truckReqT = 1;
+  const v = ME.alive ? truckAt(ME) : null; if (!v) return;
+  if (!rearmPulse(ME.weps, ME.ammo, ME.eq, Math.max(1, v.stock)).needed) return;
+  netVeh({ a: 'rearm', id: v.id, ss: NET.ss, r: ME.ammo.map(m => m.reserve) });
+}
 let refillT = -99;
 function refillAtRangeVehicle() {
   if (time - refillT < 15) { msg(`Ammo cans are being restocked · ${Math.ceil(15 - (time - refillT))} s`, 1.2); return; }
@@ -1079,13 +1101,15 @@ function vehicleHud() {
     camInit = false; lastVyaw = null;
     if (el.style.display !== 'none') el.style.display = 'none';
     // prompt when standing next to one
-    if (ME.alive && ME.downed <= 0 && !reviveTarget() && vehicleRear()) { $('hint').style.display = 'block'; setT('hint', `Press ${kn('use')} to ${GAME.mode === 'range' ? 'refill ammo and gear' : 'open loadouts and supplies'} at the 4x4`); }
-    else if (ME.alive && ME.downed <= 0 && !reviveTarget()) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); $('hint').style.display = 'block'; setT('hint', i < 0 ? `${VSTAT.name} · no free seats` : `Press ${kn('use')} to get in ${VSTAT.name} (${SEATS[i].name.toLowerCase()})`); } }
+    const tk = ME.alive && ME.downed <= 0 && !reviveTarget() ? truckAt(ME) : null;
+    if (tk) { $('hint').style.display = 'block'; setT('hint', truckHint(tk)); }
+    else if (ME.alive && ME.downed <= 0 && !reviveTarget() && vehicleRear()) { $('hint').style.display = 'block'; setT('hint', `Press ${kn('use')} to ${GAME.mode === 'range' ? 'refill ammo and gear' : 'open loadouts and supplies'} at the 4x4`); }
+    else if (ME.alive && ME.downed <= 0 && !reviveTarget()) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); $('hint').style.display = 'block'; setT('hint', i < 0 ? `${nv.spec.name} · no free seats` : `Press ${kn('use')} to get in the ${nv.spec.name} (${nv.spec.seats[i].name.toLowerCase()})` + (nv.spec.supply ? ` · ammo load ${Math.round(nv.stock / TRUCK_FULL * 100)}%` : '')); } }
     return;
   }
   const v = s.v;
   el.style.display = 'block';
-  setT('vhud', `${VSTAT.name} · ${SEATS[s.seat].name} · ${Math.round(Math.abs(v.speed) * 3.6)} km/h · armour ${Math.max(0, Math.round(v.hp / VSTAT.hp * 100))}%` + (s.seat === 1 ? ` · ${v.mg.reload > 0 ? 'reloading' : v.mg.ammo + ' rounds'}` : ''));
+  setT('vhud', `${v.spec.name} · ${v.spec.seats[s.seat].name} · ${Math.round(Math.abs(v.speed) * 3.6)} km/h · armour ${Math.max(0, Math.round(v.hp / v.spec.hp * 100))}%` + (v.spec.supply ? ` · ammo load ${Math.round(v.stock / TRUCK_FULL * 100)}%` : '') + (s.seat === 1 ? ` · ${v.mg.reload > 0 ? 'reloading' : v.mg.ammo + ' rounds'}` : ''));
   $('xh').style.opacity = s.seat === 1 ? 0.9 : 0; $('xh').style.transform = 'scale(1)';
   $('hint').style.display = 'block';
   setT('hint', (s.seat === 0 ? `${kn('cFwd')} ${kn('cLeft')} ${kn('cBack')} ${kn('cRight')} drive · ${kn('cBrake')} handbrake · ` : s.seat === 1 ? 'Mouse aims and fires the roof gun · ' : '') + `${kn('cView')} ${vehInside ? 'follow camera' : 'inside view'} · ${kn('cOut')} get out · ${['cSeat1', 'cSeat2', 'cSeat3', 'cSeat4'].map(kn).join(' ')} change seat`);
@@ -1204,7 +1228,7 @@ function frameBody(now) {
       const atBack = !ME.veh && !ME.jet && ME.downed <= 0 && !rt ? vehicleRear() : null;
       if (atBack && KP('use')) { if (GAME.mode === 'range') refillAtRangeVehicle(); else { openCargo(atBack); return; } }
       else if (!ME.veh && !ME.jet && ME.downed <= 0 && !rt && KP('use') && nearestJet(ME)) { const nj = nearestJet(ME); if (isClient()) NET.peer?.send({ t: 'jet', a: 'in', id: nj.id }); else enterJet(ME, nj); vehPressT = time; }
-      else if (!ME.veh && !ME.jet && ME.downed <= 0 && !rt && KP('use')) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); if (i < 0) msg('No free seats', 1); else if (isClient()) netVeh({ a: 'in', id: nv.id, s: i }); else if (enterSeat(ME, nv, i)) msg(`${VSTAT.name} · ${SEATS[i].name}`, 1.4); vehPressT = time; } }
+      else if (!ME.veh && !ME.jet && ME.downed <= 0 && !rt && KP('use')) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); if (i < 0) msg('No free seats', 1); else if (isClient()) netVeh({ a: 'in', id: nv.id, s: i }); else if (enterSeat(ME, nv, i)) msg(`${nv.spec.name} · ${nv.spec.seats[i].name}`, 1.4); vehPressT = time; } }
       const ev = ME.jet ? (jetControls(ME.jet, dt, { kd: K, kp: KP, mouseL, mouseR, wheel, P, firePressed, client: isClient(), me: ME, noUse: time - vehPressT < 0.4 }), []) : ME.veh ? (vehicleControls(dt), []) : updatePlayer(P, inp, dt);
       for (const e of ev) {
         if (e.type === 'step') sfx('step', e);
@@ -1227,7 +1251,7 @@ function frameBody(now) {
     if (!isClient()) { for (const a of actors) updateVitals(a, dt); for (const a of actors) updateDrag(a); tickAI(dt); updateMode(dt); }
     netTick(dt);
     updateVehicles(dt, vctl); updateJets(dt);
-    updateHud(dt); vehicleHud(); updateMap(dt, ME, GAME);
+    updateHud(dt); vehicleHud(); truckRequests(dt); updateMap(dt, ME, GAME);
     if (ME.jet && ME.alive) drawJetHud(ME.jet, camera, dt, ME); else hideJetHud();
     if (GAME.mode === 'ops') { drawOps(opsNow(), dt); updateOpsScreen(dt); }
     pressed.clear(); firePressed = false; wheel = 0;
@@ -1310,7 +1334,8 @@ const netUI = {
   cargo: cargoReply,
   rearmed: () => { equip(ME); sfx('ammo'); },
   loadout: () => LO,
-  entered: (v, i) => msg(`${VSTAT.name} · ${SEATS[i].name}`, 1.4),
+  entered: (v, i) => msg(`${v.spec.name} · ${v.spec.seats[i].name}`, 1.4),
+  resupplied: m => truckGave(m.give, m.gear),
   exited: () => equip(ME, ME.cur || 0),
   left: why => { started = false; hudMode(); pause(); netUI.status(why); msg(why, 4); refreshList(); },
 };

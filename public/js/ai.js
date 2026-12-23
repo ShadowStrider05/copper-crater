@@ -10,7 +10,7 @@ import { fireBullet } from './bullets.js';
 import { zeroFor, OPTICS } from './data.js';
 import { inSmoke, puff } from './fx.js';
 import { throwNade, throwPower, fireRocket, projAim } from './throwables.js';
-import { vehicles, aimGun, fireGun, muzzleOf, enterSeat, leaveSeat, freeSeat, nearestVehicle, localOf } from './vehicles.js';
+import { vehicles, aimGun, fireGun, muzzleOf, enterSeat, leaveSeat, freeSeat, nearestVehicle, localOf, truckFor, atTruckBed } from './vehicles.js';
 import { findPath, vaultAt, inFine } from './nav.js';
 import { vehiclePath, roadRoute } from './vnav.js';
 import { sfx } from './audio.js';
@@ -171,6 +171,16 @@ export class Brain {
         if (nearestVehicle(a, 3.2) === v) { const i = v.seats[b.seat] ? freeSeat(v) : b.seat; if (i >= 0 && enterSeat(a, v, i)) { this.board = null; this.ridingSince = clock; return; } this.board = null; }
         else { this.state = 'advance'; this.goal = { x: v.x, z: v.z, key: 'board' }; return; }
       }
+    }
+    // short of rounds with nothing in sight: walk over to a friendly ammo truck parked nearby and stand at its bed
+    if (!this.tVis && !a.leader) {
+      const w0 = a.weps[0], m0 = a.ammo[0], low = w0 && m0 && !w0.launcher && m0.reserve < w0.mag * 1.5;
+      if (low && (!this.rearm || clock > this.rearm.until)) { const t = truckFor(a); this.rearm = t ? { ...t, until: clock + 45 } : { v: null, until: clock + 20 }; }
+      const R = this.rearm;
+      if (R?.v && clock < R.until && R.v.alive && R.v.stock >= 1 && m0 && m0.reserve < w0.reserve * 0.95) {
+        if (!atTruckBed(a, R.v)) { this.state = 'advance'; this.goal = { x: R.x, z: R.z, key: 'rearm' }; return; }
+        this.goal = { x: p.x, z: p.z, key: 'rearm' }; return; // there: wait while it hands out
+      } else if (R?.v) this.rearm = null;
     }
     // a buddy is down: go and get them, unless we can't get there in time or it would get us killed too
     {

@@ -1,7 +1,7 @@
 // Game modes: firing range, Team Deathmatch, and Frontline (six capture points, lives, squad-leader spawns).
 import { disposeTree } from './bake.js';
 import { actors, makeActor, spawnActor, hooks, kill, wep, setLoadout, NETF, clearBodies } from './actors.js';
-import { spawnVehicle, clearVehicles, vehicleSpot, vehicles, removeVehicle } from './vehicles.js';
+import { spawnVehicle, clearVehicles, vehicleSpot, vehicles, removeVehicle, vhooks } from './vehicles.js';
 import { Brain, aiCfg, clearIntel, intel, aiClock, crewVehicles } from './ai.js';
 import { bhooks } from './bullets.js';
 import { thooks, nades } from './throwables.js';
@@ -108,22 +108,31 @@ function roster(teamSize, skill, hostTeam = 'A') {
 function spawnAI(a, x, z, yaw) { if (a.remote) { spawnActor(a, x, z, yaw); return; } spawnActor(a, x, z, yaw); a.ammo.forEach(m => m.reserve *= 2); a.ai.reset(); }
 
 // ---------------- range
-export function startRange() { resetWorld(); GAME.mode = 'range'; player.team = 'A'; respawnAt(SPAWN.x, SPAWN.z, SPAWN.yaw); if (!NETF.client) { const s = vehicleSpot(SPAWN.x + 14, SPAWN.z + 14, 20); spawnVehicle('A', s.x, s.z, SPAWN.yaw); } }
+export function startRange() { resetWorld(); GAME.mode = 'range'; player.team = 'A'; respawnAt(SPAWN.x, SPAWN.z, SPAWN.yaw); if (!NETF.client) { const s = vehicleSpot(SPAWN.x + 14, SPAWN.z + 14, 20); spawnVehicle('A', s.x, s.z, SPAWN.yaw); const t = vehicleSpot(SPAWN.x - 16, SPAWN.z + 16, 24, 4.2); spawnVehicle('A', t.x, t.z, SPAWN.yaw, 'truck'); } }
 // one vehicle for each side at the start of every match, near where that side starts
 // four 4x4s for each side at the start of every match
-// a destroyed jeep stays as a wreck; a new one turns up at the team's HQ 45 seconds later
+// a destroyed jeep stays as a wreck; a new one turns up at the team's HQ 45 seconds later (a new ammo truck after 90)
+// and one ammo truck for each side, which restocks its load while parked at HQ
 const HQV = { spots: null, face: null, due: { A: [], B: [] } };
+vhooks.home = t => HQV.spots?.[t] || (GAME.mode === 'range' ? SPAWN : null);
+const CAP = { ranger: 4, truck: 1 };
+function hqSpot(c, type) {
+  const room = type === 'truck' ? 4.2 : 2.9;
+  for (let k = 0; k < 12; k++) { const a = Math.random() * 6.28, q = vehicleSpot(c.x + Math.cos(a) * (14 + k * 4), c.z + Math.sin(a) * (14 + k * 4), 26, room); if (vehicles.every(o => !o.alive || Math.hypot(o.x - q.x, o.z - q.z) > (type === 'truck' ? 11 : 8))) return q; }
+  return null;
+}
 function replaceVehicles(dt) {
   if (NETF.client || !HQV.spots || GAME.state !== 'play' || isOps()) return; // in Operations the commander buys new ones
-  for (const v of vehicles) if (!v.alive && !v.replaced) { v.replaced = true; HQV.due[v.team].push(45); }
+  for (const v of vehicles) if (!v.alive && !v.replaced) { v.replaced = true; HQV.due[v.team].push({ t: v.type === 'truck' ? 90 : 45, type: v.type || 'ranger' }); }
   for (const t of ['A', 'B']) {
-    const q = HQV.due[t]; for (let i = 0; i < q.length; i++) q[i] -= dt;
-    while (q.length && q[0] <= 0) {
-      q.shift();
-      if (vehicles.filter(v => v.alive && v.team === t).length >= 4) continue;
-      const c = HQV.spots[t]; let s = null;
-      for (let k = 0; k < 10 && !s; k++) { const a = Math.random() * 6.28, q2 = vehicleSpot(c.x + Math.cos(a) * (14 + k * 4), c.z + Math.sin(a) * (14 + k * 4), 26); if (vehicles.every(o => !o.alive || Math.hypot(o.x - q2.x, o.z - q2.z) > 8)) s = q2; }
-      if (s) { spawnVehicle(t, s.x, s.z, yawTo(s.x, s.z, HQV.face.x, HQV.face.z)); feed({ info: `${TEAMS[t].name}: a new 4x4 has arrived at HQ` }); }
+    const q = HQV.due[t]; for (const d of q) d.t -= dt;
+    for (const d of q.filter(d => d.t <= 0)) {
+      q.splice(q.indexOf(d), 1);
+      if (vehicles.filter(v => v.alive && v.team === t && (v.type || 'ranger') === d.type).length >= CAP[d.type]) continue;
+      const s = hqSpot(HQV.spots[t], d.type);
+      if (s) { spawnVehicle(t, s.x, s.z, yawTo(s.x, s.z, HQV.face.x, HQV.face.z), d.type); feed({ info: `${TEAMS[t].name}: a new ${d.type === 'truck' ? 'ammo truck' : '4x4'} has arrived at HQ` }); }
+      else d.t = 10; // no room just now: try again shortly
+      if (!s) q.push(d);
     }
   }
   // keep at most 12 wrecks about
@@ -144,6 +153,7 @@ function teamVehicles(spots, face) {
       if (!s) continue;
       placed.push(s); spawnVehicle(t, s.x, s.z, yawTo(s.x, s.z, face.x, face.z));
     }
+    const s = hqSpot(c, 'truck'); if (s) spawnVehicle(t, s.x, s.z, yawTo(s.x, s.z, face.x, face.z), 'truck');
   }
 }
 

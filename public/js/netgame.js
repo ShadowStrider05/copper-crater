@@ -17,7 +17,7 @@ import { sfx } from './audio.js';
 import { puff, explosionFx, bombFx } from './fx.js';
 import { packJets, packShots, applyJets, jetState, applyJetState, jetMsg, gunWeapon, setFieldTeams } from './aircraft.js';
 import { openHost, joinHost, PROTO } from './net.js';
-import { vehicles, packVehicle, vehicleById, spawnVehicle, forceId, enterSeat, leaveSeat, switchSeat, destroy, removeVehicle, useCargo } from './vehicles.js';
+import { vehicles, packVehicle, vehicleById, spawnVehicle, forceId, enterSeat, leaveSeat, switchSeat, destroy, removeVehicle, useCargo, rearmFrom } from './vehicles.js';
 
 export const NET = { lobby: null, lobbyView: null, stats: { fire: 0, hit: 0, sp: 0, died: 0 }, role: null, hostId: null, status: '', peers: [], peer: null, myId: 0, ss: 0, matchName: '', name: 'Player' };
 let ME = null, UI = {};
@@ -216,6 +216,11 @@ function hostMsg(rec, m) {
         if (result.loadout) sendRoster();
         return;
       }
+      if (m.a === 'rearm') { // a joiner standing at an ammo truck: their own reserve counts, the truck pays what it gives
+        const v = vehicleById(m.id), r = GAME.state === 'play' && m.ss === a.spawnSeq && Array.isArray(m.r) && m.r.length === a.weps.length ? rearmFrom(v, a, m.r) : null;
+        if (r?.cost) send(rec, { t: 'rearm', ss: a.spawnSeq, give: r.give, gear: r.gear });
+        return;
+      }
       if (!a.alive || a.downed > 0) return;
       if (m.a === 'in') { const v = vehicleById(m.id), i = m.s | 0; if (v && v.alive && i >= 0 && i < 4 && !v.seats[i] && Math.hypot(v.x - a.p.x, v.z - a.p.z) < 6) enterSeat(a, v, i); }
       else if (m.a === 'out') leaveSeat(a);
@@ -371,6 +376,7 @@ function clientMsg(m) {
       }
       UI.cargo?.(m); return;
     }
+    case 'rearm': if (m.ss === NET.ss && ME.alive && Array.isArray(m.give)) UI.resupplied?.({ give: m.give.map(n => Math.max(0, num(n) | 0)), gear: m.gear }); return;
     case 'died': NET.stats.died++; GAME.deathInfo = { by: m.by, team: m.team, w: m.w, d: num(m.d), head: !!m.head }; GAME.respawnT = 5; ME.alive = false; ME.deadT = 0; ME.downed = 0; return;
     case 'hurt': { const dir = m.dx != null ? { x: num(m.dx), y: 0, z: num(m.dz) } : null; hooks.onHurtPlayer?.(ME, { zone: m.z, helmetHit: !!m.hm, explosive: !!m.ex, dir }, num(m.dmg)); if (dir) ME.hitDir = { x: -dir.x, z: -dir.z, t: 1.2 }; return; }
     case 'gore': { const a = puppets.get(m.id); if (a && Array.isArray(m.p)) { const pend = () => { for (const pt of m.p) if ((/^(leg|shin|arm)[LR]$/.test(pt) || pt === 'head')) sever(a, pt, { x: num(m.d?.[0]), y: 0.3, z: num(m.d?.[1]) }); }; setTimeout(pend, 150); } return; }
@@ -421,7 +427,8 @@ function applyVehicles(list) {
     const [id, team, x, y, z, yaw, pitch, roll, speed, steer, hp] = e.slice(0, 11).map((q, i) => i === 1 ? q : num(q)), occ = e.slice(11, 15), my = num(e[15]), mp = num(e[16]);
     seen.add(id);
     let v = vehicleById(id);
-    if (!v) { v = spawnVehicle(team === 'B' ? 'B' : 'A', x, z, yaw); forceId(v, id); Object.assign(v, { y, pitch, roll }); }
+    if (!v) { v = spawnVehicle(team === 'B' ? 'B' : 'A', x, z, yaw, e[17] === 1 ? 'truck' : 'ranger'); forceId(v, id); Object.assign(v, { y, pitch, roll }); }
+    if (v.spec?.supply) v.stock = Math.max(0, num(e[18]));
     if (!v.alive) continue;
     if (v.seats[0] !== ME) v.net = { x, y, z, yaw, pitch, roll, speed, steer };
     if (v.seats[1] !== ME) { v.mg.yaw = my; v.mg.pitch = mp; }

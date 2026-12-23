@@ -10,7 +10,7 @@ import { jets, shots } from './aircraft.js';
 import { FIELDS } from './terrain.js';
 import { TEAMS } from './data.js';
 import { OTYPES } from './ops.js';
-import { crates } from './vehicles.js';
+import { crates, TRUCK_FULL } from './vehicles.js';
 
 const PX = 5; // metres per pixel of the background
 let bg = null, wrap = null, cv = null, open = false, drawT = 0;
@@ -219,7 +219,8 @@ export function drawMap(g, me, game, view, extra = {}) {
   for (const m of shots) if (m.k === 'm') { const [a, c] = tc(m.x, m.z); g.strokeStyle = '#ff3b30'; g.lineWidth = 2; g.strokeRect(a - 4, c - 4, 8, 8); label(g, `MSL ${(Math.hypot(m.x - me.p.x, m.z - me.p.z) / 1000).toFixed(1)} km`, a, c + 6, '#ff6a5a'); }
   // your side's vehicles
   for (const v of vehicles) if (v.alive && v.team === team) {
-    const [a, c] = tc(v.x, v.z); g.save(); g.translate(a, c); g.rotate(-v.yaw); g.fillStyle = col; g.fillRect(-3, -5, 6, 10); g.strokeStyle = '#111'; g.strokeRect(-3, -5, 6, 10); g.restore();
+    const [a, c] = tc(v.x, v.z), T = v.spec?.supply, hw = T ? 4 : 3, hl = T ? 7 : 5; g.save(); g.translate(a, c); g.rotate(-v.yaw); g.fillStyle = col; g.fillRect(-hw, -hl, hw * 2, hl * 2); g.strokeStyle = '#111'; g.strokeRect(-hw, -hl, hw * 2, hl * 2); g.restore();
+    if (T) label(g, `AMMO ${Math.round(v.stock / TRUCK_FULL * 100)}%`, a, c + 9, col); // the ammo truck, and how much it has left
   }
   // teammates
   for (const a of actors) if (a !== me && a.alive && a.team === team && (a.anim || a.veh)) { const [x, y] = tc(a.p.x, a.p.z); g.beginPath(); g.arc(x, y, 3.5, 0, 7); g.fillStyle = a.downed > 0 ? '#f0d060' : col; g.fill(); g.strokeStyle = '#111'; g.lineWidth = 1; g.stroke(); }

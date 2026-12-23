@@ -48,3 +48,26 @@ test('resupply uses only available rounds and gear, with separate stocks for RPG
   result = planCargo(result.cargo, equip(rifle), { ...rifle, secondary: 'none' });
   assert.equal(result.eq.bandage, 0);
 });
+
+import { rearmPulse, TRUCK_STOCK, roundCost } from '../public/js/supplies.js';
+test('the ammo truck hands out a magazine a weapon at a time and stops at a full reserve', () => {
+  const p = equip({ primary: 'k7', secondary: 'rk7', sidearm: 'p9' });
+  p.ammo[0].reserve = 0; p.ammo[1].reserve = 0; p.eq = { frag: 0, smoke: 1 };
+  const r = rearmPulse(p.weps, p.ammo, p.eq, TRUCK_STOCK);
+  assert.equal(r.give[0], p.weps[0].mag);
+  assert.equal(r.give[1], 1);
+  assert.equal(r.give[2], 0);
+  assert.deepEqual(r.gear, { frag: 1 });
+  assert.equal(r.cost, p.weps[0].mag + roundCost(p.weps[1]) + 25);
+  const full = equip({ primary: 'k7', secondary: 'none', sidearm: 'p9' }); full.eq = { frag: 2, smoke: 1 };
+  const none = rearmPulse(full.weps, full.ammo, full.eq, TRUCK_STOCK);
+  assert.equal(none.cost, 0); assert.equal(none.needed, false);
+});
+test('an empty truck gives nothing but knows rounds were wanted', () => {
+  const p = equip({ primary: 'k7', secondary: 'none', sidearm: 'p9' });
+  p.ammo[0].reserve = 0; p.eq = { frag: 2, smoke: 1 };
+  const r = rearmPulse(p.weps, p.ammo, p.eq, 10);
+  assert.equal(r.give[0], 10); assert.equal(r.cost, 10);
+  const e = rearmPulse(p.weps, p.ammo, p.eq, 0);
+  assert.equal(e.cost, 0); assert.equal(e.needed, true);
+});
