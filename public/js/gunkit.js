@@ -216,19 +216,19 @@ export function buildMuzzle(b, mz, B0, y, s = 1, part = 'root') {
 
 // ---------- under-barrel kit on a rail section whose bottom is at uy. f is the forward distance of the grip's centre.
 // Returns where the left hand goes.
-export function buildUnder(b, kind, f, uy, mountW = 0.018) {
+export function buildUnder(b, kind, f, uy, mountW = 0.018, part = 'root') {
   if (kind === 'none') return null;
-  b.add('root', 'black', box(mountW, 0.006, 0.05, 0, uy - 0.0025, -f, 0.0015));
+  b.add(part, 'black', box(mountW, 0.006, 0.05, 0, uy - 0.0025, -f, 0.0015));
   if (kind === 'vgrip') {
-    b.add('root', 'poly', lathe([[0.0001, 0], [0.0145, 0], [0.0165, 0.004], [0.0155, 0.02], [0.0135, 0.045], [0.0145, 0.066], [0.0175, 0.074]], 0, 20).rotateX(Math.PI / 2).scale(0.88, 1, 1.12).translate(0, uy - 0.079, -f));
-    for (let i = 0; i < 6; i++) b.add('root', 'poly', new THREE.TorusGeometry(0.0143, 0.0011, 6, 20).rotateX(Math.PI / 2).scale(0.9, 1, 1.13).translate(0, uy - 0.027 - i * 0.0078, -f));
+    b.add(part, 'poly', lathe([[0.0001, 0], [0.0145, 0], [0.0165, 0.004], [0.0155, 0.02], [0.0135, 0.045], [0.0145, 0.066], [0.0175, 0.074]], 0, 20).rotateX(Math.PI / 2).scale(0.88, 1, 1.12).translate(0, uy - 0.079, -f));
+    for (let i = 0; i < 6; i++) b.add(part, 'poly', new THREE.TorusGeometry(0.0143, 0.0011, 6, 20).rotateX(Math.PI / 2).scale(0.9, 1, 1.13).translate(0, uy - 0.027 - i * 0.0078, -f));
     return { ly: uy - 0.055, lz: -f };
   } else if (kind === 'agrip') {
-    b.add('root', 'poly', side([[f - 0.045, uy - 0.004], [f - 0.04, uy - 0.03], [f - 0.03, uy - 0.034], [f + 0.045, uy - 0.009], [f + 0.05, uy - 0.004]], 0.026, 0.005, [], 2));
+    b.add(part, 'poly', side([[f - 0.045, uy - 0.004], [f - 0.04, uy - 0.03], [f - 0.03, uy - 0.034], [f + 0.045, uy - 0.009], [f + 0.05, uy - 0.004]], 0.026, 0.005, [], 2));
     return { ly: uy - 0.032, lz: -(f - 0.01) };
   } else if (kind === 'bipod') {
-    b.add('root', 'black', box(0.034, 0.012, 0.022, 0, uy - 0.01, -f, 0.002));
-    for (const s of [-1, 1]) { b.add('root', 'steel', cyl(0.0045, 0.1, s * 0.0125, uy - 0.0125, -f + 0.055, 12), cyl(0.0032, 0.05, s * 0.0125, uy - 0.0125, -f + 0.125, 12)); b.add('root', 'rubber', cyl(0.0055, 0.014, s * 0.0125, uy - 0.0125, -f + 0.152, 12)); }
+    b.add(part, 'black', box(0.034, 0.012, 0.022, 0, uy - 0.01, -f, 0.002));
+    for (const s of [-1, 1]) { b.add(part, 'steel', cyl(0.0045, 0.1, s * 0.0125, uy - 0.0125, -f + 0.055, 12), cyl(0.0032, 0.05, s * 0.0125, uy - 0.0125, -f + 0.125, 12)); b.add(part, 'rubber', cyl(0.0055, 0.014, s * 0.0125, uy - 0.0125, -f + 0.152, 12)); }
     return null;
   }
   return null;

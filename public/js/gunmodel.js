@@ -5,6 +5,7 @@ import { makeM4, makeHK416, makeM110 } from './m4model.js';
 import { makeAKM, makeAK74M, makeRPK74M } from './ak.js';
 import { makeSCARH } from './scar.js';
 import { makeMP5, makeVector, makeP90 } from './smg.js';
+import { makeM590, makeM1014 } from './shotgun.js';
 import { materials, Build, buildOptic } from './gunkit.js';
 
 const mat = (c, r, m) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: m });
@@ -29,7 +30,7 @@ function torus(p, m, r, t, x, y, z) { const o = new THREE.Mesh(new THREE.TorusGe
 
 // returns { root, sightY, sightZ, muzzleZ, eject, parts: {mag, bolt, pump, slide, front, rear}, hands: {l, r} }
 // detailed first-person models, by weapon id; other soldiers carry the simple models below
-const DETAILED = { k7: makeM4, hk416: makeHK416, dmr: makeM110, ak47: makeAKM, kr74: makeAK74M, rpk: makeRPK74M, br: makeSCARH, mp5: makeMP5, v45: makeVector, pdw: makeP90 };
+const DETAILED = { k7: makeM4, hk416: makeHK416, dmr: makeM110, ak47: makeAKM, kr74: makeAK74M, rpk: makeRPK74M, br: makeSCARH, mp5: makeMP5, v45: makeVector, pdw: makeP90, s12: makeM590, s20: makeM1014 };
 export function makeGun(w, att, lite = false) {
   const md = w.def.model, root = new THREE.Group(), parts = {};
   if (!lite && DETAILED[w.id]) return DETAILED[w.id](w, att, OPTICS); // first person: the detailed models
