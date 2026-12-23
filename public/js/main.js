@@ -17,7 +17,7 @@ import { updateNades, thooks } from './throwables.js';
 import { updateFx, fxHooks } from './fx.js';
 import { segment } from './collide.js';
 import { jets, updateJets, nearestJet, enterJet, jcfg } from './aircraft.js';
-import { jetControls, jetCamera, renderCockpit, drawJetHud, hideJetHud, leftJet, enteredJet, jetFilter } from './jetview.js';
+import { jetControls, jetCamera, renderCockpit, drawJetHud, hideJetHud, leftJet, enteredJet, jetFilter, renderWorld } from './jetview.js';
 import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSeat, switchSeat, aimGun, fireGun, SEATS, VSTAT, atVehicleCargo, useCargo } from './vehicles.js';
 import { toggleMap, updateMap, mapOpen, initMapUI } from './bigmap.js';
 import { tickAI, indexFoliage, aiCfg, clearIntel } from './ai.js';
@@ -1140,7 +1140,7 @@ function frameBody(now) {
   if ((lodT -= dt) <= 0) { lodT = 0.25; updateLOD(camera.position.x, camera.position.z); }
   }
   renderer.info.reset(); renderer.clear();
-  renderer.render(scene, camera);
+  renderWorld(renderer, scene, camera, ME);
   renderer.clearDepth();
   if (!scoped(ME) && ME.alive && !ME.veh && !ME.jet) renderer.render(gunScene, gunCam);
   if (ME.jet && ME.alive) renderCockpit(renderer, camera, ME.jet);

@@ -182,7 +182,25 @@ export function leftJet(camera) {
 }
 export const podOn = () => VIEW.pod;
 // the pod's picture: black and white, or thermal (dark ground, people and engines drawn bright on top)
-export const jetFilter = () => !VIEW.pod ? '' : VIEW.ir ? 'grayscale(1) brightness(0.45) contrast(1.7)' : 'grayscale(1) contrast(1.25)';
+export const jetFilter = () => !VIEW.pod ? '' : VIEW.ir ? 'contrast(1.15)' : 'grayscale(1) contrast(1.25)';
+// thermal: the world drawn cold and grey, then every soldier, vehicle and jet drawn white-hot on top of it
+const HOT = 5, coldMat = new THREE.MeshLambertMaterial({ color: 0x5a5a5a }), hotMat = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false });
+const tagHot = root => { if (!root || root.userData.hotTag) return; root.userData.hotTag = true; root.traverse(o => o.layers.enable(HOT)); };
+const hidden = [];
+export function renderWorld(renderer, scene, camera, me) {
+  if (!(VIEW.pod && VIEW.ir && me?.jet && me.alive)) { renderer.render(scene, camera); return; }
+  for (const a of actors) if (a.alive && a.body?.root) tagHot(a.body.root);
+  for (const v of vehicles) if (v.alive) tagHot(v.root);
+  for (const q of jets) if (q.alive) tagHot(q.root);
+  // sprites (smoke, sparks) and lines can't take the grey material: keep them out of the thermal picture
+  scene.traverseVisible(o => { if (o.isSprite || o.isPoints || o.isLine) hidden.push(o); });
+  for (const o of hidden) o.visible = false;
+  const fog = scene.fog, bg = scene.background; scene.fog = null; scene.background = null;
+  scene.overrideMaterial = coldMat; renderer.render(scene, camera);
+  scene.overrideMaterial = hotMat; camera.layers.set(HOT); renderer.render(scene, camera); camera.layers.set(0);
+  scene.overrideMaterial = null; scene.fog = fog; scene.background = bg;
+  for (const o of hidden) o.visible = true; hidden.length = 0;
+}
 
 // ---------- the cockpit: the photo panorama around your head, glass cut out, drawn over the world
 const cockScene = new THREE.Scene(), cockCam = new THREE.PerspectiveCamera(70, 1, 0.05, 50);
@@ -213,7 +231,7 @@ function hudCanvas() {
 const _s = new THREE.Vector3();
 function scr(camera, x, y, z, W, H) { _s.set(x, y, z).project(camera); if (_s.z > 1 || _s.z < -1) return null; return { x: (_s.x + 1) / 2 * W, y: (1 - _s.y) / 2 * H }; }
 export function drawJetHud(j, camera, dt, me) {
-  const c = hudCanvas(); c.style.display = 'block';
+  const c = hudCanvas(); c.style.display = 'block'; camera.updateMatrixWorld(true);
   const W = innerWidth, H = innerHeight, dpr = Math.min(2, devicePixelRatio || 1);
   if (c.width !== W * dpr || c.height !== H * dpr) { c.width = W * dpr; c.height = H * dpr; }
   const x = hx; x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, W, H);
