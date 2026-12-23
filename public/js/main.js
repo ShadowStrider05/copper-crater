@@ -911,7 +911,7 @@ const camV = new THREE.Vector3(); let camInit = false;
 // the inside view: your eyes in your seat; the mouse looks round the cabin and the view turns and tilts with the 4x4
 let vehInside = false, lastVyaw = null;
 const _qv = new THREE.Quaternion(), _ql = new THREE.Quaternion(), _ev = new THREE.Euler();
-function insideCam(dt) {
+function insideCam(dt, late = false) {
   const v = ME.veh.v, e = (v.spec.eyes || EYES)[ME.veh.seat];
   if (lastVyaw !== null) { let d = v.yaw - lastVyaw; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; P.yaw += d; }
   lastVyaw = v.yaw;
@@ -919,14 +919,18 @@ function insideCam(dt) {
   camera.position.set(e[0], e[1], e[2]).applyMatrix4(v.root.matrixWorld);
   _qv.setFromEuler(_ev.set(v.pitch, v.yaw, v.roll, 'YXZ')); _ql.setFromEuler(_ev.set(P.pitch, P.yaw - v.yaw, 0, 'YXZ'));
   camera.quaternion.copy(_qv).multiply(_ql);
-  shake = Math.max(0, shake - dt * 2);
+  if (!late) shake = Math.max(0, shake - dt * 2);
   const sh = shake * 0.012 + Math.min(1, Math.abs(v.speed) / 25) * 0.0025; // a little road judder at speed
   camera.rotation.x += (Math.random() - .5) * sh; camera.rotation.y += (Math.random() - .5) * sh;
   const target = fovFor(1);
-  if (Math.abs(camera.fov - target) > 0.01) { camera.fov += (target - camera.fov) * Math.min(1, dt * 6); camera.updateProjectionMatrix(); }
+  if (!late && Math.abs(camera.fov - target) > 0.01) { camera.fov += (target - camera.fov) * Math.min(1, dt * 6); camera.updateProjectionMatrix(); }
   sky.position.copy(camera.position); followSun(v.x, v.y, v.z);
+  if (!late) return; // the ears move once a frame, with the cab
   aiCfg.listener = { x: camera.position.x, z: camera.position.z, yaw: P.yaw }; setListener(camera.position.x, camera.position.y, camera.position.z, P.yaw, dt);
 }
+// the camera is placed before the vehicles move each frame; in a seat that left it a frame behind the cab, so at speed
+// you slid back through your seat and the view shook. Once the vehicles have moved, put the eyes back in the seat.
+function seatCamLate(dt) { if (ME.veh && ME.alive && vehInside && !BINO.on) insideCam(dt, true); }
 function followCam(dt) {
   const inside = vehInside && !BINO.on;
   ME.body.root.visible = !inside; // your own body would fill the inside view
@@ -1250,12 +1254,12 @@ function frameBody(now) {
     updateNades(dt);
     if (!isClient()) { for (const a of actors) updateVitals(a, dt); for (const a of actors) updateDrag(a); tickAI(dt); updateMode(dt); }
     netTick(dt);
-    updateVehicles(dt, vctl); updateJets(dt);
+    updateVehicles(dt, vctl); seatCamLate(dt); updateJets(dt);
     updateHud(dt); vehicleHud(); truckRequests(dt); updateMap(dt, ME, GAME);
     if (ME.jet && ME.alive) drawJetHud(ME.jet, camera, dt, ME); else hideJetHud();
     if (GAME.mode === 'ops') { drawOps(opsNow(), dt); updateOpsScreen(dt); }
     pressed.clear(); firePressed = false; wheel = 0;
-  } else { jetSwitch(); placeCamera(dt); netTick(dt); updateVehicles(dt, vctl); updateJets(dt); if (!(ME.jet && ME.alive)) hideJetHud(); updateMap(dt, ME, GAME); if (GAME.mode === 'ops') { drawOps(opsNow(), dt); updateOpsScreen(dt); } if (GAME.state === 'end') updateHud(dt); }
+  } else { jetSwitch(); placeCamera(dt); netTick(dt); updateVehicles(dt, vctl); seatCamLate(dt); updateJets(dt); if (!(ME.jet && ME.alive)) hideJetHud(); updateMap(dt, ME, GAME); if (GAME.mode === 'ops') { drawOps(opsNow(), dt); updateOpsScreen(dt); } if (GAME.state === 'end') updateHud(dt); }
   if (!isClient()) {
     const E = GAME.state === 'play' && GAME.front?.election;
     renderVote(E?.candidates.includes(ME) ? { c: E.candidates.map(p => [p.id, p.name]), voted: E.votes.has(ME) } : null);
