@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { OPTICS } from './data.js';
 import { makeM4 } from './m4model.js';
+import { materials, Build, buildOptic } from './gunkit.js';
 
 const mat = (c, r, m) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: m });
 export const GM = {
@@ -29,7 +30,7 @@ export function makeGun(w, att, lite = false) {
   if (md.launcher) return makeLauncher(w, att, lite, root);
   if (md.revolver) return makeRevolver(w, att, lite, root);
   if (md.pistol) return makePistol(w, att, lite, root);
-  if (md.detailed && !lite) return makeM4(w, att, OPTICS, addOptic); // the first-person M4 has its own detailed model
+  if (md.detailed && !lite) return makeM4(w, att, OPTICS); // the first-person M4 has its own detailed model
   const F = furn(md.col), R = md.recv, Gd = md.guard, rail = 0.052;
   const recvZ0 = 0.04, recvZ1 = recvZ0 - R, guardZ1 = recvZ1 - Gd;
   // lower and upper receiver
@@ -148,6 +149,7 @@ export function makeGun(w, att, lite = false) {
 // red dot, holographic, 3x and variable scopes, standing on the rail at `oz`
 function addOptic(root, opt, rail, oz, lite, parts, black = GM.black) {
   const sightY = rail + OPTICS[opt].sightY;
+  if (!lite && opt !== 'iron') { materials(); const b = new Build(); buildOptic(b, root, opt, rail, oz, parts, OPTICS); b.into({ root }); return; } // first person: the detailed optics
   if (opt === 'dot') {
     B(root, black, 0.03, 0.01, 0.05, 0, rail + 0.004, oz);
     Cy(root, GM.blackOpen, 0.017, 0.034, 0, sightY, oz, 16, 0.017, true);
