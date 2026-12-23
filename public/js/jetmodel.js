@@ -73,11 +73,11 @@ function paint() {
   return { map, bump: tex(bv) };
 }
 // markings that differ by side: an emblem and a tail code
-function markTex(team) {
+export function markTex(team, code = team === 'A' ? '03-35' : '07-41') {
   const cv = document.createElement('canvas'); cv.width = 256; cv.height = 256; const c = cv.getContext('2d'); c.fillStyle = c.strokeStyle = '#c3cbd2'; c.textAlign = 'center';
   c.lineWidth = 7; c.beginPath(); c.arc(64, 64, 38, 0, 7); c.stroke(); c.fillRect(2, 52, 20, 24); c.fillRect(106, 52, 20, 24);
   c.beginPath(); if (team === 'A') for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? 13 : 32; c.lineTo(64 + Math.cos(a) * r, 64 + Math.sin(a) * r); } else { c.moveTo(64, 34); c.lineTo(92, 64); c.lineTo(64, 94); c.lineTo(36, 64); } c.fill();
-  c.font = '700 74px "Barlow Condensed",Arial Narrow,sans-serif'; c.fillText(team === 'A' ? 'CS' : 'IF', 192, 74); c.font = '600 44px "Barlow Condensed",Arial Narrow,sans-serif'; c.fillText(team === 'A' ? '03-35' : '07-41', 192, 118);
+  c.font = '700 74px "Barlow Condensed",Arial Narrow,sans-serif'; c.fillText(team === 'A' ? 'CS' : 'IF', 192, 74); c.font = '600 44px "Barlow Condensed",Arial Narrow,sans-serif'; c.fillText(code, 192, 118);
   const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
 }
 let MT = null;
@@ -91,7 +91,7 @@ function materials() {
     skin: new THREE.MeshStandardMaterial({ map: p.map, bumpMap: p.bump, bumpScale: 1, roughness: 0.6, metalness: 0.25, envMap: env, envMapIntensity: 0.45 }),
     solid: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.35, envMap: env, envMapIntensity: 0.55, side: THREE.DoubleSide }),
     glass: new THREE.MeshStandardMaterial({ color: 0x8a6a3c, roughness: 0.04, metalness: 0.55, envMap: env, envMapIntensity: 1.1, transparent: true, opacity: 0.42, depthWrite: false }),
-    mark: {},
+    mark: {}, env,
   };
   for (const t of Object.keys(TEAMS)) MT.mark[t] = new THREE.MeshStandardMaterial({ map: markTex(t), transparent: true, opacity: 0.8, roughness: 0.6, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3 });
   return MT;
@@ -296,6 +296,8 @@ function gbu() {
   for (const z of [-0.25, 0.1]) add(g, box(0.03, 0.05, 0.05), COL.dark, 0, 0.15, z);
   blades(g, 0x6b7043, 4, Math.PI / 4, 0.05, 0.21, -1.52, -1.32, -1.42, -1.32); blades(g, 0x6d7378, 4, Math.PI / 4, 0.1, 0.36, 0.95, 1.5, 1.25, 1.5, 0.018); return g;
 }
+// the shape tools, shared with the A-10 (a10model.js)
+export const KIT = { table, sheet, steps, add, box, tube, lathe, blades, mirror, cubic, quad, mat, COL, materials, GEAR_H };
 const STORE = {};
 export function storeMesh(k) { STORE[k] ||= bakeTree(k === 'aim' ? aim() : gbu(), materials().solid); return STORE[k].clone(); }
 

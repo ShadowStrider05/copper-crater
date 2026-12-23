@@ -46,7 +46,7 @@ export function opsAct(a, m) {
     case 'spawn': return placeSpawn(a, x, z);
     case 'rmspawn': return removeSpawn(a, m.id | 0);
     case 'jeep': return callJeep(a, x, z);
-    case 'jet': return callJet(a);
+    case 'jet': return callJet(a, m.type === 'a10' ? 'a10' : 'f35');
     case 'drop': return callDrop(a, x, z, m.o);
     case 'off': return toggleOfficer(a, m.id | 0);
     case 'redeploy': return redeploy(a, m.i | 0);

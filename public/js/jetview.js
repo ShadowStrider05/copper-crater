@@ -2,7 +2,8 @@
 import * as THREE from 'three';
 import { scene } from './world.js';
 import { heightAt, WATER } from './terrain.js';
-import { dropChaff, jets, shots, SEL, count, locked, gunLead, instructor, leaveJet, dropFlares, startRearm, canRearm, LOADOUTS, bombSolution, groundHit, agl, fireMissile, dropBomb, jcfg, pilotGun, onOwnField, fieldOf } from './aircraft.js';
+import { dropChaff, jets, shots, count, locked, lockNeed, gLocked, gunLead, instructor, leaveJet, dropFlares, startRearm, canRearm, bombSolution, groundHit, agl, fireMissile, dropBomb, jcfg, pilotGun, onOwnField, fieldOf, fireAGM, fireRocket, rocketStep, rocketImpact, WNAME, isBomb, isRocket, BOMBS, ROCKETS, firstOf } from './aircraft.js';
+import { A10_EYE } from './a10model.js';
 import { sfx, jetEars } from './audio.js';
 import { actors } from './actors.js';
 import { vehicles } from './vehicles.js';
@@ -15,21 +16,28 @@ export function enteredJet(P, j) {
   const f = new THREE.Vector3(0, 0, -1).applyQuaternion(j.q); P.yaw = Math.atan2(-f.x, -f.z); P.pitch = Math.max(-1.4, Math.min(1.4, Math.asin(Math.max(-1, Math.min(1, f.y)))));
 }
 // io: { kd(action), kp(action), mouseL, mouseR, firePressed, wheel, P, client, me, noUse }
+// The weapon keys pick by kind: F-35A 1 gun, 2 AIM-120, 3 GBU-12. A-10C 1 gun, 2 AGM-65 (again: AIM-9X), 3 the bombs
+// it carries (again: the next kind), 4 the rockets (again: the next kind).
 // Keys are the player's jet key bindings (Settings): by default W/S nose down/up, A/D roll, Q/E rudder,
 // Shift/Ctrl throttle (Ctrl at idle = brakes), Space drops a bomb, hold C to look around, B targeting pod,
 // T thermal view in the pod, G gear, X flares, Z chaff, V cockpit, R rearm, F get out (hold in the air to eject),
 // 1/2/3 weapon (1-4 pick a loadout while rearming). Mouse buttons stay fixed: click fires, right click zooms.
 const key = a => jcfg.key?.(a) ?? a;
+const WKEY = { gun: 'jGun', aim: 'jAim', agm: 'jAim', aim9: 'jAim', ...Object.fromEntries(BOMBS.map(k => [k, 'jGbu'])), ...Object.fromEntries(ROCKETS.map(k => [k, 'jBomber'])) }, LOKEYS = ['jGun', 'jAim', 'jGbu', 'jBomber'];
+function pick(j, k, again) { if (k === 'gun' || count(j, k)) { j.sel = k; return true; } if (!again) jcfg.msg(`No ${WNAME[k]}s left`, 1); return false; }
+// the next kind of a group the jet still carries (pressing the key again steps through them)
+function cycle(j, list, none) { const have = list.filter(k => count(j, k)); if (!have.length) { jcfg.msg(none, 1); return; } const i = have.indexOf(j.sel); j.sel = have[(i + 1) % have.length]; jcfg.msg(WNAME[j.sel], 0.8); }
 export function jetControls(j, dt, io) {
   const { kd, kp, P } = io, c = j.ctl;
   if (VIEW.rearmT > 0) {
     VIEW.rearmT -= dt;
-    const pick = kp('jGun') ? 'strike' : kp('jAim') ? 'air' : kp('jGbu') ? 'mixed' : kp('jBomber') ? 'bomber' : null;
-    if (pick) { VIEW.rearmT = 0; if (io.client) jcfg.send?.({ t: 'jet', a: 'rearm', lo: pick }); else if (startRearm(j, pick)) jcfg.msg(`Rearming · ${LOADOUTS[pick].name} · 10 s`, 2); }
+    const LO = Object.keys(j.spec.LO), i = LOKEYS.findIndex(a => kp(a)), lo = i >= 0 ? LO[i] : null;
+    if (lo) { VIEW.rearmT = 0; if (io.client) jcfg.send?.({ t: 'jet', a: 'rearm', lo }); else if (startRearm(j, lo)) jcfg.msg(`Rearming · ${j.spec.LO[lo].name} · 10 s`, 2); }
   } else {
-    if (kp('jGun')) j.sel = 0;
-    if (kp('jAim')) { if (count(j, 'aim')) j.sel = 1; else jcfg.msg('No AIM-120s left', 1); }
-    if (kp('jGbu')) { if (count(j, 'gbu')) j.sel = 2; else jcfg.msg('No GBU-12s left', 1); }
+    if (kp('jGun')) j.sel = 'gun';
+    if (kp('jAim')) { if (j.type !== 'a10') pick(j, 'aim'); else if (j.sel === 'agm' && count(j, 'aim9')) pick(j, 'aim9'); else if (!pick(j, 'agm', true)) pick(j, 'aim9'); }
+    if (kp('jGbu')) { if (j.type === 'a10') cycle(j, BOMBS, 'No bombs left'); else pick(j, 'gbu'); }
+    if (kp('jBomber') && j.type === 'a10') cycle(j, ROCKETS, 'No rockets left');
   }
   if (kp('jRearm')) { if (canRearm(j)) VIEW.rearmT = 8; else jcfg.msg(j.rearmT > 0 ? 'Rearming…' : onOwnField(j) ? 'Stop the jet to rearm' : 'Land at your own airfield and stop to rearm', 1.6); }
   // throttle
@@ -73,13 +81,17 @@ export function jetControls(j, dt, io) {
   }
   c.brake = dn && j.throttle <= 0.001;
   // weapons: click fires the gun or a missile; Space drops a bomb whatever is picked
-  pilotGun(j, dt, j.sel === 0 && io.mouseL && !(VIEW.rearmT > 0), io.client);
+  pilotGun(j, dt, j.sel === 'gun' && io.mouseL && !(VIEW.rearmT > 0), io.client);
+  // the Maverick's seeker takes what the pod is locked on
+  j.podLock = VIEW.podLock;
+  if (isRocket(j.sel) && count(j, j.sel) && rocketStep(j, dt, io.mouseL && !VIEW.pod && !(VIEW.rearmT > 0))) { if (io.client) jcfg.send?.({ t: 'jet', a: 'rk', k: j.sel }); else fireRocket(j, j.sel); }
   if (io.firePressed && VIEW.pod) podLockToggle(j, io.client);
   else if (io.firePressed) {
-    if (j.sel === 1) { if (!count(j, 'aim')) jcfg.msg('No AIM-120s left', 1); else if (!locked(j)) jcfg.msg('No lock: keep an enemy jet in front of you', 1.2); else if (io.client) jcfg.send?.({ t: 'jet', a: 'aim', id: j.lock.id }); else fireMissile(j, j.lock); }
-    if (j.sel === 2) releaseBomb(j, io.client);
+    if (j.sel === 'aim' || j.sel === 'aim9') { const heat = j.sel === 'aim9'; if (!count(j, j.sel)) jcfg.msg(`No ${WNAME[j.sel]}s left`, 1); else if (!locked(j)) jcfg.msg(heat ? 'No tone: put an enemy jet in front of the nose, within 4 km' : 'No lock: keep an enemy jet in front of you', 1.2); else if (io.client) jcfg.send?.({ t: 'jet', a: 'aim', id: j.lock.id, heat: heat ? 1 : 0 }); else fireMissile(j, j.lock, null, heat); }
+    if (isBomb(j.sel)) releaseBomb(j, io.client);
+    if (j.sel === 'agm') launchAGM(j, io.client);
   }
-  if (kp('jBomb')) releaseBomb(j, io.client);
+  if (kp('jBomb')) { if (j.sel === 'agm' && VIEW.pod) launchAGM(j, io.client); else releaseBomb(j, io.client); }
   // out: stopped on the ground; in the air hold the key to eject
   if (kd('jOut') && !io.noUse) {
     if (j.onGround && j.vel.length() < 3) { if (kp('jOut')) return io.client ? (jcfg.send?.({ t: 'jet', a: 'out' }), 'out') : (leaveJet(io.me, 'out'), 'out'); }
@@ -87,11 +99,19 @@ export function jetControls(j, dt, io) {
   } else VIEW.ejectT = 0;
   return null;
 }
+function launchAGM(j, client) {
+  if (!count(j, 'agm')) { jcfg.msg('No Mavericks left · land at your airfield and rearm', 1.4); return; }
+  if (!gLocked(j)) { jcfg.msg(`No lock: put the nose on an enemy vehicle, or lock one with the targeting pod (${key('jPod')})`, 1.6); return; }
+  const g = j.glock;
+  if (client) jcfg.send?.({ t: 'jet', a: 'agm', vid: g.v ? g.v.id : 0, p: g.p ? [g.p.x, g.p.y, g.p.z] : null }); else fireAGM(j, g);
+  jcfg.msg(g.v ? 'Rifle · Maverick tracking the vehicle' : 'Rifle · Maverick on the spot', 1.4);
+}
 function releaseBomb(j, client) {
-  if (!count(j, 'gbu')) { jcfg.msg('No bombs left · land at your airfield and rearm', 1.4); return; }
+  const k = isBomb(j.sel) && count(j, j.sel) ? j.sel : firstOf(j, BOMBS);
+  if (!k) { jcfg.msg('No bombs left · land at your airfield and rearm', 1.4); return; }
   if (j.onGround) return;
-  if (client) jcfg.send?.({ t: 'jet', a: 'bomb', spi: j.spi ? [j.spi.x, j.spi.y, j.spi.z] : null }); else dropBomb(j);
-  jcfg.msg(j.spi ? 'Bomb away · keep the laser on the target' : 'Bomb away (unguided)', 1.4);
+  if (client) jcfg.send?.({ t: 'jet', a: 'bomb', k, spi: j.spi ? [j.spi.x, j.spi.y, j.spi.z] : null }); else dropBomb(j, k);
+  jcfg.msg(k === 'gbu' ? (j.spi ? 'Bomb away · keep the laser on the target' : 'Bomb away (unguided)') : k === 'gbu38' || k === 'cbu103' ? (j.spi ? `${WNAME[k]} away · GPS to the pod's spot` : `${WNAME[k]} away (no spot: unguided)`) : k === 'mk82' ? 'Bomb away · airburst' : 'CBU away', 1.4);
 }
 function togglePod(j, P) {
   VIEW.pod = !VIEW.pod;
@@ -156,10 +176,11 @@ export function jetCamera(j, camera, P, dt, baseFov) {
   if (VIEW.pod) {
     camera.position.copy(podEye(j)); camera.rotation.set(VIEW.podPitch, VIEW.podYaw, 0); fov = baseFov / ZOOMS[VIEW.zoom];
   } else if (VIEW.cockpit) {
-    camera.position.set(0, 1.28, -4.85).applyQuaternion(j.q).add(new THREE.Vector3(j.x, j.y, j.z));
+    const model = j.spec.cockpit === 'model'; // the A-10's cockpit is modelled; the F-35A's is a photo
+    (model ? camera.position.copy(A10_EYE) : camera.position.set(0, 1.28, -4.85)).applyQuaternion(j.q).add(new THREE.Vector3(j.x, j.y, j.z));
     camera.quaternion.copy(j.q);
     if (VIEW.free) { let dy = P.yaw - VIEW.free.yaw; while (dy > Math.PI) dy -= 2 * Math.PI; while (dy < -Math.PI) dy += 2 * Math.PI; camera.rotateY(Math.max(-2.6, Math.min(2.6, dy))); camera.rotateX(Math.max(-0.9, Math.min(1.2, P.pitch - VIEW.free.pitch))); }
-    camera.rotateX(0.1 + rx); camera.rotateY(ry);
+    camera.rotateX((model ? -0.02 : 0.1) + rx); camera.rotateY(ry);
     fov = baseFov + 10;
   } else {
     const a = dirOf(P.yaw, P.pitch), want = new THREE.Vector3(j.x, j.y, j.z).addScaledVector(a, -26).add(new THREE.Vector3(0, 5.5, 0));
@@ -171,13 +192,14 @@ export function jetCamera(j, camera, P, dt, baseFov) {
   if (VIEW.zoomed && !VIEW.pod) fov = fov / 2.6;
   // in the cockpit the photo is the jet (wings and fins included): our own model would poke through it
   jetEars.cockpit = !!(VIEW.cockpit || VIEW.pod); // the chase view hears the jet from outside
-  const hide = VIEW.cockpit && !VIEW.pod;
+  j.inCockpit = VIEW.cockpit && !VIEW.pod; if (VIEW.inJ && VIEW.inJ !== j) VIEW.inJ.inCockpit = false; VIEW.inJ = j;
+  const hide = VIEW.cockpit && !VIEW.pod && j.spec.cockpit !== 'model';
   if (hide && VIEW.hidden !== j) { if (VIEW.hidden) VIEW.hidden.root.visible = true; j.root.visible = false; VIEW.hidden = j; }
   if (!hide && VIEW.hidden) { VIEW.hidden.root.visible = true; VIEW.hidden = null; }
   if (Math.abs(camera.fov - fov) > 0.01) { camera.fov += (fov - camera.fov) * Math.min(1, dt * (VIEW.pod ? 20 : 4)); camera.updateProjectionMatrix(); }
 }
 export function leftJet(camera) {
-  VIEW.podLock = null;
+  VIEW.podLock = null; if (VIEW.inJ) { VIEW.inJ.inCockpit = false; VIEW.inJ.podLock = null; VIEW.inJ = null; }
   VIEW.pod = false; VIEW.free = null; VIEW.zoomed = false; camInit = false;
   if (VIEW.hidden) { VIEW.hidden.root.visible = true; VIEW.hidden = null; }
   if (camera.far !== 6000) { camera.far = 6000; camera.updateProjectionMatrix(); }
@@ -218,7 +240,7 @@ function panoMesh() {
 }
 const _rq = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI / 2);
 export function renderCockpit(renderer, camera, j) {
-  if (!VIEW.cockpit || VIEW.pod) return;
+  if (!VIEW.cockpit || VIEW.pod || j.spec.cockpit === 'model') return;
   const m = panoMesh(); m.quaternion.copy(j.q).multiply(_rq);
   cockCam.fov = camera.fov; cockCam.aspect = camera.aspect; cockCam.updateProjectionMatrix(); cockCam.quaternion.copy(camera.quaternion);
   renderer.clearDepth(); renderer.render(cockScene, cockCam);
@@ -259,11 +281,13 @@ export function drawJetHud(j, camera, dt, me) {
       x.strokeStyle = G; x.fillStyle = G; x.lineWidth = 1.6;
     }
     // your bombs on the way down
-    for (const b of shots) if (b.k === 'b' && b.from === j) { const p = scr(camera, b.x, b.y, b.z, W, H); if (p) { x.strokeRect(p.x - 6, p.y - 6, 12, 12); txt('GBU', p.x + 9, p.y); } }
+    for (const b of shots) if (b.k === 'b' && b.from === j) { const p = scr(camera, b.x, b.y, b.z, W, H); if (p) { x.strokeRect(p.x - 6, p.y - 6, 12, 12); txt(WNAME[b.bk || 'gbu'].split(' ')[0], p.x + 9, p.y); } }
     txt(`TGP  x${ZOOMS[VIEW.zoom]}${VIEW.ir ? '  THERMAL' : ''}   click: lock · right click: zoom · ${key('jIr')}: thermal · ${key('jBomb')}: drop · ${key('jPod')}: back`, 24, 28);
     { const L = VIEW.podLock; if (L) { x.strokeStyle = x.fillStyle = '#ffd040'; x.lineWidth = 2.5; x.strokeRect(W / 2 - 22, H / 2 - 22, 44, 44); txt(L.v ? 'LOCKED · TRACKING VEHICLE' : L.a ? 'LOCKED · TRACKING SOLDIER' : 'LOCKED · SPOT', W / 2, H / 2 + 40, 'center'); x.strokeStyle = x.fillStyle = G; x.lineWidth = 1.6; } else txt('UNLOCKED · click to lock', W / 2, H / 2 + 40, 'center'); }
     if (j.spi) { const r = Math.hypot(j.spi.x - j.x, j.spi.y - j.y, j.spi.z - j.z); txt(`SPI  ${(r / 1000).toFixed(1)} km`, 24, 54); }
-    if (j.sel === 2) { txt(j.spi ? 'LASER ON' : 'NO SPOT', W - 24, 28, 'right'); const s = bombSolution(j); txt(s.inRange ? `IN RANGE · ${key('jBomb').toUpperCase()} TO RELEASE` : 'OUT OF RANGE', W - 24, 54, 'right'); }
+    if (isBomb(j.sel)) { txt(`${WNAME[j.sel]} · ${j.spi ? (j.sel === 'gbu' ? 'LASER ON' : j.sel === 'gbu38' || j.sel === 'cbu103' ? 'GPS SPOT SET' : 'SPOT') : 'NO SPOT'}`, W - 24, 28, 'right'); const s = bombSolution(j); txt(s.inRange ? `IN RANGE · ${key('jBomb').toUpperCase()} TO RELEASE` : 'OUT OF RANGE', W - 24, 54, 'right'); }
+    if (j.sel === 'apk') txt(`APKWS ${count(j, 'apk')} · ${j.spi ? 'LASER ON · HOLD CLICK OUTSIDE THE POD' : 'NO SPOT'}`, W - 24, 28, 'right');
+    if (j.sel === 'agm') { const r = j.spi ? Math.hypot(j.spi.x - j.x, j.spi.z - j.z) : 0, ok = gLocked(j) && r < 7000; txt(`AGM-65 ${count(j, 'agm')}`, W - 24, 28, 'right'); txt(!VIEW.podLock ? 'LOCK THE POD ON A TARGET' : r > 7000 ? 'OUT OF RANGE (7 km)' : ok ? `${key('jBomb').toUpperCase()} TO FIRE` : 'SEEKER…', W - 24, 54, 'right'); }
     const fl = shots.filter(s => s.k === 'b' && s.from === j); if (fl.length) txt(`BOMBS FALLING ${fl.length}`, W - 24, 80, 'right');
   } else {
     // where you're steering (the mouse) and where the nose actually points
@@ -272,7 +296,7 @@ export function drawJetHud(j, camera, dt, me) {
     if (aimP) { x.beginPath(); x.arc(aimP.x, aimP.y, 9, 0, Math.PI * 2); x.stroke(); }
     if (n) { x.beginPath(); x.moveTo(n.x - 16, n.y); x.lineTo(n.x - 5, n.y); x.moveTo(n.x + 5, n.y); x.lineTo(n.x + 16, n.y); x.moveTo(n.x, n.y - 10); x.lineTo(n.x, n.y - 4); x.stroke(); }
     // gun pipper: where rounds fired now are at 800 m
-    if (j.sel === 0 && n) { const t = 800 / 1300, p = scr(camera, j.x + f.x * 800 + j.vel.x * t * 0.1, j.y + f.y * 800 - 4.9 * t * t, j.z + f.z * 800 + j.vel.z * t * 0.1, W, H); if (p) { x.beginPath(); x.arc(p.x, p.y, 22, 0, Math.PI * 2); x.stroke(); x.fillRect(p.x - 1.5, p.y - 1.5, 3, 3); } }
+    if (j.sel === 'gun' && n) { const t = 800 / (j.spec.gunDef.v0 + 215), p = scr(camera, j.x + f.x * 800 + j.vel.x * t * 0.1, j.y + f.y * 800 - 4.9 * t * t, j.z + f.z * 800 + j.vel.z * t * 0.1, W, H); if (p) { x.beginPath(); x.arc(p.x, p.y, 22, 0, Math.PI * 2); x.stroke(); x.fillRect(p.x - 1.5, p.y - 1.5, 3, 3); } }
     // enemy jets: boxes; the radar's choice gets a diamond, filled when locked
     // every other jet in the air: on screen a red square (enemy) or blue diamond (friendly) with the range;
     // off screen an arrow round the edge pointing the way to it
@@ -285,8 +309,8 @@ export function drawJetHud(j, camera, dt, me) {
       if (on) {
         if (foe) x.strokeRect(p.x - 14, p.y - 14, 28, 28); else { x.beginPath(); x.moveTo(p.x, p.y - 12); x.lineTo(p.x + 12, p.y); x.lineTo(p.x, p.y + 12); x.lineTo(p.x - 12, p.y); x.closePath(); x.stroke(); }
         txt(`${(d / 1000).toFixed(1)} km`, p.x + 18, p.y + 14);
-        if (t === j.lock && j.sel === 1) { x.beginPath(); x.moveTo(p.x, p.y - 20); x.lineTo(p.x + 20, p.y); x.lineTo(p.x, p.y + 20); x.lineTo(p.x - 20, p.y); x.closePath(); if (locked(j)) { x.globalAlpha = 0.35; x.fill(); x.globalAlpha = 1; txt('LOCK', p.x, p.y - 30, 'center'); } else { x.beginPath(); x.arc(p.x, p.y, 28, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, j.lockT / 1.2)); } x.stroke(); }
-        if (t === j.lock && j.sel === 0) txt('TRACK', p.x, p.y - 26, 'center');
+        if (t === j.lock && (j.sel === 'aim' || j.sel === 'aim9')) { x.beginPath(); x.moveTo(p.x, p.y - 20); x.lineTo(p.x + 20, p.y); x.lineTo(p.x, p.y + 20); x.lineTo(p.x - 20, p.y); x.closePath(); if (locked(j)) { x.globalAlpha = 0.35; x.fill(); x.globalAlpha = 1; txt(j.sel === 'aim9' ? 'TONE' : 'LOCK', p.x, p.y - 30, 'center'); } else { x.beginPath(); x.arc(p.x, p.y, 28, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, j.lockT / lockNeed(j))); } x.stroke(); }
+        if (t === j.lock && j.sel === 'gun') txt('TRACK', p.x, p.y - 26, 'center');
       } else {
         const v = new THREE.Vector3(t.x, t.y, t.z).sub(camera.position).applyQuaternion(qi), a = Math.atan2(-v.y, v.x);
         const ex = W / 2 + Math.cos(a) * (W / 2 - 46), ey = H / 2 + Math.sin(a) * (H / 2 - 46);
@@ -295,7 +319,7 @@ export function drawJetHud(j, camera, dt, me) {
       }
     }
     // the gun's lead: with a target tracked, the circle is where the nose has to be for the rounds to meet it
-    if (j.sel === 0 && j.lock && j.lock.alive) {
+    if (j.sel === 'gun' && j.lock && j.lock.alive) {
       const g = gunLead(j, j.lock);
       if (g) { const p = scr(camera, j.x + g.dir.x * 1000, j.y + g.dir.y * 1000, j.z + g.dir.z * 1000, W, H); if (p) { const dd = Math.hypot(j.lock.x - j.x, j.lock.y - j.y, j.lock.z - j.z), good = dd < 1500; x.strokeStyle = x.fillStyle = good ? RED : G; x.lineWidth = 2.4; x.beginPath(); x.arc(p.x, p.y, 16, 0, Math.PI * 2); x.stroke(); x.beginPath(); x.arc(p.x, p.y, 3, 0, Math.PI * 2); x.fill(); txt(good ? 'SHOOT' : `${(dd / 1000).toFixed(1)} km`, p.x, p.y + 28, 'center'); if (n) { x.globalAlpha = 0.5; x.beginPath(); x.moveTo(n.x, n.y); x.lineTo(p.x, p.y); x.stroke(); x.globalAlpha = 1; } } }
     }
@@ -306,11 +330,24 @@ export function drawJetHud(j, camera, dt, me) {
       x.strokeStyle = x.fillStyle = RED; x.lineWidth = 1.8; x.strokeRect(p.x - 5, p.y - 5, 10, 10); x.font = '600 12px ui-monospace, Menlo, Consolas, monospace'; txt(`MSL ${(d / 1000).toFixed(1)}`, p.x, p.y + 16, 'center'); x.font = '600 15px ui-monospace, Menlo, Consolas, monospace';
     }
     x.strokeStyle = x.fillStyle = G; x.lineWidth = 1.6;
+    // the Maverick's seeker: a box on what it tracks, filled corners once it holds; the range
+    if (j.sel === 'agm') {
+      const g = j.glock, tp = g?.v ? { x: g.v.x, y: g.v.y + 1, z: g.v.z } : g?.p, p = tp && scr(camera, tp.x, tp.y, tp.z, W, H), ok = gLocked(j);
+      if (p) { x.lineWidth = 2.2; const r = ok ? 16 : 22; x.strokeRect(p.x - r, p.y - r, r * 2, r * 2); if (ok) { x.beginPath(); x.moveTo(p.x - r - 8, p.y); x.lineTo(p.x - r, p.y); x.moveTo(p.x + r, p.y); x.lineTo(p.x + r + 8, p.y); x.stroke(); } txt(`${(Math.hypot(tp.x - j.x, tp.z - j.z) / 1000).toFixed(1)} km`, p.x + r + 6, p.y + r + 6); x.lineWidth = 1.6; }
+      txt(ok ? 'AGM-65 LOCKED · CLICK TO FIRE' : g ? 'AGM-65 SEEKING…' : `AGM-65 · NOSE ON A VEHICLE, OR ${key('jPod')} FOR THE POD`, W / 2, H / 2 + 70, 'center');
+    }
+    // rockets: where they'd hit if fired now (it moves as you aim; put it on the target and hold the trigger)
+    if (isRocket(j.sel)) {
+      const r = rocketImpact(j), p = r && scr(camera, r.x, r.y, r.z, W, H);
+      if (j.sel === 'apk' && j.spi) { const q = scr(camera, j.spi.x, j.spi.y, j.spi.z, W, H); if (q) { x.beginPath(); x.moveTo(q.x, q.y - 9); x.lineTo(q.x + 9, q.y); x.lineTo(q.x, q.y + 9); x.lineTo(q.x - 9, q.y); x.closePath(); x.stroke(); } }
+      if (p) { x.lineWidth = 2; x.beginPath(); x.arc(p.x, p.y, 14, 0, Math.PI * 2); x.moveTo(p.x - 24, p.y); x.lineTo(p.x - 14, p.y); x.moveTo(p.x + 14, p.y); x.lineTo(p.x + 24, p.y); x.moveTo(p.x, p.y + 14); x.lineTo(p.x, p.y + 24); x.stroke(); x.fillRect(p.x - 1.5, p.y - 1.5, 3, 3); x.lineWidth = 1.6; const d = Math.hypot(r.x - j.x, r.z - j.z); txt(`RKT ${(d / 1000).toFixed(1)} km`, p.x + 28, p.y + 4); }
+      txt(r && p ? `${WNAME[j.sel]} · ${count(j, j.sel)} LEFT · HOLD CLICK${j.sel === 'apk' ? (j.spi ? ' · THEY FLY TO THE LASER' : ` · NO LASER: ${key('jPod')} FOR THE POD`) : j.sel === 'lauf' ? ' · DARTS OPEN 150 M SHORT' : ''}` : `${WNAME[j.sel]} · NOSE DOWN TO SEE WHERE THEY LAND`, W / 2, H / 2 + 70, 'center');
+    }
     // bombs: the laser spot, or where a dumb release would land
-    if (j.sel === 2) {
+    if (isBomb(j.sel)) {
       const s = bombSolution(j);
-      if (j.spi) { const p = scr(camera, j.spi.x, j.spi.y, j.spi.z, W, H); if (p) { x.beginPath(); x.moveTo(p.x, p.y - 9); x.lineTo(p.x + 9, p.y); x.lineTo(p.x, p.y + 9); x.lineTo(p.x - 9, p.y); x.closePath(); x.stroke(); } txt(s.inRange ? 'IN RANGE' : 'OUT OF RANGE', W / 2, H / 2 + 70, 'center'); }
-      else { const p = scr(camera, s.x, s.y, s.z, W, H); if (p) { x.beginPath(); x.arc(p.x, p.y, 7, 0, Math.PI * 2); x.moveTo(p.x - 14, p.y); x.lineTo(p.x + 14, p.y); x.stroke(); } txt(`NO LASER SPOT · ${key('jPod')} for the targeting pod`, W / 2, H / 2 + 70, 'center'); }
+      if (j.spi && s.guided) { const p = scr(camera, j.spi.x, j.spi.y, j.spi.z, W, H); if (p) { x.beginPath(); x.moveTo(p.x, p.y - 9); x.lineTo(p.x + 9, p.y); x.lineTo(p.x, p.y + 9); x.lineTo(p.x - 9, p.y); x.closePath(); x.stroke(); } txt(`${WNAME[j.sel]} · ${s.inRange ? 'IN RANGE' : 'OUT OF RANGE'}`, W / 2, H / 2 + 70, 'center'); }
+      else { const p = scr(camera, s.x, s.y, s.z, W, H); if (p) { x.beginPath(); x.arc(p.x, p.y, 7, 0, Math.PI * 2); x.moveTo(p.x - 14, p.y); x.lineTo(p.x + 14, p.y); x.stroke(); } txt(s.guided ? `${WNAME[j.sel]} · NO SPOT · ${key('jPod')} for the targeting pod` : `${WNAME[j.sel]} · ${s.inRange ? 'ON THE SPOT · RELEASE' : 'PUT THE PIPPER ON THE TARGET'}`, W / 2, H / 2 + 70, 'center'); }
     }
     // speed, height, heading
     box(`${Math.round(sp * 3.6)} km/h`, W / 2 - 230, H / 2, 'right');
@@ -327,33 +364,35 @@ export function drawJetHud(j, camera, dt, me) {
     for (const m of shots) if (m.k === 'm') { const [px, py] = put(m.x, m.z); x.fillStyle = '#ff3b30'; x.fillRect(px - 2, py - 2, 4, 4); }
     x.globalAlpha = 1; x.fillStyle = G; x.font = '600 11px ui-monospace, Menlo, Consolas, monospace'; txt('10 km', cx, cy + R + 10, 'center'); x.font = '600 15px ui-monospace, Menlo, Consolas, monospace'; }
   // the bottom line: throttle, gear, brakes, weapons
-  const ab = j.throttle > 0.95;
+  const ab = j.spec.ab && j.throttle > 0.95;
   txt(`THR ${Math.round(j.throttle * 100)}%${ab ? ' AB' : ''}${j.gear ? '  GEAR' : ''}${j.ctl.brake ? '  BRK' : ''}${VIEW.zoomed ? '  ZOOM' : ''}${VIEW.free ? '  FREE LOOK' : ''}`, 24, H - 84);
-  const ws = [`GUN ${j.gun}`, `AIM-120 ${count(j, 'aim')}`, `GBU-12 ${count(j, 'gbu')}`];
-  let wx = 24; for (let i = 0; i < 3; i++) { const s = `${i + 1} ${ws[i]}`; if (i === j.sel) { const w = x.measureText(s).width; x.strokeRect(wx - 5, H - 64, w + 10, 22); } txt(s, wx, H - 53); wx += x.measureText(s).width + 26; }
-  txt(`FLR ${j.flares}   CHF ${j.chaff ?? 0}   HP ${Math.max(0, Math.round(j.hp / 10))}%`, 24, H - 26);
+  let wx = 24; for (const k of j.spec.weps) { if (k !== 'gun' && k !== j.sel && !count(j, k)) continue; const s = `${key(WKEY[k])} ${WNAME[k]} ${k === 'gun' ? j.gun : count(j, k)}`; if (k === j.sel) { const w = x.measureText(s).width; x.strokeRect(wx - 5, H - 64, w + 10, 22); } txt(s, wx, H - 53); wx += x.measureText(s).width + 26; }
+  txt(`FLR ${j.flares}   CHF ${j.chaff ?? 0}${j.st.includes('ecm') ? '   ECM' : ''}   HP ${Math.max(0, Math.round(j.hp / j.spec.hp * 100))}%`, 24, H - 26);
   // warnings
   VIEW.warnT += dt; const blink = Math.floor(VIEW.warnT * 3) % 2 === 0;
-  const mis = shots.some(s => s.k === 'm' && s.tgt === j);
+  const mis = shots.some(s => s.k === 'm' && s.tgt === j), heat = s => s.sam || s.heat;
   const ahead = j.y + j.vel.y * 4 < Math.max(heightAt(j.x + j.vel.x * 4, j.z + j.vel.z * 4), WATER) + 20 && !j.onGround;
   x.fillStyle = '#ff6a50';
   const mm = shots.filter(s => s.k === 'm' && s.tgt === j && !s.fooled && !s.decoy);
-  if (mis && blink) { txt(mm.some(s => s.sam) && mm.some(s => !s.sam) ? `MISSILES · ${key('jFlare').toUpperCase()} FLARES + ${key('jChaff').toUpperCase()} CHAFF` : mm.some(s => s.sam) ? `SAM (HEAT) · ${key('jFlare').toUpperCase()} FOR FLARES` : mm.length ? `MISSILE (RADAR) · ${key('jChaff').toUpperCase()} FOR CHAFF` : 'MISSILE DECOYED', W / 2, H / 2 - 120, 'center'); if ((VIEW.beep = (VIEW.beep || 0) - dt) <= 0) { VIEW.beep = 0.35; sfx('ui'); } }
+  if (mis && blink) { txt(mm.some(heat) && mm.some(s => !heat(s)) ? `MISSILES · ${key('jFlare').toUpperCase()} FLARES + ${key('jChaff').toUpperCase()} CHAFF` : mm.some(heat) ? `${mm.some(s => s.sam) ? 'SAM' : 'MISSILE'} (HEAT) · ${key('jFlare').toUpperCase()} FOR FLARES` : mm.length ? `MISSILE (RADAR) · ${key('jChaff').toUpperCase()} FOR CHAFF` : 'MISSILE DECOYED', W / 2, H / 2 - 120, 'center'); if ((VIEW.beep = (VIEW.beep || 0) - dt) <= 0) { VIEW.beep = 0.35; sfx('ui'); } }
   if (ahead && blink) txt('PULL UP', W / 2, H / 2 + 120, 'center');
   if (j.oob > 0) txt(`TURN BACK · ${Math.max(0, Math.ceil(12 - j.oob))} s`, W / 2, H / 2 + 150, 'center');
-  if (sp < 70 && !j.onGround && blink) txt('STALL', W / 2, H / 2 + 96, 'center');
-  if (!j.onGround && alt < 150 && j.vel.y < -1) { const okV = j.vel.y > -10, okS = sp < 140; x.fillStyle = okV && okS && j.gear ? G : '#ff6a50'; txt(`LANDING  sink ${(-j.vel.y).toFixed(1)} m/s (max 10)  ${Math.round(sp * 3.6)} km/h (max 500)${j.gear ? '' : '  GEAR UP!'}`, W / 2, H / 2 + 210, 'center'); }
+  if (sp < j.spec.stall && !j.onGround && blink) txt('STALL', W / 2, H / 2 + 96, 'center');
+  if (!j.onGround && alt < 150 && j.vel.y < -1) { const okV = j.vel.y > -10, okS = sp < j.spec.land; x.fillStyle = okV && okS && j.gear ? G : '#ff6a50'; txt(`LANDING  sink ${(-j.vel.y).toFixed(1)} m/s (max 10)  ${Math.round(sp * 3.6)} km/h (max ${Math.round(j.spec.land * 3.6 / 10) * 10})${j.gear ? '' : '  GEAR UP!'}`, W / 2, H / 2 + 210, 'center'); }
   x.fillStyle = G;
   // rearming
-  if (VIEW.rearmT > 0) txt(`Rearm with: ${key('jGun')} Strike (4 GBU-12, 2 AIM-120) · ${key('jAim')} Air superiority (6 AIM-120) · ${key('jGbu')} Mixed · ${key('jBomber')} Bomber (6 GBU-12)`, W / 2, H - 120, 'center');
+  if (VIEW.rearmT > 0) txt(`Rearm with: ${Object.entries(j.spec.LO).map(([, L], i) => `${key(LOKEYS[i])} ${L.name} (${L.d})`).join(' · ')}`, W / 2, H - 120, 'center');
   else if (j.rearmT > 0) txt(`Rearming · ${Math.ceil(j.rearmT)} s`, W / 2, H - 120, 'center');
   else if (canRearm(j)) txt(`${key('jRearm')}: rearm and change loadout · ${key('jOut')}: get out`, W / 2, H - 120, 'center');
   if (VIEW.ejectT > 0) txt(`Ejecting… ${Math.ceil((0.8 - VIEW.ejectT) * 10) / 10}`, W / 2, H / 2 + 180, 'center');
   // how to fly, for the first few seconds
   if ((VIEW.hintT -= dt) > 0) {
     const k2 = (a, b) => `${key(a)}/${key(b)}`;
-    const lines = [`Mouse: steer (the jet turns to where you look) · ${k2('jDown', 'jUp')}: nose down/up · ${k2('jRollL', 'jRollR')}: roll · ${k2('jYawL', 'jYawR')}: rudder`, `${k2('jThrUp', 'jThrDn')}: throttle up/down (full = afterburner, ${key('jThrDn')} at idle = brakes) · hold ${key('jLook')}: look around · right click: zoom`,
-      `${key('jGun')}/${key('jAim')}/${key('jGbu')}: gun / AIM-120 / GBU-12 · click: fire · ${key('jBomb')}: drop a bomb · ${key('jPod')}: targeting pod (laser) · ${key('jIr')}: thermal · ${key('jFlare')}: flares · ${key('jChaff')}: chaff`, `${key('jView')}: cockpit view · ${key('jGear')}: gear · ${key('jRearm')}: rearm on your airfield · hold ${key('jOut')} in the air: eject · take-off: full throttle, ${key('jUp')} past 270 km/h · keys can be changed in Settings`];
+    const a10 = j.type === 'a10';
+    const lines = [`Mouse: steer (the jet turns to where you look) · ${k2('jDown', 'jUp')}: nose down/up · ${k2('jRollL', 'jRollR')}: roll · ${k2('jYawL', 'jYawR')}: rudder`, `${k2('jThrUp', 'jThrDn')}: throttle up/down (${a10 ? 'no afterburner' : 'full = afterburner'}, ${key('jThrDn')} at idle = brakes) · hold ${key('jLook')}: look around · right click: zoom`,
+      a10 ? `${key('jGun')} GAU-8 · ${key('jAim')} AGM-65 (again: AIM-9X) · ${key('jGbu')} bombs · ${key('jBomber')} rockets (press again for the next kind) · click: fire · ${key('jBomb')}: drop a bomb · ${key('jPod')}: targeting pod · ${key('jFlare')}: flares · ${key('jChaff')}: chaff`
+        : `${key('jGun')}/${key('jAim')}/${key('jGbu')}: gun / AIM-120 / GBU-12 · click: fire · ${key('jBomb')}: drop a bomb · ${key('jPod')}: targeting pod (laser) · ${key('jIr')}: thermal · ${key('jFlare')}: flares · ${key('jChaff')}: chaff`,
+      `${key('jView')}: cockpit view · ${key('jGear')}: gear · ${key('jRearm')}: rearm on your airfield · hold ${key('jOut')} in the air: eject · take-off: full throttle, ${key('jUp')} past ${Math.round(j.spec.lift * 3.5 / 10) * 10} km/h · keys can be changed in Settings`];
     x.globalAlpha = Math.min(1, VIEW.hintT / 2); lines.forEach((s, i) => txt(s, W / 2, 90 + i * 22, 'center')); x.globalAlpha = 1;
   }
 }

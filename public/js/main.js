@@ -182,12 +182,12 @@ const JET_ACTIONS = [
   ['jDown', 'Nose down', ['KeyW']], ['jUp', 'Nose up · lift off', ['KeyS']], ['jRollL', 'Roll left', ['KeyA']], ['jRollR', 'Roll right', ['KeyD']],
   ['jYawL', 'Rudder left', ['KeyQ']], ['jYawR', 'Rudder right', ['KeyE']],
   ['jThrUp', 'Throttle up (full = afterburner)', ['ShiftLeft', 'ShiftRight']], ['jThrDn', 'Throttle down · brakes at idle', ['ControlLeft', 'ControlRight']],
-  ['jGun', 'Cannon · Strike loadout when rearming', ['Digit1']], ['jAim', 'AIM-120 · Air superiority loadout when rearming', ['Digit2']], ['jGbu', 'GBU-12 · Mixed loadout when rearming', ['Digit3']], ['jBomber', 'Bomber loadout when rearming', ['Digit4']],
+  ['jGun', 'Cannon · 1st loadout when rearming', ['Digit1']], ['jAim', 'AIM-120 (F-35A) · AGM-65, again for AIM-9X (A-10C) · 2nd loadout when rearming', ['Digit2']], ['jGbu', 'Bombs (A-10C: again for the next kind) · 3rd loadout when rearming', ['Digit3']], ['jBomber', 'Rockets (A-10C: again for the next kind) · 4th loadout when rearming', ['Digit4']],
   ['jBomb', 'Drop a bomb', ['Space']], ['jPod', 'Targeting pod (laser)', ['KeyB']], ['jIr', 'Thermal view in the pod', ['KeyT']], ['jLook', 'Look around (hold)', ['KeyC']],
   ['jView', 'Cockpit view', ['KeyV']], ['jGear', 'Landing gear', ['KeyG']], ['jFlare', 'Flares (hold for salvos)', ['KeyX']], ['jChaff', 'Chaff (hold for salvos)', ['KeyZ']],
   ['jRearm', 'Rearm and change loadout (on your airfield)', ['KeyR']], ['jOut', 'Get out · hold in the air to eject', ['KeyF']],
 ];
-const BIND_SETS = [['foot', 'On foot', FOOT_ACTIONS], ['car', 'Ranger 4x4', CAR_ACTIONS], ['jet', 'F-35A jet', JET_ACTIONS]];
+const BIND_SETS = [['foot', 'On foot', FOOT_ACTIONS], ['car', 'Ranger 4x4', CAR_ACTIONS], ['jet', 'Jets (F-35A and A-10C)', JET_ACTIONS]];
 const ACTIONS = BIND_SETS.flatMap(([set, , list]) => list.map(([id, label, d]) => [id, label, d, set]));
 // on-foot keys that still work while you are in a vehicle, so a vehicle key on them does two things at once
 const IN_VEHICLE = ['board', 'map', 'command', 'radio'];
@@ -255,7 +255,7 @@ function renderControls() {
     + r(['cSeat1', 'cSeat2', 'cSeat3', 'cSeat4'].map(kn).join(' '), '4x4: driver / roof gun / front / rear seat') + r('Mouse (roof gun)', '4x4: aim and fire the roof gun');
   const d = r('Mouse', 'Jet: steer (the jet turns to where you look)') + r(`${kn('jDown')} / ${kn('jUp')}`, 'Jet: nose down / up') + r(`${kn('jRollL')} / ${kn('jRollR')}`, 'Jet: roll left / right')
     + r(`${kn('jYawL')} / ${kn('jYawR')}`, 'Jet: rudder left / right') + r(`${kn('jThrUp')} / ${kn('jThrDn')}`, 'Jet: throttle up / down (idle + down = brakes)')
-    + r(`${kn('jGun')} / ${kn('jAim')} / ${kn('jGbu')}`, 'Jet: cannon / AIM-120 / GBU-12') + r('Left / right click', 'Jet: fire / zoom') + r(knAll('jBomb'), 'Jet: drop a bomb')
+    + r(`${kn('jGun')} / ${kn('jAim')} / ${kn('jGbu')}`, 'Jet: cannon / AIM-120 / GBU-12') + r(`${kn('jAim')} / ${kn('jBomber')}`, 'A-10C: AGM-65 (press again: AIM-9X) / rockets (again: next kind)') + r('Left / right click', 'Jet: fire / zoom') + r(knAll('jBomb'), 'Jet: drop a bomb')
     + r(`${kn('jPod')} / ${kn('jIr')}`, 'Jet: targeting pod / thermal') + r(`${kn('jFlare')} / ${kn('jChaff')}`, 'Jet: flares / chaff') + r(knAll('jLook'), 'Jet: look around (hold)')
     + r(`${kn('jView')} / ${kn('jGear')}`, 'Jet: cockpit view / gear') + r(knAll('jRearm'), 'Jet: rearm on your airfield') + r(knAll('jOut'), 'Jet: get out · hold in the air to eject');
   $('ctrl').innerHTML = `<table>${a}</table><table>${b}</table><table>${c}</table><table>${d}</table>`;
@@ -872,7 +872,7 @@ function placeCamera(dt) {
 let jetWas = null;
 function jetSwitch() {
   const j = ME.alive ? ME.jet : null;
-  if (j && j !== jetWas) { jetWas = j; enteredJet(P, j); document.body.classList.add('injet'); BINO.on = false; msg(`F-35A · ${kn('jOut')} to get out when stopped`, 2.5); }
+  if (j && j !== jetWas) { jetWas = j; enteredJet(P, j); document.body.classList.add('injet'); BINO.on = false; msg(`${j.spec.name} · ${kn('jOut')} to get out when stopped`, 2.5); }
   else if (!j && jetWas) { jetWas = null; leftJet(camera); hideJetHud(); document.body.classList.remove('injet'); if (ME.alive) equip(ME, ME.cur || 0); }
 }
 jcfg.me = () => ME; jcfg.msg = (t, s) => msg(t, s); jcfg.key = a => kn(a); jcfg.send = m => NET.peer?.send(m);

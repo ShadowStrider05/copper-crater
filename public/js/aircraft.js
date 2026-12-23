@@ -1,9 +1,11 @@
-// Jets (Operations on Korvan Delta): F-35-style single-seat fighters flying from each side's airfield.
+// Jets (Operations on Korvan Delta): F-35A fighters and A-10C ground-attack jets flying from each side's airfield.
 // Mouse-aim flying (the jet turns towards where you look), throttle on W/S, roll on A/D, rudder on Q/E.
 // Weapons: GAU-22/A 25 mm cannon (every 4th round explosive, no tracers), AIM-120 radar missiles against jets,
 // GBU-12 laser-guided bombs aimed with the targeting pod (right mouse). Back at your own airfield, stopped:
 // rearm and pick a new loadout. Bots fly them too: they take off, hunt jets, bomb what their side has seen,
 // strafe, come home to land and rearm. The host decides hits; the pilot's own computer flies the jet.
+// The A-10C (a10model.js) is low and slow: a 30 mm GAU-8, AGM-65 Mavericks, Hydra 70 rocket pods, GBU-12s, a pair of
+// AIM-9s for self-defence and an ECM pod; it lands short, turns tight, takes a beating and has no afterburner.
 import * as THREE from 'three';
 import { scene } from './world.js';
 import { heightAt, FIELDS, PLAYX, PLAYZ, WATER } from './terrain.js';
@@ -16,6 +18,7 @@ import { fireBullet, bhooks } from './bullets.js';
 import { sfx, jetVoice, cannonVoice, listenerPos, jetEars } from './audio.js';
 import { warheadBlast, thooks } from './throwables.js';
 import { makeJet, storeMesh, STATIONS } from './jetmodel.js';
+import { makeA10, a10Store, STATIONS as ST10 } from './a10model.js';
 import { vehicles } from './vehicles.js';
 
 export const jets = [];
@@ -23,24 +26,54 @@ export const shots = []; // missiles, bombs and flares in flight: { k: 'm'|'b'|'
 // set by the game: me(), client(), known(team) -> [{x,z,veh}], feed(team, text), fx(kind, x, y, z), send(msg), aa() -> [{x,z,team}]
 export const jcfg = { me: () => null, known: () => [], feed: () => {}, fx: () => {}, send: null, aa: () => [], onKill: null, msg: () => {} };
 let nextJid = 1, nextSid = 1;
-const G = 9.81, GEAR_H = 1.9, TOP_AB = 12, TOP_MIL = 7, DRAG = 1.04e-4;
-export const JET = { name: 'F-35A', hp: 1000, gun: 500, flares: 120, chaff: 120 };
+const G = 9.81, GEAR_H = 1.9;
 export const LOADOUTS = {
-  strike: { name: 'Strike', st: ['aim', 'gbu', 'gbu', 'gbu', 'gbu', 'aim'] },
-  air: { name: 'Air superiority', st: ['aim', 'aim', 'aim', 'aim', 'aim', 'aim'] },
-  mixed: { name: 'Mixed', st: ['aim', 'aim', 'gbu', 'gbu', 'aim', 'aim'] },
-  bomber: { name: 'Bomber', st: ['gbu', 'gbu', 'gbu', 'gbu', 'gbu', 'gbu'] },
+  strike: { name: 'Strike', st: ['aim', 'gbu', 'gbu', 'gbu', 'gbu', 'aim'], d: '4 GBU-12, 2 AIM-120' },
+  air: { name: 'Air superiority', st: ['aim', 'aim', 'aim', 'aim', 'aim', 'aim'], d: '6 AIM-120' },
+  mixed: { name: 'Mixed', st: ['aim', 'aim', 'gbu', 'gbu', 'aim', 'aim'], d: '2 GBU-12, 4 AIM-120' },
+  bomber: { name: 'Bomber', st: ['gbu', 'gbu', 'gbu', 'gbu', 'gbu', 'gbu'], d: '6 GBU-12' },
 };
-const LO_KEYS = Object.keys(LOADOUTS);
+// the A-10's eleven stations, left wingtip to right (the middle one is never used). Every loadout keeps the AIM-9X pair
+// on station 1, a Sniper targeting pod on station 2 and an ALQ-184 jamming pod on the other wingtip
+export const LOADOUTS10 = {
+  cas: { name: 'Close air support', st: ['aim9', 'tgp', 'agm', 'gbu', 'gbu', null, 'gbu', 'gbu', 'agm', 'lau', 'ecm'], d: '4 GBU-12, 2 AGM-65, 7 HE rockets' },
+  troops: { name: 'Troops in the open', st: ['aim9', 'tgp', 'lauf', 'cbu87', 'mk82', null, 'mk82', 'cbu87', 'lauf', 'lau', 'ecm'], d: '2 CBU-87, 2 Mk-82 airburst, 14 flechette + 7 HE rockets' },
+  precision: { name: 'Precision', st: ['aim9', 'tgp', 'apk', 'gbu38', 'gbu38', null, 'gbu38', 'gbu38', 'apk', 'agm', 'ecm'], d: '4 GBU-38, 14 APKWS, 1 AGM-65' },
+  armor: { name: 'Armour', st: ['aim9', 'tgp', 'agm', 'agm', 'cbu103', null, 'cbu103', 'agm', 'agm', 'lau', 'ecm'], d: '4 AGM-65, 2 CBU-103, 7 HE rockets' },
+};
+const PER = { aim9: 2, lau: 7, lauf: 7, apk: 7 }; // rounds a station carries: two Sidewinders on the twin rail, seven rockets a pod
+export const BOMBS = ['gbu', 'gbu38', 'mk82', 'cbu87', 'cbu103'], ROCKETS = ['lau', 'lauf', 'apk'];
+export const isBomb = k => BOMBS.includes(k), isRocket = k => ROCKETS.includes(k);
+const GPS = ['gbu38', 'cbu103']; // these take the pod's spot when released and need no laser after that
 // the GAU-22/A as the bullet code sees it: 25 mm, 1,085 m/s, 3,300 rounds a minute
 const GUN = { id: 'gau22', name: 'GAU-22/A 25 mm', def: { cal: '25mm', name: 'GAU-22/A' }, cal: { v0: 1085, drag: 0.00032, dmg: 420, pen: 2.5, armor: 3, loud: 3, tracer: 0xff8a30 }, v0: 1085, drag: 0.00032, dmg: 420, pen: 2.5, falloff: [0, 4000, 1], loud: 3, flash: 1, launcher: false, rpm: 3300, he: 4 };
+// the GAU-8/A Avenger: 30 mm, 1,010 m/s, 3,900 rounds a minute; armour-piercing with an explosive round in three
+// (combat mix: armour-piercing incendiary with every other round high-explosive incendiary)
+const GAU8 = { id: 'gau8', name: 'GAU-8/A 30 mm', def: { cal: '30mm', name: 'GAU-8/A' }, cal: { v0: 1010, drag: 0.00028, dmg: 520, pen: 4, armor: 5, loud: 3.6, tracer: 0xff7a28 }, v0: 1010, drag: 0.00028, dmg: 520, pen: 4, falloff: [0, 4000, 1], loud: 3.6, flash: 1, launcher: false, rpm: 3900, he: 2 };
 export const gunWeapon = GUN;
-// warheads: a GBU-12 (Mk 82, 87 kg of HE) and a 25 mm HEI round, as the blast code wants them
+// warheads: a GBU-12 (Mk 82, 87 kg of HE), 25 and 30 mm HEI rounds, a Maverick's 136 kg blast warhead, a Hydra 70's 4.5 kg
 const GBU_WH = { r: 75, lethal: 30, dmg: 420, kind: 'rocket', big: 6, vehMul: 2.6, veh: 1400 };
 const HEI_WH = { r: 5, lethal: 1.8, dmg: 110, kind: 'gl', big: 0.55, vehMul: 0.25, veh: 0 };
+const HEI30_WH = { r: 6, lethal: 2.3, dmg: 140, kind: 'gl', big: 0.7, vehMul: 0.4, veh: 0 };
+const AGM_WH = { r: 32, lethal: 10, dmg: 520, kind: 'rocket', big: 3, vehMul: 3, veh: 2600 };
+const HYDRA_WH = { r: 13, lethal: 4.5, dmg: 280, kind: 'rocket', big: 1.3, vehMul: 1.4, veh: 900 };
+const BLU97_WH = { r: 10, lethal: 3.5, dmg: 240, kind: 'gl', big: 0.6, vehMul: 1.5, veh: 600 }; // one of a CBU's 202 bomblets
+// what each jet is and how it flies. thr/ab: push (m/s²) at full military power and in afterburner; drag: per m²/s²;
+// rot/lift: rotate and lift-off speeds; l0..l1: lift builds up over that speed range; e0, e1, eHi: control authority;
+// g: the g limit; pr/rr/yr: pitch, roll and yaw rates; stall, land (fastest touchdown), auto (gear drops below it)
+export const TYPES = {
+  f35: { id: 'f35', name: 'F-35A', hp: 1000, gun: 500, flares: 120, chaff: 120, gunDef: GUN, gunAt: [-0.9, 0.4, 6.2], st: STATIONS, LO: LOADOUTS, lo: 'mixed', weps: ['gun', 'aim', 'gbu'],
+    thr: 7, ab: 12, drag: 1.04e-4, sdrag: 0, rot: 72, lift: 78, l0: 45, l1: 90, e0: 25, e1: 100, eHi: 380, g: 9.5, pr: 1.65, rr: 4.4, yr: 0.7, stall: 70, land: 140, auto: 125, slow: 60, cush: 58, align: [40, 100],
+    app: [160, 115, 88, 70], bombAlt: 1400, patrol: 1500, bound: 9, cockpit: 'photo' },
+  a10: { id: 'a10', name: 'A-10C', hp: 1700, gun: 1150, flares: 240, chaff: 240, gunDef: GAU8, gunAt: [-0.06, -0.13, 7.9], st: ST10, LO: LOADOUTS10, lo: 'cas', weps: ['gun', 'agm', ...BOMBS, ...ROCKETS, 'aim9'],
+    thr: 5.4, ab: 0, drag: 1.3e-4, sdrag: 0.022, rot: 52, lift: 57, l0: 28, l1: 58, e0: 18, e1: 68, eHi: 235, g: 7.3, pr: 1.95, rr: 3.1, yr: 0.95, stall: 42, land: 95, auto: 85, slow: 42, cush: 40, align: [25, 70],
+    app: [115, 88, 64, 50], bombAlt: 750, patrol: 900, bound: 11, cockpit: 'model' },
+};
+export const JET = TYPES.f35;
+export const WNAME = { gun: 'GUN', aim: 'AIM-120', gbu: 'GBU-12', gbu38: 'GBU-38', mk82: 'MK-82 AB', cbu87: 'CBU-87', cbu103: 'CBU-103', agm: 'AGM-65', lau: 'HYDRA HE', lauf: 'HYDRA FL', apk: 'APKWS', aim9: 'AIM-9X' };
 
-// the model itself is in jetmodel.js
-function makeJetMesh(team) { const m = makeJet(team); scene.add(m.root); return m; }
+// the models are in jetmodel.js (F-35A) and a10model.js (A-10C)
+function makeJetMesh(team, type) { const m = type === 'a10' ? makeA10(team) : makeJet(team); scene.add(m.root); return m; }
 
 // ------------------------------------------------------------------ airfields
 // each airfield belongs to the side whose HQ it serves; jets park at the end take-offs start from
@@ -50,28 +83,42 @@ export function onOwnField(j) { const f = fieldOf(j.team); return f && j.x > f.x
 
 // ------------------------------------------------------------------ jets
 const _q = new THREE.Quaternion(), _e = new THREE.Euler(0, 0, 0, 'YXZ'), _v = new THREE.Vector3(), _w = new THREE.Vector3(), _f = new THREE.Vector3(), _u = new THREE.Vector3(), _r = new THREE.Vector3();
-export function spawnJet(team, x, z, yaw, id) {
-  const m = makeJetMesh(team), y = heightAt(x, z) + GEAR_H;
-  const j = { id: id || nextJid++, team, ...m, x, y, z, q: new THREE.Quaternion().setFromEuler(_e.set(0, yaw, 0)), vel: new THREE.Vector3(), throttle: 0, gear: true, onGround: true,
-    hp: JET.hp, alive: true, pilot: null, gun: JET.gun, flares: JET.flares, chaff: JET.chaff, lo: 'mixed', st: [...LOADOUTS.mixed.st], rearmT: 0, spi: null, lock: null, lockT: 0, sel: 0,
+export function spawnJet(team, x, z, yaw, id, type = 'f35') {
+  const T = TYPES[type] || TYPES.f35, m = makeJetMesh(team, T.id), y = heightAt(x, z) + GEAR_H;
+  const j = { id: id || nextJid++, type: T.id, spec: T, team, ...m, x, y, z, q: new THREE.Quaternion().setFromEuler(_e.set(0, yaw, 0)), vel: new THREE.Vector3(), throttle: 0, gear: true, onGround: true,
+    hp: T.hp, alive: true, pilot: null, gun: T.gun, flares: T.flares, chaff: T.chaff, lo: T.lo, st: [], n: [], rearmT: 0, spi: null, lock: null, lockT: 0, sel: 'gun', glock: null, side: 1,
     ctl: { pitch: 0, roll: 0, yaw: 0, brake: false }, aim: new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)), gunT: 0, gunN: 0, firing: false, deadT: 0, slot: 0, last: null, isJet: true, net: null, voice: null, cvoice: null, warn: 0, oob: 0 };
   if (id) nextJid = Math.max(nextJid, id + 1);
-  showStores(j); place(j); jets.push(j); return j;
+  loadOut(j, T.lo); place(j); jets.push(j); return j;
 }
+function loadOut(j, lo) { const L = j.spec.LO[lo] || j.spec.LO[j.spec.lo]; j.lo = lo in j.spec.LO ? lo : j.spec.lo; j.st = [...L.st]; j.n = j.st.map(k => k ? PER[k] || 1 : 0); showStores(j); }
 function showStores(j) {
-  j.stores.forEach((s, i) => { for (const c of [...s.children]) s.remove(c); const k = j.st[i]; if (k) s.add(storeMesh(k)); });
+  const a10 = j.type === 'a10';
+  j.stores.forEach((s, i) => { for (const c of [...s.children]) s.remove(c); const k = j.st[i]; if (k) s.add(a10 ? a10Store(k === 'aim9' ? 'aim9:' + j.n[i] : k) : storeMesh(k)); });
 }
+// take one round of a kind off the jet: the fullest station, alternating sides; returns the station or -1
+function takeStore(j, k) {
+  let best = -1, bn = 0;
+  for (let i = 0; i < j.st.length; i++) { if (j.st[i] !== k || j.n[i] <= 0) continue; const x = j.spec.st[i], sc = j.n[i] + (Math.sign(x) === j.side ? 0.5 : 0); if (sc > bn) { bn = sc; best = i; } }
+  if (best < 0) return -1;
+  j.side = -Math.sign(j.spec.st[best]) || -j.side; j.n[best]--;
+  if (!PER[k] && j.n[best] <= 0) j.st[best] = null;
+  showStores(j); return best;
+}
+// where a station is in the world, and a little below it
+function stationAt(j, i, drop = 0.3) { const s = j.stores[i].position; return new THREE.Vector3(s.x, s.y - drop, s.z).applyQuaternion(j.q).add(new THREE.Vector3(j.x, j.y, j.z)); }
 export function removeJet(j) {
   if (j.pilot) leaveJet(j.pilot, 'quiet');
   scene.remove(j.root); j.voice?.stop(); j.cvoice?.stop();
   const i = jets.indexOf(j); if (i >= 0) jets.splice(i, 1);
 }
-export function clearJets() { ferry.length = 0; respawnT.clear(); for (const j of [...jets]) removeJet(j); for (const s of [...shots]) killShot(s); TEAMFIELDS.length = 0; nextJid = 1; }
+export function clearJets() { ferry.length = 0; bomblets.length = 0; respawnT.clear(); for (const j of [...jets]) removeJet(j); for (const s of [...shots]) killShot(s); TEAMFIELDS.length = 0; nextJid = 1; }
 const TEAMFIELDS = [];
-// Operations: the attackers fly from the field by their HQ, the defenders from Korvan Airfield; two jets each
+// Operations: the attackers fly from the field by their HQ, the defenders from Korvan Airfield; two F-35As and an A-10C each
+const SLOT_TYPE = ['f35', 'f35', 'a10'], HOME_SLOTS = SLOT_TYPE.length;
 export function setupJets(att, def) {
   clearJets(); if (NETF.client) return;
-  for (const f of FIELDS) { f.team = f.at === 'start' ? att : def; TEAMFIELDS.push(f); for (let k = 0; k < 2; k++) { const p = parkSpot(f, k), j = spawnJet(f.team, p.x, p.z, p.yaw); j.slot = k; } }
+  for (const f of FIELDS) { f.team = f.at === 'start' ? att : def; TEAMFIELDS.push(f); for (let k = 0; k < HOME_SLOTS; k++) { const p = parkSpot(f, k), j = spawnJet(f.team, p.x, p.z, p.yaw, 0, SLOT_TYPE[k]); j.slot = k; } }
 }
 export function setFieldTeams(att, def) { for (const f of FIELDS) f.team = f.at === 'start' ? att : def; }
 const fwdOf = (j, o = _f) => o.set(0, 0, -1).applyQuaternion(j.q), upOf = (j, o = _u) => o.set(0, 1, 0).applyQuaternion(j.q), rightOf = (j, o = _r) => o.set(1, 0, 0).applyQuaternion(j.q);
@@ -79,7 +126,7 @@ export const agl = j => j.y - Math.max(heightAt(j.x, j.z), WATER);
 export const speedOf = j => j.vel.length();
 function place(j) {
   j.root.position.set(j.x, j.y, j.z); j.root.quaternion.copy(j.q);
-  j.gearMesh.visible = j.gear; j.crew.visible = !!j.pilot && j.alive;
+  j.gearMesh.visible = j.gear; if (j.stowed) j.stowed.visible = !j.gear; j.crew.visible = !!j.pilot && j.alive && !j.inCockpit;
   const ab = j.alive && j.throttle > 0.95 ? 1 : 0; j.flame.material.opacity = ab * (0.55 + Math.random() * 0.2); j.flame.scale.set(1, 0.8 + Math.random() * 0.3, 1);
 }
 
@@ -102,34 +149,37 @@ export function instructor(j, aim, out = j.ctl) {
 }
 const _dq = new THREE.Quaternion(), _ax = new THREE.Vector3();
 function rotLocal(j, ax, ay, az, ang) { _dq.setFromAxisAngle(_ax.set(ax, ay, az), ang); j.q.multiply(_dq); }
+// engine push and drag for this jet as it is loaded (every store on an A-10 costs it a little speed)
+export const thrustOf = j => { const T = j.spec; return j.throttle * T.thr + (T.ab && j.throttle > 0.95 ? T.ab - T.thr : 0); };
+const dragOf = j => j.spec.drag * (1 + j.spec.sdrag * j.st.filter(Boolean).length);
 // one step of flight; returns 'crash' if it hit the ground or a building
 export function fly(j, dt) {
-  const c = j.ctl, sp = j.vel.length();
+  const c = j.ctl, sp = j.vel.length(), T = j.spec;
   if (j.onGround) return roll(j, dt);
   // landing assist: gear down and close over the ground, the nose comes up to level and the wings roll flat
-  if (j.gear && sp < 140) { const ag = j.y - GEAR_H - Math.max(heightAt(j.x, j.z), WATER); if (ag < 40) { const f0 = fwdOf(j), r0 = rightOf(j), u0 = upOf(j), pt = Math.asin(Math.max(-1, Math.min(1, f0.y))), bk = Math.atan2(-r0.y, u0.y), k = 1 - ag / 40; if (pt < -0.06) c.pitch = Math.max(c.pitch, Math.min(1, (-0.06 - pt) * 6 * k + 0.15 * k)); c.roll = c.roll * (1 - k) + Math.max(-1, Math.min(1, -bk * 3)) * k; } }
-  const eff = Math.min(1, Math.max(0.12, (sp - 25) / 75)) * Math.min(1, Math.max(0.6, 1.75 - sp / 380));
-  const gmax = 9.5 * G / Math.max(sp, 40);
-  rotLocal(j, 1, 0, 0, Math.max(-gmax * 0.55, Math.min(gmax, c.pitch * 1.65 * eff)) * dt);
-  rotLocal(j, 0, 0, 1, -c.roll * 4.4 * eff * dt);
-  rotLocal(j, 0, 1, 0, -c.yaw * 0.7 * eff * dt);
+  if (j.gear && sp < T.land) { const ag = j.y - GEAR_H - Math.max(heightAt(j.x, j.z), WATER); if (ag < 40) { const f0 = fwdOf(j), r0 = rightOf(j), u0 = upOf(j), pt = Math.asin(Math.max(-1, Math.min(1, f0.y))), bk = Math.atan2(-r0.y, u0.y), k = 1 - ag / 40; if (pt < -0.06) c.pitch = Math.max(c.pitch, Math.min(1, (-0.06 - pt) * 6 * k + 0.15 * k)); c.roll = c.roll * (1 - k) + Math.max(-1, Math.min(1, -bk * 3)) * k; } }
+  const eff = Math.min(1, Math.max(0.12, (sp - T.e0) / (T.e1 - T.e0))) * Math.min(1, Math.max(0.6, 1.75 - sp / T.eHi));
+  const gmax = T.g * G / Math.max(sp, T.slow * 0.66);
+  rotLocal(j, 1, 0, 0, Math.max(-gmax * 0.55, Math.min(gmax, c.pitch * T.pr * eff)) * dt);
+  rotLocal(j, 0, 0, 1, -c.roll * T.rr * eff * dt);
+  rotLocal(j, 0, 1, 0, -c.yaw * T.yr * eff * dt);
   j.q.normalize();
   const fwd = fwdOf(j), up = upOf(j);
   // slow jets drop their nose into the airflow
-  if (sp < 60 && sp > 1) { const vd = _w.copy(j.vel).normalize(), ax = _v.copy(fwd).cross(vd); const s = ax.length(); if (s > 1e-4) { _dq.setFromAxisAngle(ax.normalize(), Math.min(Math.asin(Math.min(1, s)), (1 - sp / 60) * 0.9 * dt)); j.q.premultiply(_dq); } }
+  if (sp < T.slow && sp > 1) { const vd = _w.copy(j.vel).normalize(), ax = _v.copy(fwd).cross(vd); const s = ax.length(); if (s > 1e-4) { _dq.setFromAxisAngle(ax.normalize(), Math.min(Math.asin(Math.min(1, s)), (1 - sp / T.slow) * 0.9 * dt)); j.q.premultiply(_dq); } }
   // the airflow swings the velocity round to the nose; lift holds the jet up when the wings are level
-  const align = Math.min(1, Math.max(0, (sp - 40) / 60)) * 2.4;
+  const align = Math.min(1, Math.max(0, (sp - T.align[0]) / (T.align[1] - T.align[0]))) * 2.4;
   if (sp > 1) { const nd = _w.copy(j.vel).multiplyScalar(1 / sp).lerp(fwd, Math.min(1, align * dt)).normalize(); j.vel.copy(nd).multiplyScalar(sp); }
-  const ab = j.throttle > 0.95, thrust = j.throttle * TOP_MIL + (ab ? TOP_AB - TOP_MIL : 0);
-  const drag = DRAG * sp * sp * (j.gear ? 1.8 : 1) * (c.brake ? 2.6 : 1) + Math.abs(c.pitch) * 0.016 * sp * eff;
+  const thrust = thrustOf(j);
+  const drag = dragOf(j) * sp * sp * (j.gear ? 1.8 : 1) * (c.brake ? 2.6 : 1) + Math.abs(c.pitch) * 0.016 * sp * eff;
   const vd = sp > 1 ? _w.copy(j.vel).multiplyScalar(1 / sp) : fwd;
   j.vel.addScaledVector(fwd, thrust * dt).addScaledVector(vd, -Math.min(sp / dt, drag) * dt);
   j.vel.y -= G * dt;
-  const lift = Math.min(1, Math.max(0, (sp - 45) / 45));
+  const lift = Math.min(1, Math.max(0, (sp - T.l0) / (T.l1 - T.l0)));
   j.vel.addScaledVector(up, G * lift * Math.max(0, up.y) * dt);
   // ground cushion: with the gear down close over the ground the sink rate eases off (a gentle flare)
-  { const ag = j.y - GEAR_H - Math.max(heightAt(j.x, j.z), WATER); if (j.gear && ag < 25 && sp < 140 && sp > 58) j.vel.y = Math.max(j.vel.y, -(2.5 + ag * 0.3)); }
-  if (!j.gear && j.autoGear !== false && sp < 125 && j.vel.y < -0.5 && j.y - Math.max(heightAt(j.x, j.z), WATER) < 120) { j.gear = true; if (j.pilot?.isPlayer) jcfg.msg?.('Gear down', 1); }
+  { const ag = j.y - GEAR_H - Math.max(heightAt(j.x, j.z), WATER); if (j.gear && ag < 25 && sp < T.land && sp > T.cush) j.vel.y = Math.max(j.vel.y, -(2.5 + ag * 0.3)); }
+  if (!j.gear && j.autoGear !== false && sp < T.auto && j.vel.y < -0.5 && j.y - Math.max(heightAt(j.x, j.z), WATER) < 120) { j.gear = true; if (j.pilot?.isPlayer) jcfg.msg?.('Gear down', 1); }
   const ox = j.x, oy = j.y, oz = j.z;
   j.x += j.vel.x * dt; j.y += j.vel.y * dt; j.z += j.vel.z * dt;
   if (j.y > 4500) { j.y = 4500; j.vel.y = Math.min(0, j.vel.y); }
@@ -137,7 +187,7 @@ export function fly(j, dt) {
   // touching down: gear out, gentle, wings level, nose not too high, on dry ground
   if (j.y - GEAR_H <= gy) {
     const fe = fwdOf(j, new THREE.Vector3()), pitch = Math.asin(Math.max(-1, Math.min(1, fe.y))), rl = Math.atan2(-rightOf(j).y, upOf(j).y);
-    const ok = j.gear && j.vel.y > -10 && Math.abs(rl) < 0.6 && pitch > -0.2 && pitch < 0.4 && sp < 140 && heightAt(j.x, j.z) > WATER + 0.5;
+    const ok = j.gear && j.vel.y > -10 && Math.abs(rl) < 0.6 && pitch > -0.2 && pitch < 0.4 && sp < T.land && heightAt(j.x, j.z) > WATER + 0.5;
     if (!ok) { jcfg.debug?.('touch p' + pitch.toFixed(2) + ' r' + rl.toFixed(2) + ' g' + j.gear, j); return 'crash'; }
     j.y = gy + GEAR_H; j.vel.y = 0; j.onGround = true; j.yaw = Math.atan2(-fe.x, -fe.z); j.pitch = Math.max(0, pitch);
     return 'land';
@@ -147,21 +197,21 @@ export function fly(j, dt) {
 }
 // on the ground: rolling on the wheels, steering with rudder and roll keys, rotating at take-off speed
 function roll(j, dt) {
-  const c = j.ctl; let sp = j.vel.length() * Math.sign(fwdOf(j).dot(j.vel) || 1);
+  const c = j.ctl, T = j.spec; let sp = j.vel.length() * Math.sign(fwdOf(j).dot(j.vel) || 1);
   j.yaw ??= Math.atan2(-fwdOf(j).x, -fwdOf(j).z); j.pitch ??= 0;
-  const thrust = j.throttle * TOP_MIL + (j.throttle > 0.95 ? TOP_AB - TOP_MIL : 0);
-  sp += (thrust - DRAG * sp * Math.abs(sp) * 1.8 - Math.sign(sp) * (c.brake ? 7 : 0.25)) * dt;
+  const thrust = thrustOf(j);
+  sp += (thrust - dragOf(j) * sp * Math.abs(sp) * 1.8 - Math.sign(sp) * (c.brake ? 7 : 0.25)) * dt;
   if (c.brake && Math.abs(sp) < 0.5 && j.throttle < 0.05) sp = 0;
   sp = Math.max(-2, sp);
   const steer = (c.yaw || c.roll) * Math.min(1, Math.abs(sp) / 6) * (Math.abs(sp) > 40 ? 0.08 : 0.5);
   j.yaw -= steer * dt * Math.sign(sp || 1);
   // rotate: the nose comes up with back stick past 72 m/s; airborne past 80 with the nose up
-  if (sp > 72 && c.pitch > 0.1) j.pitch = Math.min(0.24, j.pitch + c.pitch * 0.35 * dt); else j.pitch = Math.max(0, j.pitch - 0.3 * dt);
+  if (sp > T.rot && c.pitch > 0.1) j.pitch = Math.min(0.24, j.pitch + c.pitch * 0.35 * dt); else j.pitch = Math.max(0, j.pitch - 0.3 * dt);
   j.q.setFromEuler(_e.set(j.pitch, j.yaw, 0));
   const f = fwdOf(j); j.vel.set(-Math.sin(j.yaw), 0, -Math.cos(j.yaw)).multiplyScalar(sp);
   j.x += j.vel.x * dt; j.z += j.vel.z * dt;
   const gy = heightAt(j.x, j.z); j.y = gy + GEAR_H;
-  if (sp > 78 && j.pitch > 0.1) { j.onGround = false; j.vel.copy(f).multiplyScalar(sp); j.vel.y += 2; j.y += 0.3; j.yaw = j.pitch = undefined; }
+  if (sp > T.lift && j.pitch > 0.1) { j.onGround = false; j.vel.copy(f).multiplyScalar(sp); j.vel.y += 2; j.y += 0.3; j.yaw = j.pitch = undefined; }
   // off the runway at speed, or into water
   if (gy < WATER + 0.3 || (Math.abs(sp) > 30 && Math.abs(gy - heightAt(j.x + j.vel.x * 0.3, j.z + j.vel.z * 0.3)) > 1.5)) { jcfg.debug?.('ground', j); return 'crash'; }
   if (Math.abs(sp) > 2 && segment(j.x, j.y - 0.5, j.z, j.x + j.vel.x * dt * 2, j.y - 0.5, j.z + j.vel.z * dt * 2)) { jcfg.debug?.('hit', j, segment(j.x, j.y - 0.5, j.z, j.x + j.vel.x * dt * 2, j.y - 0.5, j.z + j.vel.z * dt * 2)); return 'crash'; }
@@ -217,14 +267,16 @@ export function destroyJet(j, why) {
 }
 const wreckMat = new THREE.MeshStandardMaterial({ color: 0x2a2622, roughness: 1 });
 // bullets and blasts reach jets through hitreg, alongside the 4x4s
-const SPH = [[0, 0.45, -6.2, 0.8], [0, 0.5, -3.6, 1.2], [0, 0.4, -0.5, 1.7], [0, 0.4, 3, 1.7], [0, 0.4, 6.2, 1.1], [3.3, 0.25, 2.2, 1.6], [-3.3, 0.25, 2.2, 1.6], [0, 1.9, 5.6, 1.1]];
+TYPES.f35.sph = [[0, 0.45, -6.2, 0.8], [0, 0.5, -3.6, 1.2], [0, 0.4, -0.5, 1.7], [0, 0.4, 3, 1.7], [0, 0.4, 6.2, 1.1], [3.3, 0.25, 2.2, 1.6], [-3.3, 0.25, 2.2, 1.6], [0, 1.9, 5.6, 1.1]];
+TYPES.a10.sph = [[0, 0.2, -7.2, 0.7], [0, 0.4, -5.2, 1.0], [0, 0.3, -3.2, 1.0], [0, 0.3, -1.0, 1.0], [0, 0.3, 1.4, 0.9], [0, 0.4, 3.8, 0.8], [0, 0.4, 6.6, 0.7], [1.38, 1.32, 3.4, 0.9], [-1.38, 1.32, 3.4, 0.9],
+  [2.2, -0.1, -0.3, 1.3], [-2.2, -0.1, -0.3, 1.3], [4.6, 0.05, -0.2, 1.1], [-4.6, 0.05, -0.2, 1.1], [7.0, 0.25, -0.2, 0.9], [-7.0, 0.25, -0.2, 0.9], [2.95, 1.0, 7.4, 0.9], [-2.95, 1.0, 7.4, 0.9]];
 function rayJets(ax, ay, az, bx, by, bz, shooter) {
   let best = null; const dx = bx - ax, dy = by - ay, dz = bz - az, L2 = dx * dx + dy * dy + dz * dz; if (L2 < 1e-9) return null;
   for (const j of jets) {
     if (!j.alive || (shooter && j.pilot === shooter)) continue;
-    const mx = (ax + bx) / 2 - j.x, my = (ay + by) / 2 - j.y, mz = (az + bz) / 2 - j.z, half = Math.sqrt(L2) / 2 + 9;
+    const mx = (ax + bx) / 2 - j.x, my = (ay + by) / 2 - j.y, mz = (az + bz) / 2 - j.z, half = Math.sqrt(L2) / 2 + j.spec.bound;
     if (mx * mx + my * my + mz * mz > half * half) continue;
-    for (const [sx, sy, sz, r] of SPH) {
+    for (const [sx, sy, sz, r] of j.spec.sph) {
       const c = _v.set(sx, sy, sz).applyQuaternion(j.q); const cx = j.x + c.x, cy = j.y + c.y, cz = j.z + c.z;
       const fx = ax - cx, fy = ay - cy, fz = az - cz, B = fx * dx + fy * dy + fz * dz, CC = fx * fx + fy * fy + fz * fz - r * r, D = B * B - L2 * CC;
       if (D < 0) continue; const t = (-B - Math.sqrt(D)) / L2;
@@ -243,69 +295,112 @@ VEH.blast = (x, y, z, R, D, owner, kind, direct, wh) => {
 
 // ------------------------------------------------------------------ weapons
 export const SEL = ['GUN', 'AIM-120', 'GBU-12'];
-export const count = (j, k) => j.st.filter(s => s === k).length;
-// the cannon: 55 rounds a second while the trigger is held; every 4th round explodes
+export const count = (j, k) => j.st.reduce((a, s, i) => a + (s === k ? j.n[i] : 0), 0);
+export const hasEcm = j => j.st.includes('ecm');
+// the cannon while the trigger is held (F-35A: 55 rounds a second, every 4th explosive; A-10C: 65, every 3rd)
 function gunStep(j, dt, trigger) {
   const on = trigger && j.gun > 0 && j.alive;
   j.gunT = on ? j.gunT - dt : Math.max(0, j.gunT - dt);
   if (on !== j.firing) { j.firing = on; }
   if (!on) return 0;
-  let n = 0; const fwd = fwdOf(j, new THREE.Vector3()), up = upOf(j, new THREE.Vector3()), right = rightOf(j, new THREE.Vector3());
+  let n = 0; const fwd = fwdOf(j, new THREE.Vector3()), up = upOf(j, new THREE.Vector3()), right = rightOf(j, new THREE.Vector3()), W = j.spec.gunDef, [ga, gb, gc] = j.spec.gunAt;
   while (j.gunT <= 0 && j.gun > 0) {
-    j.gunT += 60 / GUN.rpm; j.gun--; j.gunN++; n++;
-    // the gun sits left of the cockpit, a hair below the nose line; 6 mrad of dispersion
-    const o = new THREE.Vector3(j.x, j.y, j.z).addScaledVector(right, -0.9).addScaledVector(up, 0.4).addScaledVector(fwd, 6.2).addScaledVector(j.vel, dt * 0.5);
+    j.gunT += 60 / W.rpm; j.gun--; j.gunN++; n++;
+    // F-35A: the gun sits left of the cockpit, a hair below the nose line. A-10C: under the nose. 6 mrad of dispersion
+    const o = new THREE.Vector3(j.x, j.y, j.z).addScaledVector(right, ga).addScaledVector(up, gb).addScaledVector(fwd, gc).addScaledVector(j.vel, dt * 0.5);
     const d = fwd.clone().addScaledVector(right, (Math.random() - .5) * 0.012).addScaledVector(up, (Math.random() - .5) * 0.012 + 0.006).normalize();
     // the shell leaves at the jet's speed plus its own
-    const sp = j.vel.length(); fireBullet(j.pilot, o, d.multiplyScalar(1).addScaledVector(j.vel, 1 / GUN.v0).normalize(), sp > 1 ? { ...GUN, v0: GUN.v0 + sp * 0.9 } : GUN, { tracer: j.gunN % 3 === 0, he: j.gunN % GUN.he === 0 });
+    const sp = j.vel.length(); fireBullet(j.pilot, o, d.multiplyScalar(1).addScaledVector(j.vel, 1 / W.v0).normalize(), sp > 1 ? { ...W, v0: W.v0 + sp * 0.9 } : W, { tracer: j.gunN % 3 === 0, he: j.gunN % W.he === 0 });
   }
   return n;
 }
 export const pilotGun = (j, dt, trigger) => gunStep(j, dt, trigger);
-bhooks.onHE = (b, x, y, z) => { warheadBlast(x, y, z, HEI_WH, b.shooter, GUN.name, 'ground'); };
-// radar lock: the enemy jet nearest the nose within 35 degrees and 9 km, held for 1.2 s
+bhooks.onHE = (b, x, y, z) => { const big = b.w?.id === 'gau8'; warheadBlast(x, y, z, big ? HEI30_WH : HEI_WH, b.shooter, big ? GAU8.name : GUN.name, 'ground'); };
+// locks. AIM-120 radar: the enemy jet nearest the nose within 35 degrees and 9 km, held 1.2 s (1.8 s on a jet with an
+// ECM pod). AIM-9X heat seeker: off-boresight, within 40 degrees and 5 km, 0.6 s. Gun: tracks a jet for the lead circle.
+// AGM-65 seeker: the enemy vehicle nearest the nose within 10 degrees and 7 km, 0.8 s (or what the pod is locked on).
 function lockStep(j, dt) {
-  const gun = j.sel === 0; if (j.sel === 2 || (j.sel === 1 && !count(j, 'aim'))) { j.lock = null; j.lockT = 0; return; }
-  const f = fwdOf(j, new THREE.Vector3());
-  let best = null, bs = gun ? 0.7 : 0.82;
-  for (const t of jets) { if (t === j || !t.alive || t.team === j.team || t.onGround) continue; const dx = t.x - j.x, dy = t.y - j.y, dz = t.z - j.z, d = Math.hypot(dx, dy, dz); if (d > (gun ? 3000 : 9000) || d < (gun ? 50 : 300)) continue; const c = (dx * f.x + dy * f.y + dz * f.z) / d; if (c > bs) { bs = c; best = t; } }
+  const k = j.sel;
+  if (k === 'agm') { j.lock = null; seekGround(j, dt); return; }
+  j.glock = null; j.glockT = 0;
+  if (!['gun', 'aim', 'aim9'].includes(k) || (k !== 'gun' && !count(j, k))) { j.lock = null; j.lockT = 0; return; }
+  const f = fwdOf(j, new THREE.Vector3()), R = k === 'gun' ? [50, 3000, 0.7] : k === 'aim9' ? [200, 5000, 0.77] : [300, 9000, 0.82];
+  let best = null, bs = R[2];
+  for (const t of jets) { if (t === j || !t.alive || t.team === j.team || t.onGround) continue; const dx = t.x - j.x, dy = t.y - j.y, dz = t.z - j.z, d = Math.hypot(dx, dy, dz); if (d > R[1] || d < R[0]) continue; const c = (dx * f.x + dy * f.y + dz * f.z) / d; if (c > bs) { bs = c; best = t; } }
   if (best !== j.lock) { j.lock = best; j.lockT = 0; } else if (best) j.lockT += dt;
 }
-export const locked = j => j.lock && j.lockT >= 1.2;
+export const lockNeed = j => j.sel === 'aim9' ? 0.6 : 1.2 + (j.lock && hasEcm(j.lock) ? 0.6 : 0);
+export const locked = j => j.lock && j.lockT >= lockNeed(j);
+const enemyVeh = (j, v) => v.alive && !v.crate && (v.seats?.find(Boolean)?.team || v.team) !== j.team;
+// the Maverick's seeker: a pod lock (vehicle or spot) wins; otherwise the vehicle nearest the boresight
+function seekGround(j, dt) {
+  const P = j.podLock;
+  if (P?.v && P.v.alive) { if (j.glock?.v !== P.v) { j.glock = { v: P.v }; j.glockT = 0.8; } return; }
+  if (P && j.spi) { j.glock = { p: j.spi.clone() }; j.glockT = 0.8; return; }
+  const f = fwdOf(j, new THREE.Vector3()); let best = null, bs = 0.985;
+  for (const v of vehicles) { if (!enemyVeh(j, v)) continue; const dx = v.x - j.x, dy = v.y - j.y, dz = v.z - j.z, d = Math.hypot(dx, dy, dz); if (d > 7000 || d < 300) continue; const c = (dx * f.x + dy * f.y + dz * f.z) / d; if (c > bs) { bs = c; best = v; } }
+  if (!best) { j.glock = null; j.glockT = 0; return; }
+  if (j.glock?.v !== best) { j.glock = { v: best }; j.glockT = 0; } else j.glockT += dt;
+}
+export const gLocked = j => !!(j.glock && (j.glock.p || j.glock.v?.alive) && j.glockT >= 0.8);
 export function gunLead(j, t) {
-  const v0 = GUN.v0, R = new THREE.Vector3(t.x - j.x, t.y - j.y, t.z - j.z), V = new THREE.Vector3().copy(t.vel).sub(j.vel);
+  const v0 = j.spec.gunDef.v0, R = new THREE.Vector3(t.x - j.x, t.y - j.y, t.z - j.z), V = new THREE.Vector3().copy(t.vel).sub(j.vel);
   const a = V.dot(V) - v0 * v0, b = 2 * R.dot(V), c = R.dot(R), disc = b * b - 4 * a * c; if (disc < 0) return null;
   const tt = Math.max((-b - Math.sqrt(disc)) / (2 * a), (-b + Math.sqrt(disc)) / (2 * a)); if (!(tt > 0) || tt > 4) return null;
   const d = R.addScaledVector(V, tt).multiplyScalar(1 / (v0 * tt)); d.y += 0.5 * G * tt / v0; // aim a little high for the drop
   return { dir: d.normalize(), t: tt };
 }
-function newShot(s) { s.id = s.id || nextSid++; s.t = 0; s.mesh = shotMesh(s.k); shots.push(s); return s; }
-function shotMesh(k) {
+function newShot(s) { s.id = s.id || nextSid++; s.t = 0; s.mesh = shotMesh(s); shots.push(s); return s; }
+function shotMesh(s) {
+  const k = s.k;
   if (k === 'f' || k === 'c') { const m = new THREE.Mesh(flareGeo, flareMat); scene.add(m); return m; }
-  const m = storeMesh(k === 'b' ? 'gbu' : 'aim'); scene.add(m); return m;
+  const m = k === 'g' ? a10Store('agm1') : k === 'r' ? a10Store('rocket') : k === 'm' && s.heat ? a10Store('aim9m') : k === 'b' && s.bk && s.bk !== 'gbu' ? a10Store(s.bk + ':f') : storeMesh(k === 'b' ? 'gbu' : 'aim'); scene.add(m); return m;
 }
 const flareGeo = new THREE.SphereGeometry(0.6, 8, 6), flareMat = new THREE.MeshBasicMaterial({ color: 0xfff0c0, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
 function killShot(s) { scene.remove(s.mesh); const i = shots.indexOf(s); if (i >= 0) shots.splice(i, 1); }
-// fire an AIM-120 at what the radar holds (host)
-export function fireMissile(j, tgt, from) {
-  const k = j.st.lastIndexOf('aim'); if (k < 0) return false;
-  j.st[k] = null; showStores(j);
-  const f = fwdOf(j, new THREE.Vector3()), o = from || new THREE.Vector3(j.x, j.y - 0.8, j.z).addScaledVector(rightOf(j, new THREE.Vector3()), STATIONS[k]);
-  newShot({ k: 'm', x: o.x, y: o.y, z: o.z, vx: j.vel.x, vy: j.vel.y - 3, vz: j.vel.z, tgt, owner: j.pilot, team: j.team, from: j });
+// fire an AIM-120 (or, heat = true, an AIM-9) at what the radar or the seeker holds (host)
+export function fireMissile(j, tgt, from, heat = false) {
+  const k = takeStore(j, heat ? 'aim9' : 'aim'); if (k < 0) return false;
+  const o = from || stationAt(j, k, heat ? 0.45 : 0.8);
+  newShot({ k: 'm', x: o.x, y: o.y, z: o.z, vx: j.vel.x, vy: j.vel.y - 3, vz: j.vel.z, tgt, owner: j.pilot, team: j.team, from: j, heat });
   sfx('rocket', { at: o, vol: 1 });
   if (tgt) tgt.warn = 3;
   return true;
 }
+// an AGM-65 Maverick at a vehicle (it follows it) or a spot on the ground (host)
+export function fireAGM(j, g) {
+  if (!g || !(g.p || g.v?.alive)) return false;
+  const k = takeStore(j, 'agm'); if (k < 0) return false;
+  const o = stationAt(j, k, 0.35), f = fwdOf(j, new THREE.Vector3());
+  newShot({ k: 'g', x: o.x, y: o.y, z: o.z, vx: j.vel.x + f.x * 15, vy: j.vel.y - 2, vz: j.vel.z + f.z * 15, tv: g.v || null, tp: g.p ? g.p.clone() : null, owner: j.pilot, team: j.team, from: j });
+  sfx('rocket', { at: o, vol: 1.1 });
+  return true;
+}
+// one Hydra 70 rocket from a pod, straight down the nose (host). Rockets ripple left and right.
+// HE bursts on impact; flechette throws a cone of darts ahead of it; APKWS homes on the pod's laser spot
+export const firstOf = (j, list) => list.find(k => count(j, k)) || null;
+export function fireRocket(j, kind) {
+  kind = isRocket(kind) && count(j, kind) ? kind : isRocket(j.sel) && count(j, j.sel) ? j.sel : firstOf(j, ROCKETS);
+  const k = kind ? takeStore(j, kind) : -1; if (k < 0) return false;
+  const f = fwdOf(j, new THREE.Vector3()), u = upOf(j, new THREE.Vector3()), r = rightOf(j, new THREE.Vector3()), o = stationAt(j, k, 0.25).addScaledVector(f, 1.2);
+  const d = f.clone().addScaledVector(r, (Math.random() - .5) * 0.01).addScaledVector(u, (Math.random() - .5) * 0.01 + 0.004).normalize();
+  newShot({ k: 'r', rk: kind, x: o.x, y: o.y, z: o.z, vx: j.vel.x + d.x * 45, vy: j.vel.y + d.y * 45, vz: j.vel.z + d.z * 45, owner: j.pilot, team: j.team, from: j });
+  sfx('rocket', { at: o, vol: 0.7 });
+  return true;
+}
+// the pilot holding the trigger with rockets picked: about eight a second (host)
+export function rocketStep(j, dt, trigger) { j.rkT = Math.max(0, (j.rkT || 0) - dt); if (!trigger || j.rkT > 0 || !firstOf(j, ROCKETS)) return false; j.rkT = 0.12; return true; }
 export function fireSAM(x, y, z, team, tgt) {
   newShot({ k: 'm', x, y, z, vx: 0, vy: 60, vz: 0, tgt, owner: null, team, sam: true });
   sfx('rocket', { at: { x, y, z } }); tgt.warn = 3;
 }
-// drop a GBU-12; it steers for the launching jet's laser spot if there is one
-export function dropBomb(j) {
-  const k = j.st.indexOf('gbu'); if (k < 0) return false;
-  j.st[k] = null; showStores(j);
-  const o = new THREE.Vector3(j.x, j.y - 1, j.z).addScaledVector(rightOf(j, new THREE.Vector3()), STATIONS[k]);
-  newShot({ k: 'b', x: o.x, y: o.y, z: o.z, vx: j.vel.x, vy: j.vel.y - 1, vz: j.vel.z, owner: j.pilot, team: j.team, from: j });
+// drop a bomb (the picked kind, or the first there is). A GBU-12 steers for the jet's laser spot while there is one;
+// a GBU-38 or CBU-103 is given the pod's spot as it leaves and flies to it on GPS; a Mk-82 or CBU-87 just falls
+export function dropBomb(j, kind) {
+  kind = isBomb(kind) && count(j, kind) ? kind : isBomb(j.sel) && count(j, j.sel) ? j.sel : firstOf(j, BOMBS);
+  const k = kind ? takeStore(j, kind) : -1; if (k < 0) return false;
+  const o = stationAt(j, k, 0.45);
+  newShot({ k: 'b', bk: kind, tp: GPS.includes(kind) && j.spi ? j.spi.clone() : null, x: o.x, y: o.y, z: o.z, vx: j.vel.x, vy: j.vel.y - 1, vz: j.vel.z, owner: j.pilot, team: j.team, from: j });
   return true;
 }
 // Countermeasures. Flares (X) are hot: they pull heat-seeking missiles (the SAMs) away. Chaff (Z) is a cloud of foil:
@@ -325,8 +420,8 @@ function countermeasure(j, k) {
   if (!NETF.client) for (const m of shots) {
     if (m.k !== 'm' || m.tgt !== j || m.decoy) continue;
     const d = Math.hypot(m.x - j.x, m.y - j.y, m.z - j.z); if (d > 4500) continue;
-    const right = (k === 'f') === !!m.sam, near = d < 1500 ? 1 : d < 3000 ? 0.75 : 0.45;
-    if (Math.random() < (right ? 0.7 : 0.12) * near) m.decoy = made[Math.floor(Math.random() * made.length)];
+    const right = (k === 'f') === !!(m.sam || m.heat), near = d < 1500 ? 1 : d < 3000 ? 0.75 : 0.45, ecm = k === 'c' && right && hasEcm(j) ? 1.3 : 1;
+    if (Math.random() < Math.min(0.92, (right ? 0.7 : 0.12) * near * ecm)) m.decoy = made[Math.floor(Math.random() * made.length)];
   }
   return true;
 }
@@ -345,13 +440,13 @@ function updateShots(dt) {
       if (s.t > (s.delay || 0) && Math.random() < dt * 14) puff(s.x + (Math.random() - .5) * 6, s.y + (Math.random() - .5) * 4, s.z + (Math.random() - .5) * 6, Math.random() < 0.3 ? 0xf0f0f0 : 0xa8acb0, 3 + s.t * 1.2, 4, 0, -0.5, 0, false, 1.4);
       s.mesh.visible = false; if (s.t > 6) killShot(s); continue;
     }
-    if (s.k === 'm') missileStep(s, dt); else bombStep(s, dt);
+    if (s.k === 'm') missileStep(s, dt); else if (s.k === 'g') agmStep(s, dt); else if (s.k === 'r') hydraStep(s, dt); else bombStep(s, dt);
   }
 }
 // an AIM-120: boost, then sustain, proportional navigation, proximity fuse
 function missileStep(s, dt) {
   const sp = Math.hypot(s.vx, s.vy, s.vz) || 1;
-  const acc = s.t < 1.6 ? 300 : s.t < 6 ? 70 : 0, drag = 0.00006 * sp * sp;
+  const acc = s.heat ? (s.t < 2.2 ? 260 : 0) : s.t < 1.6 ? 300 : s.t < 6 ? 70 : 0, drag = 0.00006 * sp * sp;
   const tg = s.decoy && shots.includes(s.decoy) ? s.decoy : s.tgt && s.tgt.alive ? s.tgt : null;
   let ax = 0, ay = 0, az = 0;
   if (tg && s.t > 0.3) {
@@ -371,18 +466,79 @@ function missileStep(s, dt) {
   if (NETF.client) { if (s.t > 30) killShot(s); return; }
   if (s.t > 30 || (s.t > 8 && sp < 150) || s.y < heightAt(s.x, s.z) || segment(ox, oy, oz, s.x, s.y, s.z)) explodeMissile(s, null);
 }
+// a Maverick: a short hard burn, then it glides in on its seeker, up to about 20 g
+function agmStep(s, dt) {
+  const sp = Math.hypot(s.vx, s.vy, s.vz) || 1, acc = s.t < 3.5 ? 110 : 0, drag = 0.00004 * sp * sp;
+  const tv = s.tv && s.tv.alive ? s.tv : null, tp = tv ? { x: tv.x, y: tv.y + 1.2, z: tv.z } : s.tp;
+  let ax = 0, ay = -G, az = 0;
+  if (tp && s.t > 0.5) {
+    const rx = tp.x - s.x, ry = tp.y - s.y, rz = tp.z - s.z, R0 = Math.hypot(rx, ry, rz) || 1;
+    const wx = rx / R0 * sp - s.vx, wy = ry / R0 * sp - s.vy, wz = rz / R0 * sp - s.vz, wl = Math.hypot(wx, wy, wz) || 1, lim = Math.min(200, wl * 3);
+    ax = wx / wl * lim; ay = wy / wl * lim; az = wz / wl * lim;
+    if (R0 < 3.5 && !NETF.client) { agmBlast(s, tp.x, tp.y - 0.6, tp.z, tv); return; }
+  }
+  s.vx += (s.vx / sp * (acc - drag) + ax) * dt; s.vy += (s.vy / sp * (acc - drag) + ay) * dt; s.vz += (s.vz / sp * (acc - drag) + az) * dt;
+  const ox = s.x, oy = s.y, oz = s.z;
+  s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt;
+  if (s.t < 3.5 && Math.random() < dt * 40) puff(s.x - s.vx * 0.01, s.y - s.vy * 0.01, s.z - s.vz * 0.01, 0xe8e4dc, 0.9, 3, 0, 0.3, 0);
+  s.mesh.position.set(s.x, s.y, s.z); s.mesh.lookAt(_p.set(s.x + s.vx, s.y + s.vy, s.z + s.vz)); s.mesh.rotateY(Math.PI);
+  if (NETF.client) { if (s.t > 30) killShot(s); return; }
+  const gy = Math.max(heightAt(s.x, s.z), WATER), hit = s.y <= gy ? { x: s.x, y: gy, z: s.z } : segment(ox, oy, oz, s.x, s.y, s.z);
+  if (hit || s.t > 25) agmBlast(s, hit ? hit.x : s.x, hit ? hit.y : s.y, hit ? hit.z : s.z, null);
+}
+function agmBlast(s, x, y, z, direct) {
+  killShot(s); explosionFx(x, y, z, 3); sfx('boom', { x, y, z, big: 3, kind: 'rocket' }); jcfg.fx('missile', x, y, z);
+  warheadBlast(x, y, z, AGM_WH, s.owner, 'AGM-65', 'ground');
+  if (direct && direct.alive && !(s.owner && s.owner.team === direct.team)) VEH.hit?.(direct, { dmg: 9000, pen: 1 }, s.owner);
+  for (const v of vehicles) if (v !== direct && v.alive && !v.crate && Math.hypot(v.x - x, v.z - z) < 7 && !(s.owner && s.owner.team === v.team)) VEH.hit?.(v, { dmg: 4000, pen: 1 }, s.owner);
+}
+// a Hydra 70: a one-second burn to about 700 m/s, then it falls like a shell; goes off on whatever it hits
+function hydraStep(s, dt) {
+  const sp = Math.hypot(s.vx, s.vy, s.vz) || 1, acc = s.t < 1.1 ? 520 : 0, drag = 0.00008 * sp * sp;
+  s.vx += s.vx / sp * (acc - drag) * dt; s.vy += (s.vy / sp * (acc - drag) - G) * dt; s.vz += s.vz / sp * (acc - drag) * dt;
+  // APKWS: once its wings open it flies to the laser spot, up to about 15 g
+  const spot = s.rk === 'apk' && s.t > 0.5 ? s.from?.spi : null;
+  if (spot) { const rx = spot.x - s.x, ry = spot.y + 0.5 - s.y, rz = spot.z - s.z, R0 = Math.hypot(rx, ry, rz) || 1, wx = rx / R0 * sp - s.vx, wy = ry / R0 * sp - s.vy + G * dt, wz = rz / R0 * sp - s.vz, wl = Math.hypot(wx, wy, wz) || 1, lim = Math.min(150, wl * 4); s.vx += wx / wl * lim * dt; s.vy += wy / wl * lim * dt; s.vz += wz / wl * lim * dt; }
+  // flechette: the warhead opens about 150 m short of the ground and throws its darts on ahead
+  if (s.rk === 'lauf' && s.t > 0.8 && !NETF.client && s.vy < 0) { const ag = s.y - Math.max(heightAt(s.x, s.z), WATER); if (ag * sp / -s.vy < 160) { flechette(s); return; } }
+  const ox = s.x, oy = s.y, oz = s.z;
+  s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt;
+  if (s.t < 1.1 && Math.random() < dt * 50) puff(s.x - s.vx * 0.01, s.y - s.vy * 0.01, s.z - s.vz * 0.01, 0xe2ded6, 0.6, 2.2, 0, 0.2, 0);
+  s.mesh.position.set(s.x, s.y, s.z); s.mesh.lookAt(_p.set(s.x + s.vx, s.y + s.vy, s.z + s.vz)); s.mesh.rotateY(Math.PI);
+  if (NETF.client) { if (s.t > 14) killShot(s); return; }
+  const gy = Math.max(heightAt(s.x, s.z), WATER), hit = s.y <= gy ? { x: s.x, y: gy, z: s.z } : segment(ox, oy, oz, s.x, s.y, s.z);
+  if (hit || s.t > 14) {
+    const x = hit ? hit.x : s.x, y = hit ? hit.y : s.y, z = hit ? hit.z : s.z; killShot(s);
+    explosionFx(x, y, z, 1.3); sfx('boom', { x, y, z, big: 1.3, kind: 'rocket' }); jcfg.fx('missile', x, y, z);
+    warheadBlast(x, y, z, HYDRA_WH, s.owner, s.rk === 'apk' ? 'APKWS' : 'Hydra 70', 'ground');
+    if (s.rk === 'apk') for (const v of vehicles) if (v.alive && !v.crate && Math.hypot(v.x - x, v.z - z) < 3.5 && !(s.owner && s.owner.team === v.team)) VEH.hit?.(v, { dmg: 2500, pen: 1 }, s.owner);
+  }
+}
+// 1,179 steel darts in a cone along the rocket's path: cruel against men in the open, nothing against a vehicle
+function flechette(s) {
+  killShot(s); const sp = Math.hypot(s.vx, s.vy, s.vz) || 1, ux = s.vx / sp, uy = s.vy / sp, uz = s.vz / sp;
+  puff(s.x, s.y, s.z, 0xd8d2c4, 2.5, 3, 0, 0, 0); sfx('boom', { x: s.x, y: s.y, z: s.z, big: 0.4, kind: 'gl' }); jcfg.fx('bomblet', s.x, s.y, s.z);
+  for (const a of actors) {
+    if (!a.alive || a.jet || (s.owner && s.owner.team === a.team && a !== s.owner)) continue;
+    const dx = a.p.x - s.x, dy = a.p.y + 1 - s.y, dz = a.p.z - s.z, along = dx * ux + dy * uy + dz * uz; if (along < 0 || along > 260) continue;
+    const off = Math.hypot(dx - ux * along, dy - uy * along, dz - uz * along); if (off > 5 + along * 0.11 || Math.random() > 0.6) continue;
+    if (segment(s.x, s.y, s.z, a.p.x, a.p.y + 1, a.p.z)) continue;
+    damage(a, { zone: Math.random() < 0.3 ? 'head' : 'chest', dmg: 130, attacker: s.owner, weapon: 'Hydra 70 flechette', dist: along, dir: { x: ux, y: uy, z: uz }, x: a.p.x, y: a.p.y + 1, z: a.p.z });
+  }
+  for (let i = 0; i < 6; i++) { const t = 40 + i * 35, gx = s.x + ux * t + (Math.random() - .5) * t * 0.15, gz = s.z + uz * t + (Math.random() - .5) * t * 0.15; puff(gx, heightAt(gx, gz) + 0.4, gz, 0x8a7a60, 1.6, 2, 0, 0.5, 0); }
+}
 function explodeMissile(s, tg) {
   killShot(s); explosionFx(s.x, s.y, s.z, 1.6); sfx('boom', { x: s.x, y: s.y, z: s.z, big: 1.6, kind: 'rocket' }); jcfg.fx('missile', s.x, s.y, s.z);
-  for (const j of jets) { if (!j.alive || j.team === s.team) continue; const d = Math.hypot(j.x - s.x, j.y - s.y, j.z - s.z); if (d < 30) hurtJet(j, d < 10 ? 1100 : 1100 * (1 - (d - 10) / 20), s.owner); }
-  if (s.y - heightAt(s.x, s.z) < 8) warheadBlast(s.x, s.y, s.z, { r: 14, lethal: 5, dmg: 300, kind: 'rocket', big: 1.6, vehMul: 1, veh: 300 }, s.owner, s.sam ? 'SAM' : 'AIM-120', 'ground');
+  for (const j of jets) { if (!j.alive || j.team === s.team) continue; const d = Math.hypot(j.x - s.x, j.y - s.y, j.z - s.z); if (d < 30) hurtJet(j, (d < 10 ? 1100 : 1100 * (1 - (d - 10) / 20)) * (s.heat ? 0.8 : 1), s.owner); }
+  if (s.y - heightAt(s.x, s.z) < 8) warheadBlast(s.x, s.y, s.z, { r: 14, lethal: 5, dmg: 300, kind: 'rocket', big: 1.6, vehMul: 1, veh: 300 }, s.owner, s.sam ? 'SAM' : s.heat ? 'AIM-9' : 'AIM-120', 'ground');
 }
 // a GBU-12: falls with drag; with a laser spot it glides to it (bang-bang canards, about 2.5 g), 1.1 m CEP
 function bombStep(s, dt) {
-  const sp = Math.hypot(s.vx, s.vy, s.vz) || 1, drag = 0.00012 * sp * sp;
+  const sp = Math.hypot(s.vx, s.vy, s.vz) || 1, drag = 0.00012 * sp * sp, bk = s.bk || 'gbu';
   s.vx -= s.vx / sp * drag * dt; s.vy -= (s.vy / sp * drag + G) * dt; s.vz -= s.vz / sp * drag * dt;
-  const spot = s.from?.spi;
+  const spot = bk === 'gbu' ? s.from?.spi : GPS.includes(bk) ? s.tp : null;
   if (spot && s.t > 0.8) {
-    s.ox ??= (Math.random() - .5) * 2.2; s.oz ??= (Math.random() - .5) * 2.2;
+    const cep = bk === 'gbu' ? 2.2 : bk === 'gbu38' ? 5 : 10; s.ox ??= (Math.random() - .5) * cep; s.oz ??= (Math.random() - .5) * cep;
     // a moving spot: lead it by how it has been moving
     s.sAcc = (s.sAcc || 0) + dt;
     if (s.lastSX !== undefined && (spot.x !== s.lastSX || spot.z !== s.lastSZ)) { const k = Math.min(1, s.sAcc * 3); s.svx = (s.svx || 0) + ((spot.x - s.lastSX) / s.sAcc - (s.svx || 0)) * k; s.svz = (s.svz || 0) + ((spot.z - s.lastSZ) / s.sAcc - (s.svz || 0)) * k; s.sAcc = 0; }
@@ -397,33 +553,62 @@ function bombStep(s, dt) {
   s.mesh.position.set(s.x, s.y, s.z); s.mesh.lookAt(_p.set(s.x + s.vx, s.y + s.vy, s.z + s.vz)); s.mesh.rotateY(Math.PI);
   if (NETF.client) { if (s.t > 60) killShot(s); return; }
   const gy = Math.max(heightAt(s.x, s.z), WATER);
+  // cluster bombs open about 300 m up; the Mk-82's airburst fuze fires a few metres over the ground
+  if ((bk === 'cbu87' || bk === 'cbu103') && s.t > 1.2 && s.y - gy < 300) { openCluster(s, gy); return; }
+  if (bk === 'mk82' && s.y - gy < 3.5) { killShot(s); bombBlast(s.x, gy + 3, s.z, s.vx, s.vz, s.owner, 'Mk-82'); return; }
   const hit = s.y <= gy ? { x: s.x, y: gy, z: s.z } : segment(ox, oy, oz, s.x, s.y, s.z);
-  if (hit || s.t > 60) { killShot(s); bombBlast(hit ? hit.x : s.x, hit ? hit.y : s.y, hit ? hit.z : s.z, s.vx, s.vz, s.owner); }
+  if (hit || s.t > 60) { killShot(s); bombBlast(hit ? hit.x : s.x, hit ? hit.y : s.y, hit ? hit.z : s.z, s.vx, s.vz, s.owner, WNAME[bk] === 'GBU-12' ? 'GBU-12' : WNAME[bk]); }
+}
+// a CBU's case splits open and 202 bomblets (here about 40 that matter) rain down on an oval along its path
+const bomblets = [];
+function openCluster(s, gy) {
+  killShot(s); puff(s.x, s.y, s.z, 0xcfc8b8, 4, 4, 0, 0, 0); sfx('boom', { x: s.x, y: s.y, z: s.z, big: 0.5, kind: 'gl' });
+  const h = s.y - gy, tf = Math.max(2, h / Math.max(25, -s.vy * 0.8)), hs = Math.hypot(s.vx, s.vz) || 1, ux = s.vx / hs, uz = s.vz / hs;
+  const cx = s.x + s.vx * tf * 0.55, cz = s.z + s.vz * tf * 0.55, name = s.bk === 'cbu103' ? 'CBU-103' : 'CBU-87';
+  for (let i = 0; i < 40; i++) { const r = Math.sqrt(Math.random()), a = Math.random() * Math.PI * 2, al = Math.cos(a) * r * 80, ac = Math.sin(a) * r * 35;
+    bomblets.push({ x: cx + ux * al - uz * ac, z: cz + uz * al + ux * ac, t: tf + Math.random() * 1.2, owner: s.owner, name, n: i }); }
+}
+function updateBomblets(dt) {
+  for (let i = bomblets.length - 1; i >= 0; i--) {
+    const b = bomblets[i]; if ((b.t -= dt) > 0) continue; bomblets.splice(i, 1);
+    const y = Math.max(heightAt(b.x, b.z), WATER); explosionFx(b.x, y, b.z, 0.6); if (b.n % 5 === 0) sfx('boom', { x: b.x, y, z: b.z, big: 1.4, kind: 'rocket' }); jcfg.fx('bomblet', b.x, y, b.z);
+    warheadBlast(b.x, y, b.z, BLU97_WH, b.owner, b.name, 'ground');
+    for (const v of vehicles) if (v.alive && !v.crate && Math.hypot(v.x - b.x, v.z - b.z) < 4 && !(b.owner && b.owner.team === v.team)) VEH.hit?.(v, { dmg: 1800, pen: 1 }, b.owner);
+  }
 }
 // a 500 lb bomb going off: the blast code does the round zones; on top of that the fragment pattern is an
 // 80 x 30 m ellipse along the bomb's path (deadly), soft vehicles go inside 20 m, and everyone to 250 m is shaken
-export function bombBlast(x, y, z, vx, vz, owner) {
+export function bombBlast(x, y, z, vx, vz, owner, wname = 'GBU-12') {
   jcfg.fx('bomb', x, y, z);
   bombFx(x, y, z); sfx('boom', { x, y, z, big: 7, kind: 'rocket' });
-  warheadBlast(x, y, z, { ...GBU_WH, big: 0 }, owner, 'GBU-12', 'ground');
+  warheadBlast(x, y, z, { ...GBU_WH, big: 0 }, owner, wname, 'ground');
   const h = Math.hypot(vx, vz) || 1, ux = vx / h, uz = vz / h;
   for (const a of actors) {
     if (!a.alive || a.jet) continue;
     const dx = a.p.x - x, dz = a.p.z - z, d = Math.hypot(dx, dz), along = dx * ux + dz * uz, across = -dx * uz + dz * ux;
     if (d < 250) { a.supp = Math.min(1, (a.supp || 0) + (1 - d / 250)); if (a.isPlayer) thooks.onConcuss?.(Math.max(0, 1 - d / 250) * 0.9, x, z); }
     if (owner && owner.team === a.team && a !== owner) continue;
-    if ((along / 40) ** 2 + (across / 15) ** 2 < 1 && !segment(x, y + 1, z, a.p.x, a.p.y + 1, a.p.z)) damage(a, { zone: 'chest', dmg: 600, explosive: true, attacker: owner, weapon: 'GBU-12', dist: d, dir: { x: dx / (d || 1), y: 0.4, z: dz / (d || 1) }, x: a.p.x, y: a.p.y + 1, z: a.p.z });
+    if ((along / 40) ** 2 + (across / 15) ** 2 < 1 && !segment(x, y + 1, z, a.p.x, a.p.y + 1, a.p.z)) damage(a, { zone: 'chest', dmg: 600, explosive: true, attacker: owner, weapon: wname, dist: d, dir: { x: dx / (d || 1), y: 0.4, z: dz / (d || 1) }, x: a.p.x, y: a.p.y + 1, z: a.p.z });
   }
   for (const v of vehicles) if (v.alive && Math.hypot(v.x - x, v.z - z) < 20 && !(owner && owner.team === v.team)) VEH.hit?.(v, { dmg: 5000, pen: 1 }, owner);
 }
 
 // where a bomb released now would land (no guidance), and whether a guided one could reach the laser spot
-export function bombSolution(j) {
+export function bombSolution(j, kind) {
+  kind = isBomb(kind) ? kind : isBomb(j.sel) ? j.sel : 'gbu';
   let x = j.x, y = j.y - 1, z = j.z, vx = j.vel.x, vy = j.vel.y, vz = j.vel.z, t = 0;
   for (let k = 0; k < 400; k++) { const sp = Math.hypot(vx, vy, vz) || 1, dr = 0.00012 * sp * sp; vx -= vx / sp * dr * 0.1; vy -= (vy / sp * dr + G) * 0.1; vz -= vz / sp * dr * 0.1; x += vx * 0.1; y += vy * 0.1; z += vz * 0.1; t += 0.1; if (y <= Math.max(heightAt(x, z), WATER)) break; }
-  const out = { x, y: Math.max(heightAt(x, z), WATER), z, t, inRange: false };
-  if (j.spi) { const miss = Math.hypot(j.spi.x - x, j.spi.z - z), reach = 120 + t * t * 9; out.miss = miss; out.inRange = miss < reach && t > 3; }
+  const out = { x, y: Math.max(heightAt(x, z), WATER), z, t, inRange: false, kind, guided: kind === 'gbu' || GPS.includes(kind) };
+  // guided bombs can glide a long way to the spot; the others land where they fall (a cluster's oval is forgiving)
+  if (j.spi) { const miss = Math.hypot(j.spi.x - x, j.spi.z - z), reach = out.guided ? (kind === 'cbu103' ? 80 + t * t * 6 : 120 + t * t * 9) : kind === 'cbu87' ? 55 : 25; out.miss = miss; out.inRange = miss < reach && t > (out.guided ? 3 : 1.5); }
   return out;
+}
+// where a rocket fired now would hit (the A-10's rocket pipper): the same physics as hydraStep, run ahead
+export function rocketImpact(j) {
+  const f = fwdOf(j, new THREE.Vector3()), u = upOf(j, new THREE.Vector3());
+  let x = j.x + f.x * 1.2 - u.x * 0.6, y = j.y + f.y * 1.2 - u.y * 0.6, z = j.z + f.z * 1.2 - u.z * 0.6, vx = j.vel.x + f.x * 45, vy = j.vel.y + f.y * 45 + 0.004 * 45, vz = j.vel.z + f.z * 45, t = 0;
+  for (let k = 0; k < 400; k++) { const dt = 0.04, sp = Math.hypot(vx, vy, vz) || 1, acc = t < 1.1 ? 520 : 0, dr = 0.00008 * sp * sp; vx += vx / sp * (acc - dr) * dt; vy += (vy / sp * (acc - dr) - G) * dt; vz += vz / sp * (acc - dr) * dt; x += vx * dt; y += vy * dt; z += vz * dt; t += dt; if (y <= Math.max(heightAt(x, z), WATER)) return { x, y: Math.max(heightAt(x, z), WATER), z, t }; }
+  return null;
 }
 // where a ray from o along d meets the ground (the targeting pod)
 export function groundHit(o, d, max = 14000) {
@@ -448,7 +633,7 @@ export function updateJets(dt) {
       j.deadT += dt;
       // a wreck in the air falls and burns; on the ground it stays a while, then a new jet is rolled out
       if (!j.onGround && j.y > heightAt(j.x, j.z) + 1) { j.vel.y -= G * dt; j.x += j.vel.x * dt; j.y += j.vel.y * dt; j.z += j.vel.z * dt; rotLocal(j, 1, 0, 0.3, dt * 1.2); place(j); if (Math.random() < dt * 20) puff(j.x, j.y, j.z, 0x1e1c1a, 3, 4, 0, 1, 0); if (j.y <= heightAt(j.x, j.z) + 1) { j.onGround = true; explosionFx(j.x, j.y, j.z, 3); sfx('boom', { x: j.x, y: j.y, z: j.z, big: 3, kind: 'vehicle' }); j.fire = burn(j.x, j.y, j.z, 2, 40); } }
-      if (!client && j.deadT > 60) { const f = fieldOf(j.team), slot = j.slot; removeJet(j); if (f && slot < 2) respawnT.set(f.team + slot, 30); } // bought jets aren't replaced
+      if (!client && j.deadT > 60) { const f = fieldOf(j.team), slot = j.slot; removeJet(j); if (f && slot < HOME_SLOTS) respawnT.set(f.team + slot, 30); } // bought jets aren't replaced
       continue;
     }
     j.fT = Math.max(0, (j.fT || 0) - dt); j.cT = Math.max(0, (j.cT || 0) - dt); j.warn = Math.max(0, (j.warn || 0) - dt);
@@ -471,16 +656,16 @@ export function updateJets(dt) {
     place(j); poseCrew(j);
     // engine and cannon sound
     const d = Math.hypot(L.x - j.x, L.y - j.y, L.z - j.z);
-    if (j.pilot || j.throttle > 0.05) { if (!j.voice) j.voice = jetVoice(); const f = fwdOf(j); j.voice?.update(Math.max(0.15, j.throttle), j.throttle > 0.95 ? 1 : 0, mine ? 0.55 : 1, { x: j.x, y: j.y, z: j.z }, !!mine && jetEars.cockpit, { vx: j.vel.x, vy: j.vel.y, vz: j.vel.z, fx: f.x, fy: f.y, fz: f.z, sp: j.vel.length(), me: !!mine }); }
+    if (j.pilot || j.throttle > 0.05) { if (!j.voice) j.voice = jetVoice(); const f = fwdOf(j); j.voice?.update(Math.max(0.15, j.throttle), j.spec.ab && j.throttle > 0.95 ? 1 : 0, mine ? 0.55 : 1, { x: j.x, y: j.y, z: j.z }, !!mine && jetEars.cockpit, { vx: j.vel.x, vy: j.vel.y, vz: j.vel.z, fx: f.x, fy: f.y, fz: f.z, sp: j.vel.length(), me: !!mine }); }
     else if (j.voice) { j.voice.stop(); j.voice = null; }
     if (j.firing || j.cvoice) { if (!j.cvoice) j.cvoice = cannonVoice(); j.cvoice?.set(j.firing, Math.min(1, 900 / (200 + d)), { x: j.x, y: j.y, z: j.z }); }
     if (j.hp < 450 && Math.random() < dt * 12) puff(j.x, j.y, j.z + 0, j.hp < 200 ? 0x1e1c1a : 0x55504a, 1.4, 3, 0, 0.5, 0);
   }
   if (!client) {
-    for (const [k, t] of respawnT) { const tt = t - dt; if (tt > 0) { respawnT.set(k, tt); continue; } respawnT.delete(k); const f = TEAMFIELDS.find(q => q.team === k[0]); if (!f) continue; const slot = +k.slice(1), p = parkSpot(f, slot); if (jets.some(q => q.alive && Math.hypot(q.x - p.x, q.z - p.z) < 25)) { respawnT.set(k, 10); continue; } const j = spawnJet(f.team, p.x, p.z, p.yaw); j.slot = slot; jcfg.feed?.(f.team, `A new jet is ready at ${f.name}`); }
+    for (const [k, t] of respawnT) { const tt = t - dt; if (tt > 0) { respawnT.set(k, tt); continue; } respawnT.delete(k); const f = TEAMFIELDS.find(q => q.team === k[0]); if (!f) continue; const slot = +k.slice(1), p = parkSpot(f, slot); if (jets.some(q => q.alive && Math.hypot(q.x - p.x, q.z - p.z) < 25)) { respawnT.set(k, 10); continue; } const j = spawnJet(f.team, p.x, p.z, p.yaw, 0, SLOT_TYPE[slot]); j.slot = slot; jcfg.feed?.(f.team, `A new ${j.spec.name} is ready at ${f.name}`); }
     samSites(dt); updateFerry(dt);
   }
-  updateShots(dt);
+  updateShots(dt); if (!client) updateBomblets(dt);
 }
 function follow(j, dt) {
   const n = j.net, k = Math.min(1, dt * 10);
@@ -490,8 +675,8 @@ function follow(j, dt) {
 }
 // rearming: stopped on your own airfield; takes 10 s, and patches the jet up too
 export function canRearm(j) { return j.alive && j.onGround && j.vel.length() < 2 && onOwnField(j) && j.rearmT <= 0; }
-export function startRearm(j, lo) { if (!canRearm(j) || !LOADOUTS[lo]) return false; j.rearmT = 10; j.nextLo = lo; return true; }
-function finishRearm(j) { j.lo = j.nextLo || j.lo; j.st = [...LOADOUTS[j.lo].st]; j.gun = JET.gun; j.flares = JET.flares; j.chaff = JET.chaff; j.hp = JET.hp; showStores(j); if (j.pilot?.isPlayer) jcfg.msg?.(`Rearmed · ${LOADOUTS[j.lo].name}`, 2); }
+export function startRearm(j, lo) { if (!canRearm(j) || !j.spec.LO[lo]) return false; j.rearmT = 10; j.nextLo = lo; return true; }
+function finishRearm(j) { const T = j.spec; loadOut(j, j.nextLo || j.lo); j.gun = T.gun; j.flares = T.flares; j.chaff = T.chaff; j.hp = T.hp; if (j.pilot?.isPlayer) jcfg.msg?.(`Rearmed · ${T.LO[j.lo].name}`, 2); }
 // anti-air sites (Operations) shoot at enemy jets that come within 2.5 km above 40 m
 const samT = new Map();
 function samSites(dt) {
@@ -516,7 +701,7 @@ function pilotAI(j, dt) {
   const goTo = (x, y, z, lead = 0) => aim.set(x - j.x, y - j.y, z - j.z).normalize();
   if (j.onGround) {
     if (j.rearmT > 0) { j.throttle = 0; c.brake = true; c.pitch = c.roll = c.yaw = 0; return; }
-    const empty = !count(j, 'aim') && !count(j, 'gbu') && j.gun < 60;
+    const empty = emptyOf(j);
     // after landing: brake, taxi back to the parking spot, turn to face down the runway, rearm
     if (b.st === 'landed' || b.st === 'rtb') { j.throttle = 0; c.brake = true; c.pitch = c.roll = 0; c.yaw = 0; if (sp < 6) { b.st = 'taxi'; b.t = 0; } return; }
     if (b.st === 'taxi' && f) {
@@ -530,80 +715,120 @@ function pilotAI(j, dt) {
       if (b.t > 120) { b.st = 'parked'; b.t = 0; }
       return;
     }
-    if ((empty || j.hp < 700) && canRearm(j)) { startRearm(j, count(j, 'gbu') || Math.random() < 0.6 ? 'strike' : 'mixed'); b.st = 'parked'; b.t = 0; return; }
+    if ((empty || j.hp < j.spec.hp * 0.7) && canRearm(j)) { startRearm(j, j.type === 'a10' ? ['cas', 'troops', 'precision', 'armor'][Math.floor(Math.random() * 4)] : count(j, 'gbu') || Math.random() < 0.6 ? 'strike' : 'mixed'); b.st = 'parked'; b.t = 0; return; }
     if (b.st === 'parked' && b.t < 3) { j.throttle = 0; c.brake = true; return; }
     // take off along the runway
     b.st = 'takeoff'; j.gear = true; j.throttle = 1;
     const hd = f ? f.dir : Math.sign(-fwd.x) || 1, posR = (j.z - (f ? f.z : j.z)) * hd, headR = fwd.z * hd;
     c.yaw = Math.max(-1, Math.min(1, -posR * 0.03 - headR * 3));
-    c.roll = 0; c.pitch = sp > 74 ? 1 : 0; return;
+    c.roll = 0; c.pitch = sp > j.spec.rot + 2 ? 1 : 0; return;
   }
   if (j.gear && alt > 40) j.gear = false;
   // missiles coming: flares and a hard break
   const threat = shots.find(m => m.k === 'm' && m.tgt === j && Math.hypot(m.x - j.x, m.y - j.y, m.z - j.z) < 3000);
-  if (threat) { if (threat.sam) dropFlares(j); else dropChaff(j); const tx = threat.x - j.x, tz = threat.z - j.z; aim.set(-tz, 0.1, tx).normalize(); if (aim.dot(fwd) < 0) aim.negate(); aim.y = 0.1; aim.normalize(); }
+  if (threat) { if (threat.sam || threat.heat) dropFlares(j); else dropChaff(j); const tx = threat.x - j.x, tz = threat.z - j.z; aim.set(-tz, 0.1, tx).normalize(); if (aim.dot(fwd) < 0) aim.negate(); aim.y = 0.1; aim.normalize(); }
   else {
     if (b.thinkT <= 0) { b.thinkT = 2; think(j, b); }
     if (b.st === 'rtb') land(j, b, aim);
     else if (b.st === 'fight' && b.tgt?.alive && !b.tgt.onGround) {
       const t = b.tgt, d = Math.hypot(t.x - j.x, t.y - j.y, t.z - j.z), lead = Math.min(3, d / 900);
       goTo(t.x + t.vel.x * lead, t.y + t.vel.y * lead, t.z + t.vel.z * lead);
-      j.sel = count(j, 'aim') && d > 1200 ? 1 : 0;
-      if (j.sel === 1 && j.lock === t && locked(j) && (b.relT -= dt) <= 0 && shots.filter(m => m.k === 'm' && m.from === j && m.tgt === t).length < 1) { fireMissile(j, t); b.relT = 6; }
+      const msl = j.type === 'a10' ? 'aim9' : 'aim';
+      j.sel = count(j, msl) && d > (msl === 'aim9' ? 600 : 1200) && d < (msl === 'aim9' ? 3800 : 9000) ? msl : 'gun';
+      if (j.sel === msl && j.lock === t && locked(j) && (b.relT -= dt) <= 0 && shots.filter(m => m.k === 'm' && m.from === j && m.tgt === t).length < 1) { fireMissile(j, t, null, msl === 'aim9'); b.relT = 6; }
       const ang = Math.acos(Math.max(-1, Math.min(1, _v.set(t.x - j.x, t.y - j.y, t.z - j.z).normalize().dot(fwd))));
-      gunStep(j, dt, j.sel === 0 && d < 1000 && ang < 0.03);
+      gunStep(j, dt, j.sel === 'gun' && d < 1000 && ang < 0.03);
       if (d > 1500) thr = 1; else thr = 0.85;
     } else if (b.st === 'bomb' && b.gt) {
-      const g = b.gt; j.sel = 2; j.spi = new THREE.Vector3(g.x, heightAt(g.x, g.z), g.z);
-      const want = heightAt(g.x, g.z) + 1400; goTo(g.x, Math.max(want, j.y), g.z); aim.y = Math.max(-0.1, Math.min(0.25, (want - j.y) / 1500)); aim.normalize();
-      const s = bombSolution(j);
-      if (s.inRange && (b.relT -= dt) <= 0 && count(j, 'gbu')) { dropBomb(j); b.relT = 1.2; b.drops = (b.drops || 0) + 1; if (b.drops >= (g.n > 6 ? 2 : 1)) { b.st = 'egress'; b.t = 0; b.drops = 0; } }
+      const g = b.gt; j.sel = b.bk && count(j, b.bk) ? b.bk : 'gbu'; j.spi = new THREE.Vector3(g.x, heightAt(g.x, g.z), g.z);
+      const want = heightAt(g.x, g.z) + j.spec.bombAlt, s = bombSolution(j);
+      // unguided: steer so the fall line runs over the target (aim off by how far the impact point is out to the side)
+      let ax = g.x, az = g.z; if (!s.guided) { const hd = Math.hypot(j.vel.x, j.vel.z) || 1, ux = j.vel.x / hd, uz = j.vel.z / hd, ex = s.x - g.x, ez = s.z - g.z, side = -ex * uz + ez * ux; if (Math.hypot(g.x - j.x, g.z - j.z) < 5000) { ax -= -uz * side * 1.5; az -= ux * side * 1.5; } }
+      // too close to line up a free-fall bomb: run out a few kilometres and come back round
+      const dg = Math.hypot(g.x - j.x, g.z - j.z); if (!s.guided && dg < 1300 && s.miss > 150) b.out = true; if (b.out && dg > 3400) b.out = false;
+      if (b.out) { const hd = Math.hypot(j.vel.x, j.vel.z) || 1; ax = j.x + j.vel.x / hd * 2000; az = j.z + j.vel.z / hd * 2000; }
+      goTo(ax, Math.max(want, j.y), az); aim.y = Math.max(-0.1, Math.min(0.25, (want - j.y) / 1500)); aim.normalize();
+      if (s.inRange && !b.out && (b.relT -= dt) <= 0 && count(j, j.sel)) { dropBomb(j, j.sel); b.relT = 1.2; b.drops = (b.drops || 0) + 1; if (b.drops >= (g.n > 6 ? 2 : 1)) { b.st = 'egress'; b.t = 0; b.drops = 0; } }
+      thr = 0.85;
+    } else if (b.st === 'agm' && b.gt) {
+      // Maverick: run in at a few hundred metres, the seeker on the vehicle, fire from 1.5 to 6 km, then turn away
+      const v = b.tv, gy = v ? heightAt(v.x, v.z) : 0, d = v ? Math.hypot(v.x - j.x, v.z - j.z) : 0;
+      if (!v?.alive || !count(j, 'agm')) { b.st = 'egress'; b.t = 0; j.podLock = null; }
+      else {
+        j.sel = 'agm'; j.podLock = { v }; goTo(v.x, Math.max(gy + 600, j.y), v.z); aim.y = Math.max(-0.12, Math.min(0.2, (gy + 600 - j.y) / 1200)); aim.normalize();
+        const ang = Math.acos(Math.max(-1, Math.min(1, _v.set(v.x - j.x, gy - j.y, v.z - j.z).normalize().dot(fwd))));
+        if (d < 6000 && d > 1500 && ang < 0.25 && gLocked(j) && (b.relT -= dt) <= 0) { fireAGM(j, j.glock); b.relT = 4; b.shots = (b.shots || 0) + 1; if (b.shots >= (g_n(b) > 6 ? 2 : 1)) { b.st = 'egress'; b.t = 0; b.shots = 0; j.podLock = null; } }
+        if (d < 1300) { b.st = 'egress'; b.t = 0; j.podLock = null; }
+      }
       thr = 0.85;
     } else if (b.st === 'strafe' && b.gt) {
-      const g = b.gt, gy = heightAt(g.x, g.z), d = Math.hypot(g.x - j.x, g.z - j.z);
-      j.sel = 0;
-      if (d > 3200 || b.pull) { goTo(g.x, gy + 900, g.z); aim.y = Math.max(-0.05, Math.min(0.2, (gy + 900 - j.y) / 1200)); aim.normalize(); if (b.pull && d > 2500) b.pull = false; }
-      else { goTo(g.x, gy + 1, g.z); const ang = Math.acos(Math.max(-1, Math.min(1, aim.dot(fwd)))); gunStep(j, dt, d < 1400 && ang < 0.02); if (alt < 280 || d < 350) { b.pull = true; b.passes = (b.passes || 0) + 1; if (b.passes > 2) { b.st = 'egress'; b.t = 0; b.passes = 0; } } }
-      thr = d < 3200 && !b.pull ? 0.55 : 0.9;
+      // gun or rocket runs: line up from a few kilometres out, dive at the target, pull out low, go round for another pass
+      const g = b.gt, gy = heightAt(g.x, g.z), d = Math.hypot(g.x - j.x, g.z - j.z), a10 = j.type === 'a10', hi = a10 ? 650 : 900, low = a10 ? 140 : 280;
+      j.sel = isRocket(b.wep) && count(j, b.wep) ? b.wep : 'gun'; if (j.sel === 'apk') j.spi = new THREE.Vector3(g.x, gy, g.z);
+      const run = a10 ? 2600 : 3200;
+      if (d > run || b.pull) { goTo(g.x, gy + hi, g.z); aim.y = Math.max(-0.05, Math.min(0.2, (gy + hi - j.y) / 1200)); aim.normalize(); if (b.pull && d > run - (a10 ? 500 : 700)) b.pull = false; }
+      else {
+        // aim a little high for the drop: shells and rockets fall on the way down
+        const rkt = isRocket(j.sel), tof = d / (rkt ? sp + 520 : sp + j.spec.gunDef.v0), drop = 0.5 * G * tof * tof * (rkt ? 0.8 : 1);
+        goTo(g.x, gy + 1 + drop, g.z); const ang = Math.acos(Math.max(-1, Math.min(1, aim.dot(fwd))));
+        if (rkt) { if (d < 2300 && d > 800 && ang < (j.sel === 'apk' ? 0.08 : 0.03) && rocketStep(j, dt, true)) fireRocket(j, j.sel); gunStep(j, dt, false); }
+        else gunStep(j, dt, d < (a10 ? 1600 : 1400) && ang < 0.02);
+        if (alt < low || d < 350) { b.pull = true; b.passes = (b.passes || 0) + 1; if (b.passes > 2) { b.st = 'egress'; b.t = 0; b.passes = 0; } }
+      }
+      thr = d < run && !b.pull ? (a10 ? 0.75 : 0.55) : 0.9;
     } else {
-      // patrol: a wide circle over the middle of the map on your side, 1,500 m up
+      // patrol: a wide circle over the middle of the map on your side, 1,500 m up (an A-10 lower)
       const cx = f ? (f.x0 + f.x1) / 2 * 0.35 : 0, cz = f ? f.z * 0.3 : 0, ang = b.t * 0.05 + j.id;
       let px = cx + Math.cos(ang) * 2200, pz = cz + Math.sin(ang) * 2200;
       // keep clear of the other side's anti-air
       for (const q of jcfg.aa()) if (q.team !== j.team) { const dx = px - q.x, dz = pz - q.z, dd = Math.hypot(dx, dz) || 1; if (dd < 3200) { px = q.x + dx / dd * 3200; pz = q.z + dz / dd * 3200; } }
-      px = Math.max(-PLAYX + 600, Math.min(PLAYX - 600, px)); pz = Math.max(-PLAYZ + 600, Math.min(PLAYZ - 600, pz)); goTo(px, heightAt(px, pz) + 1500, pz); aim.y = Math.max(-0.15, Math.min(0.3, (heightAt(j.x, j.z) + 1500 - j.y) / 1500)); aim.normalize(); thr = 0.8;
+      const pa = j.spec.patrol; px = Math.max(-PLAYX + 600, Math.min(PLAYX - 600, px)); pz = Math.max(-PLAYZ + 600, Math.min(PLAYZ - 600, pz)); goTo(px, heightAt(px, pz) + pa, pz); aim.y = Math.max(-0.15, Math.min(0.3, (heightAt(j.x, j.z) + pa - j.y) / 1500)); aim.normalize(); thr = 0.8;
       if (b.st === 'egress' && b.t > 12) b.st = 'patrol';
     }
   }
   // the ground comes first: no steep dives low down, and a hard pull-out if the ground is coming up
   if (b.st !== 'rtb') { const floor = alt < 500 ? 0 : alt < 1500 ? -0.35 : -0.7; if (aim.y < floor && !(b.st === 'strafe' && !b.pull)) { aim.y = floor; aim.normalize(); } }
-  const look = 3 + sp / 90, minAlt = b.st === 'rtb' ? 30 : b.st === 'strafe' && !b.pull ? 90 : 250;
+  const look = 3 + sp / 90, minAlt = b.st === 'rtb' ? 30 : b.st === 'strafe' && !b.pull ? (j.type === 'a10' ? 60 : 90) : j.type === 'a10' ? 180 : 250;
   let danger = false;
   for (const k of [0.4, 0.7, 1]) { const ax = j.x + j.vel.x * look * k, az = j.z + j.vel.z * look * k, ay = j.y + j.vel.y * look * k; if (ay < Math.max(heightAt(ax, az), WATER) + minAlt) danger = true; }
   if (danger || alt < minAlt * 0.6) b.recover = 2.5;
-  if ((b.recover = (b.recover || 0) - dt) > 0 && b.st !== 'rtb') { aim.set(fwd.x, 0, fwd.z).normalize(); aim.y = 0.75; aim.normalize(); thr = 1; }
+  if (b.st === 'rtb' && b.wp < 2 && (danger || alt < 120)) b.recover = 2.5; // coming home: the ground still comes first until short final
+  if ((b.recover = (b.recover || 0) - dt) > 0 && (b.st !== 'rtb' || b.wp < 2)) { aim.set(fwd.x, 0, fwd.z).normalize(); aim.y = 0.75; aim.normalize(); thr = 1; }
   if (j.y > 3800) { aim.y = Math.min(aim.y, -0.05); aim.normalize(); }
   instructor(j, aim);
   j.throttle += (thr - j.throttle) * Math.min(1, dt * 2);
   if (b.st !== 'rtb') j.gear = alt < 40;
 }
+const emptyOf = j => (j.type === 'a10' ? !count(j, 'agm') && !firstOf(j, BOMBS) && !firstOf(j, ROCKETS) : !count(j, 'aim') && !count(j, 'gbu')) && j.gun < 60;
+const g_n = b => b.gt?.n || 0;
 function think(j, b) {
-  const empty = !count(j, 'aim') && !count(j, 'gbu') && j.gun < 60;
-  if (b.st === 'rtb') { if (!empty && j.hp > 450) {} else return; }
-  if (empty || j.hp < 450) { b.st = 'rtb'; b.wp = 0; return; }
-  // enemy jets in the air nearby
-  const foe = jets.filter(t => t.alive && t.team !== j.team && !t.onGround && Math.hypot(t.x - j.x, t.z - j.z) < (count(j, 'aim') ? 8000 : 3000)).sort((p, q) => Math.hypot(p.x - j.x, p.z - j.z) - Math.hypot(q.x - j.x, q.z - j.z))[0];
-  if (foe && (count(j, 'aim') || j.gun > 40)) { b.st = 'fight'; b.tgt = foe; return; }
+  const empty = emptyOf(j), hurt = j.hp < j.spec.hp * 0.45, a10 = j.type === 'a10';
+  if (b.st === 'rtb') { if (!empty && !hurt) {} else return; }
+  if (empty || hurt) { b.st = 'rtb'; b.wp = 0; j.podLock = null; return; }
+  // enemy jets in the air nearby (an A-10 only takes on one that comes close)
+  const foe = jets.filter(t => t.alive && t.team !== j.team && !t.onGround && Math.hypot(t.x - j.x, t.z - j.z) < (a10 ? 3000 : count(j, 'aim') ? 8000 : 3000)).sort((p, q) => Math.hypot(p.x - j.x, p.z - j.z) - Math.hypot(q.x - j.x, q.z - j.z))[0];
+  if (foe && (count(j, a10 ? 'aim9' : 'aim') || j.gun > 40)) { b.st = 'fight'; b.tgt = foe; j.podLock = null; return; }
   if (b.st === 'egress' && b.t < 10) return;
-  if ((b.st === 'bomb' || b.st === 'strafe') && b.gt && b.t < 60) return;
+  if ((b.st === 'bomb' || b.st === 'strafe' || b.st === 'agm') && b.gt && b.t < 60) return;
   // something on the ground the side has seen, with no friendlies close to it
   const known = jcfg.known(j.team) || [];
   const clusters = known.map(k => ({ x: k.x, z: k.z, n: known.filter(o => Math.hypot(o.x - k.x, o.z - k.z) < 60).length + (k.veh ? 4 : 0) }))
     .filter(k => !actors.some(a => a.alive && a.team === j.team && !a.jet && Math.hypot(a.p.x - k.x, a.p.z - k.z) < 70))
     .sort((p, q) => q.n - p.n);
   const g = clusters[0];
+  if (g && a10) {
+    // the A-10: a Maverick for a vehicle, rockets for a group, bombs, then the gun
+    let tv = null, bd = 60; for (const v of vehicles) if (enemyVeh(j, v)) { const d = Math.hypot(v.x - g.x, v.z - g.z); if (d < bd) { bd = d; tv = v; } }
+    if (tv && count(j, 'agm')) { b.st = 'agm'; b.gt = g; b.tv = tv; b.t = 0; b.relT = 0; return; }
+    // vehicles: a Maverick, then guided or cluster bombs, then rockets; men in the open: cluster and airburst bombs first
+    const rk = firstOf(j, tv ? ['apk', 'lau', 'lauf'] : ['lauf', 'lau', 'apk']), bomb = firstOf(j, tv ? ['cbu103', 'gbu38', 'gbu', 'cbu87', 'mk82'] : ['cbu87', 'mk82', 'cbu103', 'gbu', 'gbu38']);
+    if (bomb && (tv || g.n >= 3 || !rk)) { b.st = 'bomb'; b.bk = bomb; b.gt = g; b.t = 0; b.relT = 0; return; }
+    if (rk && (tv || g.n >= 2)) { b.st = 'strafe'; b.wep = rk; b.gt = g; b.t = 0; b.pull = false; return; }
+    if (bomb) { b.st = 'bomb'; b.bk = bomb; b.gt = g; b.t = 0; b.relT = 0; return; }
+    if (j.gun > 60) { b.st = 'strafe'; b.wep = 'gun'; b.gt = g; b.t = 0; b.pull = false; return; }
+  }
   if (g && count(j, 'gbu')) { b.st = 'bomb'; b.gt = g; b.t = 0; b.relT = 0; return; }
-  if (g && j.gun > 60 && g.n >= 2) { b.st = 'strafe'; b.gt = g; b.t = 0; b.pull = false; return; }
+  if (g && j.gun > 60 && g.n >= 2) { b.st = 'strafe'; b.wep = 'gun'; b.gt = g; b.t = 0; b.pull = false; return; }
   if (b.st !== 'egress') b.st = 'patrol';
 }
 // coming home: a long final approach lined up with the runway, gear down, a gentle touchdown, then brakes
@@ -611,8 +836,11 @@ function land(j, b, aim) {
   const f = fieldOf(j.team); if (!f) return;
   // land towards the parking end (the approach then stays over the map), taxi back, turn round
   const d = -f.dir, th = d > 0 ? f.x0 + 150 : f.x1 - 150, gy = f.h;
-  const W = [{ x: th - d * 4200, y: gy + 500, s: 160 }, { x: th - d * 2200, y: gy + 170, s: 115 }, { x: th - d * 300, y: gy + 18, s: 88 }, { x: th + d * 400, y: gy + GEAR_H, s: 70 }];
-  if (b.wp === 0 && Math.hypot(j.x - W[0].x, j.z - f.z) < 1200) b.wp = 1;
+  const A = j.spec.app, W = [{ x: th - d * 4200, y: gy + 500, s: A[0] }, { x: th - d * 2200, y: gy + 170, s: A[1] }, { x: th - d * 300, y: gy + 18, s: A[2] }, { x: th + d * 400, y: gy + GEAR_H, s: A[3] }];
+  // only turn onto the approach when already heading down it; otherwise swing out past its start and come round
+  const along = j.vel.x * d / Math.max(1, j.vel.length());
+  if (b.wp === 0 && Math.hypot(j.x - W[0].x, j.z - f.z) < 1200) { if (along > 0.75) b.wp = 1; else b.wide = true; }
+  if (b.wide && b.wp === 0) { if ((W[0].x - j.x) * d > 1800) b.wide = false; else { aim.set(W[0].x - d * 2600 - j.x, W[0].y + 100 - j.y, f.z - j.z).normalize(); j.throttle = j.vel.length() > W[0].s * 1.25 ? 0.4 : 0.8; return; } }
   if (b.wp === 1 && (j.x - W[1].x) * d > 0) b.wp = 2;
   if (b.wp === 2 && (j.x - W[2].x) * d > 0) b.wp = 3;
   // a long way off and on the wrong side: go round to the start of the approach first
@@ -621,6 +849,7 @@ function land(j, b, aim) {
   const ahead = (j.x - w.x) * d, look = Math.min(-400, ahead);
   aim.set(w.x + d * 400 - j.x, w.y - j.y, f.z - j.z).normalize();
   if (b.wp >= 2) { j.gear = true; aim.y = Math.max(-0.08, Math.min(0.02, aim.y)); aim.normalize(); }
+  else if (b.wp === 1) { aim.y = Math.max(-0.12, aim.y); aim.normalize(); }
   void look;
   const sp = j.vel.length(); j.throttle = Math.max(0, Math.min(1, j.throttle + (w.s - sp) * 0.02));
   j.ctl.brake = sp > w.s + 15;
@@ -638,32 +867,34 @@ export function botPilot(a) {
 // the commander buys another jet: it lands at the airfield 45 s later. Up to 4 jets a side at once.
 export const MAX_JETS = 4, JET_DELAY = 45;
 const ferry = [];
-export function orderJet(team) {
+export function orderJet(team, type = 'f35') {
   const f = fieldOf(team); if (!f) return 'This map has no airfield for your side';
   const have = jets.filter(j => j.alive && j.team === team).length + ferry.filter(q => q.team === team).length + [...respawnT.keys()].filter(k => k[0] === team).length;
-  if (have >= MAX_JETS) return `Your side already has ${MAX_JETS} jets (or they're on the way)`;
-  ferry.push({ team, t: JET_DELAY }); return null;
+  if (have >= MAX_JETS + HOME_SLOTS - 2) return `Your side already has ${MAX_JETS + HOME_SLOTS - 2} jets (or they're on the way)`;
+  ferry.push({ team, t: JET_DELAY, type: TYPES[type] ? type : 'f35' }); return null;
 }
 function updateFerry(dt) {
   for (const q of [...ferry]) {
     if ((q.t -= dt) > 0) continue;
     const f = fieldOf(q.team); if (!f) { ferry.splice(ferry.indexOf(q), 1); continue; }
-    let slot = -1; for (let k = 2; k < 8; k++) { const p = parkSpot(f, k); if (!jets.some(j => j.alive && j.team === q.team && j.slot === k) && !jets.some(j => j.alive && Math.hypot(j.x - p.x, j.z - p.z) < 25)) { slot = k; break; } }
+    let slot = -1; for (let k = HOME_SLOTS; k < 9; k++) { const p = parkSpot(f, k); if (!jets.some(j => j.alive && j.team === q.team && j.slot === k) && !jets.some(j => j.alive && Math.hypot(j.x - p.x, j.z - p.z) < 25)) { slot = k; break; } }
     if (slot < 0) { q.t = 10; continue; }
     ferry.splice(ferry.indexOf(q), 1);
-    const p = parkSpot(f, slot), j = spawnJet(q.team, p.x, p.z, p.yaw); j.slot = slot;
-    jcfg.feed?.(q.team, `The jet the commander ordered is on the runway at ${f.name}`);
+    const p = parkSpot(f, slot), j = spawnJet(q.team, p.x, p.z, p.yaw, 0, q.type); j.slot = slot;
+    jcfg.feed?.(q.team, `The ${j.spec.name} the commander ordered is on the runway at ${f.name}`);
   }
 }
 export const jetsOnOrder = team => ferry.filter(q => q.team === team).map(q => Math.ceil(q.t));
-export function freeJets(team) { return jets.filter(j => j.alive && !j.pilot && j.team === team && j.onGround && j.vel.length() < 1).length; }
-export function jetFor(team) { return jets.find(j => j.alive && !j.pilot && j.team === team && j.onGround && j.vel.length() < 1); }
+const isFree = (j, team, type) => j.alive && !j.pilot && j.team === team && j.onGround && j.vel.length() < 1 && (!type || j.type === type);
+export function freeJets(team, type) { return jets.filter(j => isFree(j, team, type)).length; }
+export function jetFor(team, type) { return jets.find(j => isFree(j, team, type)); }
 
 // ------------------------------------------------------------------ network
 const r2 = x => Math.round(x * 100) / 100, r4 = x => Math.round(x * 10000) / 10000;
+const SCODE = [null, 'aim', 'gbu', 'agm', 'lau', 'aim9', 'ecm', 'tgp', 'lauf', 'apk', 'mk82', 'gbu38', 'cbu87', 'cbu103'];
 export const packJets = () => jets.map(j => [j.id, j.team, r2(j.x), r2(j.y), r2(j.z), r4(j.q.x), r4(j.q.y), r4(j.q.z), r4(j.q.w), r2(j.vel.x), r2(j.vel.y), r2(j.vel.z), Math.round(j.hp), j.pilot ? j.pilot.id : 0,
-  (j.gear ? 1 : 0) | (j.onGround ? 4 : 0) | (j.alive ? 8 : 0), Math.round(j.throttle * 100), j.st.map(s => s === 'aim' ? 1 : s === 'gbu' ? 2 : 0).join(''), j.gun, j.flares, Math.ceil(j.rearmT), j.chaff]);
-export const packShots = () => shots.map(s => [s.id, s.k, r2(s.x), r2(s.y), r2(s.z), r2(s.vx), r2(s.vy), r2(s.vz), s.tgt?.id || 0, s.sam ? 1 : 0, s.decoy ? 1 : 0]);
+  (j.gear ? 1 : 0) | (j.onGround ? 4 : 0) | (j.alive ? 8 : 0), Math.round(j.throttle * 100), j.st.map(s => Math.max(0, SCODE.indexOf(s)).toString(36)).join(''), j.gun, j.flares, Math.ceil(j.rearmT), j.chaff, j.type, j.n.join('')]);
+export const packShots = () => shots.map(s => [s.id, s.k, r2(s.x), r2(s.y), r2(s.z), r2(s.vx), r2(s.vy), r2(s.vz), s.tgt?.id || 0, (s.sam ? 1 : 0) | (s.heat ? 2 : 0), s.decoy ? 1 : 0, s.bk || s.rk || 0]);
 // joiner: mirror the host's jets; the one we fly is ours
 export function applyJets(list, shotList, myActor, actorOf) {
   const seen = new Set();
@@ -671,13 +902,13 @@ export function applyJets(list, shotList, myActor, actorOf) {
     if (!Array.isArray(e) || e.length < 20) continue;
     const [id, team] = e; seen.add(id);
     let j = jets.find(q => q.id === id);
-    const n = e.map((x, i) => i === 1 || i === 16 ? x : +x || 0);
-    if (!j) { j = spawnJet(team === 'B' ? 'B' : 'A', n[2], n[4], 0, id); j.y = n[3]; j.q.set(n[5], n[6], n[7], n[8]); }
+    const n = e.map((x, i) => i === 1 || i === 16 || i >= 21 ? x : +x || 0);
+    if (!j) { j = spawnJet(team === 'B' ? 'B' : 'A', n[2], n[4], 0, id, TYPES[e[21]] ? e[21] : 'f35'); j.y = n[3]; j.q.set(n[5], n[6], n[7], n[8]); }
     const flags = n[14];
     if (!(flags & 8)) { if (j.alive) { j.vel.set(n[9], n[10], n[11]); destroyJet(j); } continue; }
     j.hp = n[12]; j.gun = n[17]; j.flares = n[18]; j.rearmT = n[19]; j.chaff = n[20] ?? j.chaff;
-    const st = String(e[16] || ''); const want = [...st].map(c => c === '1' ? 'aim' : c === '2' ? 'gbu' : null);
-    if (want.join() !== j.st.join()) { j.st = want; showStores(j); }
+    const st = String(e[16] || ''), want = [...st].map(c => SCODE[parseInt(c, 36)] || null), cnt = [...String(e[22] ?? '')].map(c => +c || 0);
+    if (want.join() !== j.st.join() || (cnt.length && cnt.join() !== j.n.join())) { j.st = want; j.n = cnt.length === want.length ? cnt : want.map(k => k ? PER[k] || 1 : 0); showStores(j); }
     const pid = n[13], pilot = pid ? actorOf(pid) : null;
     if (pilot !== j.pilot) { if (j.pilot) leaveJet(j.pilot, j.pilot !== myActor ? 'quiet' : j.onGround ? 'out' : 'eject'); if (pilot && pilot.alive) enterJet(pilot, j); }
     if (j.pilot !== myActor) {
@@ -689,9 +920,9 @@ export function applyJets(list, shotList, myActor, actorOf) {
   const ss = new Set();
   for (const e of shotList || []) {
     const [id, k] = e; ss.add(id); let s = shots.find(q => q.id === id);
-    if (!s) { s = newShot({ id, k, x: +e[2], y: +e[3], z: +e[4], vx: +e[5], vy: +e[6], vz: +e[7] }); s.t = 0; }
+    if (!s) { s = newShot({ id, k, x: +e[2], y: +e[3], z: +e[4], vx: +e[5], vy: +e[6], vz: +e[7], heat: !!(e[9] & 2), bk: k === 'b' && BOMBS.includes(e[11]) ? e[11] : undefined, rk: k === 'r' && ROCKETS.includes(e[11]) ? e[11] : undefined }); s.t = 0; }
     else { s.x += (+e[2] - s.x) * 0.5; s.y += (+e[3] - s.y) * 0.5; s.z += (+e[4] - s.z) * 0.5; s.vx = +e[5]; s.vy = +e[6]; s.vz = +e[7]; }
-    s.tgt = jets.find(q => q.id === e[8]) || null; s.sam = !!e[9]; s.fooled = !!e[10]; if (s.tgt && s.k === 'm') s.tgt.warn = 1;
+    s.tgt = jets.find(q => q.id === e[8]) || null; s.sam = !!(e[9] & 1); s.heat = !!(e[9] & 2); s.fooled = !!e[10]; if (s.tgt && s.k === 'm') s.tgt.warn = 1;
   }
   for (const s of [...shots]) if (!ss.has(s.id)) killShot(s);
 }
@@ -711,9 +942,11 @@ export function jetMsg(a, m) {
     case 'eject': if (j) leaveJet(a, 'eject'); return;
     case 'crash': if (j) destroyJet(j, 'crash'); return;
     case 'rearm': if (j) return startRearm(j, m.lo) ? 'Rearming: 10 s' : 'Stop on your own airfield to rearm';
-    case 'gun': { if (!j || !Array.isArray(m.o) || !Array.isArray(m.d)) return; const o = new THREE.Vector3(+m.o[0], +m.o[1], +m.o[2]), d = new THREE.Vector3(+m.d[0], +m.d[1], +m.d[2]).normalize(); if (o.distanceTo(_v.set(j.x, j.y, j.z)) > 80 || !Number.isFinite(d.x)) return; if (j.gun <= 0) return; j.gun--; fireBullet(a, o, d, { ...GUN, v0: GUN.v0 + j.vel.length() * 0.9 }, { tracer: !!m.tr, he: !!m.he, net: true }); return; }
-    case 'aim': { if (!j) return; const t = jets.find(q => q.id === m.id); if (t && t.team !== j.team && t.alive) fireMissile(j, t); else fireMissile(j, null); return; }
-    case 'bomb': if (j) { if (Array.isArray(m.spi)) j.spi = new THREE.Vector3(+m.spi[0], +m.spi[1], +m.spi[2]); dropBomb(j); } return;
+    case 'gun': { if (!j || !Array.isArray(m.o) || !Array.isArray(m.d)) return; const o = new THREE.Vector3(+m.o[0], +m.o[1], +m.o[2]), d = new THREE.Vector3(+m.d[0], +m.d[1], +m.d[2]).normalize(); if (o.distanceTo(_v.set(j.x, j.y, j.z)) > 80 || !Number.isFinite(d.x)) return; if (j.gun <= 0) return; j.gun--; const W = j.spec.gunDef; fireBullet(a, o, d, { ...W, v0: W.v0 + j.vel.length() * 0.9 }, { tracer: !!m.tr, he: !!m.he, net: true }); return; }
+    case 'aim': { if (!j) return; const t = jets.find(q => q.id === m.id); if (t && t.team !== j.team && t.alive) fireMissile(j, t, null, !!m.heat); else fireMissile(j, null, null, !!m.heat); return; }
+    case 'agm': { if (!j) return; const v = m.vid ? vehicles.find(q => q.id === m.vid) : null; if (v) fireAGM(j, { v }); else if (Array.isArray(m.p)) fireAGM(j, { p: new THREE.Vector3(+m.p[0], +m.p[1], +m.p[2]) }); return; }
+    case 'rk': if (j && (j.netRkT ?? 0) <= performance.now()) { j.netRkT = performance.now() + 100; fireRocket(j, m.k); } return;
+    case 'bomb': if (j) { if (Array.isArray(m.spi)) j.spi = new THREE.Vector3(+m.spi[0], +m.spi[1], +m.spi[2]); dropBomb(j, m.k); } return;
     case 'spi': if (j) j.spi = Array.isArray(m.spi) ? new THREE.Vector3(+m.spi[0], +m.spi[1], +m.spi[2]) : null; return;
     case 'flare': if (j) dropFlares(j); return;
     case 'chaff': if (j) dropChaff(j); return;

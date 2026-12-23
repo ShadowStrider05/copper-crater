@@ -286,13 +286,13 @@ export function callJeep(by, x, z, force = false) {
   return null;
 }
 // a jet for the airfield: the most expensive thing the commander can buy
-export function callJet(by) {
+export function callJet(by, type = 'f35') {
   if (!O || O.cmd[by.team] !== by) return 'Only the commander can order a jet';
   const t = by.team;
   if (O.budget[t] < COST.jet) return `Not enough budget (${COST.jet} needed)`;
-  const err = orderJet(t); if (err) return err;
+  const err = orderJet(t, type); if (err) return err;
   O.budget[t] -= COST.jet;
-  H.feed({ info: `Jet ordered: on the runway in ${JET_DELAY} s`, t: 5 }, t);
+  H.feed({ info: `${type === 'a10' ? 'A-10C' : 'F-35A'} ordered: on the runway in ${JET_DELAY} s`, t: 5 }, t);
   return null;
 }
 // a supply drop: what goes in it, and what that costs
@@ -744,7 +744,7 @@ function botCommander(t, dt) {
     if (m.k === 'rqd' && O.budget[t] >= dropCost(cleanOrder(STD_DROP))) { approveReq(c, m.id, 'drop'); return; }
   }
   // plenty in the bank and few jets: buy one (enemy jets about make it more likely)
-  if (O.budget[t] >= COST.jet + 1000 && jets.filter(j => j.alive && j.team === t).length < 2 + (jets.some(j => j.alive && j.team !== t && !j.onGround) ? 1 : 0) && !jetsOnOrder(t).length && Math.random() < 0.5) { callJet(c); return; }
+  if (O.budget[t] >= COST.jet + 1000 && jets.filter(j => j.alive && j.team === t).length < 2 + (jets.some(j => j.alive && j.team !== t && !j.onGround) ? 1 : 0) && !jetsOnOrder(t).length && Math.random() < 0.5) { callJet(c, jets.some(j => j.alive && j.team !== t && !j.onGround) || Math.random() < 0.5 ? 'f35' : 'a10'); return; }
   const mine = O.spawns.filter(p => p.team === t), B = O.budget[t];
   const focus = t === O.att ? O.sites.filter(s => s.target && s.st !== 'done').sort((a, b) => dist(a, O.hq[t]) - dist(b, O.hq[t]))
     : O.sites.filter(s => s.st !== 'done').sort((a, b) => (b.alert ? 1 : 0) - (a.alert ? 1 : 0) || Math.random() - 0.5);
