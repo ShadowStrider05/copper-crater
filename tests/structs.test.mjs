@@ -64,3 +64,16 @@ test('blast strength: bombs reach further than rockets, a hand grenade barely sc
   assert.ok(bomb.rs > rpg.rs * 3 && bomb.s > rpg.s);
   assert.ok(nade.s < 60);
 });
+
+test('with buildings set to "can\'t be damaged", nothing breaks and nothing is recorded', () => {
+  S.clearStructs();
+  const x = 340, z = 300, { b, g } = block(x, z), n = S.eventLog().length;
+  S.SOPT.on = false;
+  try {
+    assert.equal(S.structBlast(x, g + 1.2, z - 4.2, 56, 420, 'rocket'), null);
+    assert.equal(S.structHit(b.parts[3], x, g + 1, z - 4, 200), null);
+    assert.equal(b.cells, null);
+    assert.equal(S.eventLog().length, n);
+  } finally { S.SOPT.on = true; }
+  assert.ok(S.structBlast(x, g + 1.2, z - 4.2, 56, 420, 'rocket')?.length);
+});

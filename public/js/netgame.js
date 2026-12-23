@@ -15,7 +15,7 @@ import { build } from './data.js';
 import { BUILD, joinVerdict } from './update.js';
 import { KIT_SLOTS } from './supplies.js';
 import { sfx } from './audio.js';
-import { SH as STRUCT, eventLog, applyEvent, applyLog } from './structs.js';
+import { SH as STRUCT, SOPT, eventLog, applyEvent, applyLog } from './structs.js';
 import { puff, explosionFx, bombFx } from './fx.js';
 import { packJets, packShots, applyJets, jetState, applyJetState, jetMsg, gunWeapon, gunWeapon30, setFieldTeams, jets } from './aircraft.js';
 import { obWorld } from './osprey.js';
@@ -130,7 +130,7 @@ function addRemote(rec, want) {
   refreshLeader();
   const F = GAME.front;
   const BDL = eventLog();
-  send(rec, { t: 'welcome', id: a.id, map: MAPID, mode: GAME.mode, state: GAME.state, team, att: GAME.mode === 'ops' ? GAME.ops?.att : F?.attTeam, arena: GAME.arena, limit: GAME.limit, time: GAME.time, teamSize: GAME.teamSize, roster: roster(), bd: BDL.slice(0, 1500) });
+  send(rec, { t: 'welcome', id: a.id, map: MAPID, mode: GAME.mode, state: GAME.state, team, att: GAME.mode === 'ops' ? GAME.ops?.att : F?.attTeam, arena: GAME.arena, limit: GAME.limit, time: GAME.time, teamSize: GAME.teamSize, roster: roster(), de: SOPT.on ? 1 : 0, bd: BDL.slice(0, 1500) });
   for (let k = 1500; k < BDL.length; k += 1500) send(rec, { t: 'bdl', e: BDL.slice(k, k + 1500) }); // broken buildings so far, in parts
   if (GAME.state === 'play' && (swap.alive || a.lives > 0)) spawnRemote(a, 0, true);
   return true;
@@ -392,7 +392,7 @@ function clientMsg(m) {
       if (m.map !== MAPID) { leave('The host is on another map'); return; }
       for (const a of puppets.values()) removeActor(a); puppets.clear();
       if (GAME.front) for (const r of GAME.front.rallies) removeMesh(r.mesh);
-      startNetClient(m); applyLog(m.bd); NET.myId = m.id; NET.ss = 0; ME.name = NET.name; ME.alive = false; ME.anim = null;
+      startNetClient(m); SOPT.on = m.de !== 0; applyLog(m.bd); NET.myId = m.id; NET.ss = 0; ME.name = NET.name; ME.alive = false; ME.anim = null;
       syncRoster(m.roster || []);
       setStatus('In a match');
       UI.joined?.(m);
@@ -633,7 +633,7 @@ let lobbyN = 0;
 export const LOBBY_SIZES = [4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 56, 64];
 export function openLobby(settings, name, matchName, listed = true) {
   if (listed) startHosting(matchName, name); else { NET.name = cleanName(name); NET.matchName = cleanName(matchName) || `${NET.name}'s match`; ME.name = NET.name; }
-  NET.lobby = { listed, s: { mode: 'tdm', size: 8, skill: 1, limit: 40, att: 'A', teams: 'choose', bots: true, diff: 'normal', lives: 10, minutes: 45, budget: 2000, ...settings }, me: { id: 'host', team: 'auto', ready: false, vote: null, mapOk: MAPID } };
+  NET.lobby = { listed, s: { mode: 'tdm', size: 8, skill: 1, limit: 40, att: 'A', teams: 'choose', bots: true, destr: true, diff: 'normal', lives: 10, minutes: 45, budget: 2000, ...settings }, me: { id: 'host', team: 'auto', ready: false, vote: null, mapOk: MAPID } };
   for (const r of NET.peers) { r.actor = null; r.lob = { team: 'auto', ready: false, vote: null, id: r.lobId || 'p' + (++lobbyN) }; r.lobId = r.lob.id; }
   lobbySend(); updateInfo();
 }
@@ -661,7 +661,7 @@ function lobbySend() {
 // the host changes a setting, or their own team / ready / vote
 export function lobbyHost(patch) {
   const L = NET.lobby; if (!L) return;
-  for (const k of ['mode', 'size', 'skill', 'limit', 'att', 'teams', 'bots', 'diff', 'lives', 'minutes', 'budget']) if (k in patch) L.s[k] = patch[k];
+  for (const k of ['mode', 'size', 'skill', 'limit', 'att', 'teams', 'bots', 'destr', 'diff', 'lives', 'minutes', 'budget']) if (k in patch) L.s[k] = patch[k];
   if (L.s.teams !== 'choose') { L.me.team = 'auto'; for (const r of NET.peers) if (r.lob) r.lob.team = 'auto'; }
   for (const k of ['team', 'ready', 'vote', 'mapOk']) if (k in patch) L.me[k] = patch[k];
   lobbySend(); updateInfo();

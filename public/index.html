@@ -294,7 +294,7 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
       <div class="btns" style="display:flex;gap:10px;margin-bottom:14px"><button id="resume" style="display:none">Resume</button></div>
       <div id="vote" style="display:none;margin-bottom:14px" class="mode"><h3>Vote for your squad leader</h3><p>Only human attackers can vote or appear on the ballot. The leader can add rally spawns; HQ is always available.</p><div class="guns" id="voteList"></div></div>
       <div id="lobbyBox" class="mode" style="display:none;margin-bottom:14px"></div>
-      <div class="mode" id="mapCard" style="margin-bottom:14px"><label>Map<select id="mapSel"></select><span></span></label><p class="note" id="mapBlurb"></p></div>
+      <div class="mode" id="mapCard" style="margin-bottom:14px"><label>Map<select id="mapSel"></select><span></span></label><label>Buildings<select id="destr"><option value="1">Break under fire</option><option value="0">Can't be damaged</option></select><span></span></label><p class="note" id="mapBlurb"></p></div>
       <div class="modes" id="modeCards">
         <div class="mode"><h3>Operations</h3><p>Best on Korvan Delta. The attackers get 3 to 5 secret objectives (blow up a warehouse, rescue a hostage, steal documents, take out an officer…); the defenders see every possible target but not which ones are real. Each side's commander spends a budget on 4x4s, supply drops and spawn points, and appoints officers. Press J in the match for the command map.</p>
           <label>Side<select id="oside"><option value="att">Attack</option><option value="def">Defend</option></select><span></span></label>
@@ -370,7 +370,7 @@ if (location.hostname === 'coppercrater.pages.dev' || location.hostname.endsWith
 addEventListener('error', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Something failed to load: ' + (e.message || e.target?.src || 'unknown error') + '. Try reloading the page.'; });
 addEventListener('unhandledrejection', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Error: ' + (e.reason?.message || e.reason); });
 </script>
-<script>window.CC_BUILD = '1798069627';</script>
+<script>window.CC_BUILD = '1798070627';</script>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
 </script>
