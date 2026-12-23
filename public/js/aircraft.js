@@ -15,7 +15,7 @@ import { explosionFx, burn, puff, bombFx } from './fx.js';
 import { fireBullet, bhooks } from './bullets.js';
 import { sfx, jetVoice, cannonVoice, listenerPos } from './audio.js';
 import { warheadBlast, thooks } from './throwables.js';
-import { bakeTree } from './bake.js';
+import { makeJet, storeMesh, STATIONS } from './jetmodel.js';
 import { vehicles } from './vehicles.js';
 
 export const jets = [];
@@ -39,110 +39,8 @@ export const gunWeapon = GUN;
 const GBU_WH = { r: 75, lethal: 30, dmg: 420, kind: 'rocket', big: 6, vehMul: 2.6, veh: 1400 };
 const HEI_WH = { r: 5, lethal: 1.8, dmg: 110, kind: 'gl', big: 0.55, vehMul: 0.25, veh: 0 };
 
-// ------------------------------------------------------------------ model
-// local axes like the 4x4: +X right, +Y up, -Z forward. The origin is the jet's middle; wheels touch GEAR_H below it.
-const C = { skin: 0x7c8187, panel: 0x6e7379, dark: 0x464b51, black: 0x141516, gear: 0x9a9c98, tire: 0x1b1b1a, glass: 0x8a7444, aim: 0xd6d8d2, gbu: 0x55603f, band: 0xc8a43a };
-const M = new Map();
-const mat = (c, o = {}) => { const k = c + JSON.stringify(o); let m = M.get(k); if (!m) M.set(k, m = new THREE.MeshStandardMaterial({ color: c, roughness: 0.62, metalness: 0.2, ...o })); return m; };
-const jetMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.22 });
-function loft(sections, segs = 16) {
-  const pos = [], idx = [];
-  for (const [z, w, yc, yt, yb] of sections) for (let i = 0; i < segs; i++) {
-    const a = i / segs * Math.PI * 2, c = Math.cos(a), s = Math.sin(a);
-    pos.push(w * Math.sign(c) * Math.pow(Math.abs(c), 0.5), yc + (s > 0 ? yt - yc : yc - yb) * Math.sign(s) * Math.pow(Math.abs(s), 0.85), z);
-  }
-  for (let k = 0; k < sections.length - 1; k++) for (let i = 0; i < segs; i++) {
-    const a = k * segs + i, b = k * segs + (i + 1) % segs, c = a + segs, d = b + segs;
-    idx.push(a, b, c, b, d, c);
-  }
-  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals(); return g;
-}
-// a flat surface from a planform given as [x, z] points, `t` thick
-function plate(pts, t) {
-  const s = new THREE.Shape(); pts.forEach(([x, z], i) => i ? s.lineTo(x, z) : s.moveTo(x, z));
-  const g = new THREE.ExtrudeGeometry(s, { depth: t, bevelEnabled: false }); g.rotateX(Math.PI / 2); g.translate(0, t / 2, 0); return g;
-}
-// a fin from a side profile given as [z, y] points
-function fin(pts, t) {
-  const s = new THREE.Shape(); pts.forEach(([z, y], i) => i ? s.lineTo(z, y) : s.moveTo(z, y));
-  const g = new THREE.ExtrudeGeometry(s, { depth: t, bevelEnabled: false }); g.rotateY(-Math.PI / 2); g.translate(t / 2, 0, 0); return g;
-}
-const add = (g, geo, m, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.rotation.set(rx, ry, rz); g.add(o); return o; };
-// The airframe, measured off a three-view of an F-35A (length 15.7 m, span 10 m on the model photographed).
-// x below is metres back from the nose tip; the model's z = x - 8. Heights are from the jet's middle (wheels 1.9 m down).
-const FUS = [[0.0, 0.03, 0.40, 0.42, 0.38], [0.5, 0.17, 0.38, 0.55, 0.26], [1.0, 0.30, 0.36, 0.66, 0.14], [2.0, 0.50, 0.33, 0.86, -0.05], [3.0, 0.62, 0.30, 0.98, -0.15], [4.0, 0.78, 0.28, 1.05, -0.22],
-  [4.6, 1.05, 0.27, 1.12, -0.38], [5.5, 1.35, 0.26, 1.24, -0.48], [7.0, 1.60, 0.25, 1.30, -0.52], [9.0, 1.62, 0.25, 1.30, -0.52], [11.0, 1.55, 0.25, 1.25, -0.48], [12.5, 1.30, 0.25, 1.05, -0.28], [13.5, 0.90, 0.25, 0.85, -0.10], [14.0, 0.66, 0.25, 0.80, -0.02]];
-const WING = [[7.0, 1.3], [9.7, 5.0], [11.0, 5.0], [12.35, 1.3]], TAILP = [[12.5, 1.2], [14.0, 3.25], [15.3, 3.25], [15.7, 1.0]], FIN = [[11.6, 0], [13.15, 1.9], [14.6, 1.9], [14.25, -0.1]];
-const STATIONS = [-4.6, -3.75, -2.7, 2.7, 3.75, 4.6], stZ = x => 1.4 + Math.abs(x) * 0.12;
-function buildAirframe(team) {
-  const g = new THREE.Group(), S = mat(C.skin), D = mat(C.dark), K = mat(C.black), tc = mat(TEAMS[team].color), P = mat(C.panel);
-  add(g, loft(FUS.map(([x, w, yc, yt, yb]) => [x - 8, w, yc, yt, yb]), 20), S);
-  // a lighter panel along the spine and the darker radar-absorbent edges round the nose
-  add(g, loft([[2.4, 0.18, 0.95, 1.0, 0.94], [5, 0.5, 1.2, 1.26, 1.19], [11, 0.55, 1.22, 1.27, 1.21], [12.6, 0.3, 1.02, 1.06, 1.0]].map(([x, w, a, b, c]) => [x - 8, w, a, b, c]), 12), P);
-  // the canopy: one long gold-tinted bubble, and its frame
-  add(g, new THREE.SphereGeometry(1, 24, 14, 0, Math.PI * 2, 0, Math.PI / 2), mat(C.glass, { roughness: 0.06, metalness: 0.8 }), 0, 1.0, 3.0 - 8).scale.set(0.47, 0.48, 1.15);
-  add(g, new THREE.TorusGeometry(0.47, 0.035, 6, 20, Math.PI), D, 0, 1.0, 3.6 - 8, 0, 0, 0).scale.set(1, 1.02, 1);
-  // intakes: the dark mouths either side, set behind the cockpit
-  for (const s of [-1, 1]) {
-    add(g, new THREE.BoxGeometry(0.42, 0.62, 0.04), K, s * 1.12, -0.08, 4.62 - 8, 0, s * 0.35, s * 0.08);
-    add(g, new THREE.BoxGeometry(0.06, 0.7, 1.1), S, s * 1.38, -0.08, 5.1 - 8, 0, s * 0.3, 0);
-  }
-  // wings, tailplanes and the twin canted fins
-  for (const s of [-1, 1]) {
-    add(g, plate(WING.map(([x, y]) => [s * y, x - 8]), 0.16), S, 0, 0.25, 0);
-    add(g, plate([[s * 4.7, 10.9 - 8], [s * 5.0, 9.7 - 8], [s * 5.0, 11.0 - 8]], 0.18), tc, 0, 0.25, 0);
-    add(g, plate(TAILP.map(([x, y]) => [s * y, x - 8]), 0.1), S, 0, 0.33, 0);
-    const f = new THREE.Group(); f.position.set(s * 1.05, 0.82, 0); f.rotation.z = -s * 0.46; g.add(f);
-    add(f, fin(FIN.map(([x, h]) => [x - 8, h]), 0.1), S);
-    add(f, fin([[13.8 - 8, 1.35], [14.15 - 8, 1.9], [14.6 - 8, 1.9], [14.5 - 8, 1.35]], 0.11), tc);
-  }
-  // the engine: a faceted nozzle with dark petals and the hot dark inside
-  add(g, new THREE.CylinderGeometry(0.58, 0.66, 0.75, 14), D, 0, 0.25, 14.35 - 8, Math.PI / 2);
-  add(g, new THREE.CylinderGeometry(0.52, 0.56, 0.12, 14, 1, true), mat(C.black, { side: THREE.DoubleSide }), 0, 0.25, 14.76 - 8, Math.PI / 2);
-  add(g, new THREE.CircleGeometry(0.46, 14), K, 0, 0.25, 14.6 - 8, 0, 0, 0).rotation.y = 0;
-  // pylons under the wings
-  for (const x of STATIONS) add(g, new THREE.BoxGeometry(0.1, 0.24, 1.0), D, x, 0.06, stZ(x));
-  return g;
-}
-function buildGear() {
-  const g = new THREE.Group(), GM = mat(C.gear), T = mat(C.tire, { roughness: 0.95 }), D = mat(C.dark);
-  const leg = (x, z, top, r) => { const h = top + GEAR_H - r; add(g, new THREE.CylinderGeometry(0.07, 0.07, h, 8), GM, x, top - h / 2, z); add(g, new THREE.CylinderGeometry(r, r, 0.28, 16), T, x, -GEAR_H + r, z, 0, 0, Math.PI / 2); add(g, new THREE.CylinderGeometry(r * 0.55, r * 0.55, 0.3, 12), GM, x, -GEAR_H + r, z, 0, 0, Math.PI / 2); };
-  leg(0, 3.9 - 8, -0.2, 0.3); leg(-1.75, 10.0 - 8, 0.1, 0.42); leg(1.75, 10.0 - 8, 0.1, 0.42);
-  // the main legs come out of the wing roots: a bracing strut each
-  for (const s of [-1, 1]) add(g, new THREE.BoxGeometry(0.06, 0.05, 1.3), D, s * 1.55, -0.2, 10.0 - 8, 0.0, 0, s * -0.6);
-  return g;
-}
-function aimMesh() {
-  const g = new THREE.Group(), W = mat(C.aim), D = mat(C.dark);
-  add(g, new THREE.CylinderGeometry(0.09, 0.09, 3.3, 10), W, 0, 0, 0, Math.PI / 2);
-  add(g, new THREE.ConeGeometry(0.09, 0.35, 10), W, 0, 0, -1.82, -Math.PI / 2);
-  for (const r of [0, Math.PI / 2]) { add(g, new THREE.BoxGeometry(0.42, 0.02, 0.3), D, 0, 0, -0.5, 0, 0, r); add(g, new THREE.BoxGeometry(0.4, 0.02, 0.22), D, 0, 0, 1.5, 0, 0, r); }
-  return g;
-}
-function gbuMesh() {
-  const g = new THREE.Group(), O = mat(C.gbu), Y = mat(C.band), D = mat(C.dark);
-  add(g, new THREE.CylinderGeometry(0.137, 0.137, 2.2, 12), O, 0, 0, 0.1, Math.PI / 2);
-  add(g, new THREE.CylinderGeometry(0.14, 0.14, 0.08, 12), Y, 0, 0, -0.75, Math.PI / 2);
-  add(g, new THREE.ConeGeometry(0.137, 0.5, 12), O, 0, 0, -1.25, -Math.PI / 2);
-  add(g, new THREE.CylinderGeometry(0.06, 0.06, 0.5, 8), D, 0, 0, -1.65, Math.PI / 2);
-  for (const r of [Math.PI / 4, -Math.PI / 4]) { add(g, new THREE.BoxGeometry(0.34, 0.015, 0.12), D, 0, 0, -1.6, 0, 0, r); add(g, new THREE.BoxGeometry(0.62, 0.02, 0.36), D, 0, 0, 1.15, 0, 0, r); }
-  return g;
-}
-const STORE_MESH = { aim: null, gbu: null };
-function storeMesh(k) { STORE_MESH[k] ||= bakeTree(k === 'aim' ? aimMesh() : gbuMesh(), jetMat); return STORE_MESH[k].clone(); }
-const AIRFRAME = {};
-function makeJetMesh(team) {
-  const root = new THREE.Group(); root.rotation.order = 'YXZ';
-  AIRFRAME[team] ||= bakeTree(buildAirframe(team), jetMat);
-  const body = AIRFRAME[team].clone(); body.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } }); root.add(body);
-  const gearMesh = bakeTree(buildGear(), jetMat); root.add(gearMesh);
-  const stores = STATIONS.map(x => { const s = new THREE.Group(); s.position.set(x, -0.26, stZ(x)); root.add(s); return s; });
-  // afterburner flame
-  const flame = new THREE.Mesh(new THREE.ConeGeometry(0.48, 3.2, 12, 1, true), new THREE.MeshBasicMaterial({ color: 0xffb060, transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false }));
-  flame.rotation.x = -Math.PI / 2; flame.position.set(0, 0.25, 8.4); root.add(flame);
-  scene.add(root);
-  return { root, body, gearMesh, stores, flame };
-}
+// the model itself is in jetmodel.js
+function makeJetMesh(team) { const m = makeJet(team); scene.add(m.root); return m; }
 
 // ------------------------------------------------------------------ airfields
 // each airfield belongs to the side whose HQ it serves; jets park at the end take-offs start from
@@ -181,7 +79,7 @@ export const agl = j => j.y - Math.max(heightAt(j.x, j.z), WATER);
 export const speedOf = j => j.vel.length();
 function place(j) {
   j.root.position.set(j.x, j.y, j.z); j.root.quaternion.copy(j.q);
-  j.gearMesh.visible = j.gear;
+  j.gearMesh.visible = j.gear; j.crew.visible = !!j.pilot && j.alive;
   const ab = j.alive && j.throttle > 0.95 ? 1 : 0; j.flame.material.opacity = ab * (0.55 + Math.random() * 0.2); j.flame.scale.set(1, 0.8 + Math.random() * 0.3, 1);
 }
 
