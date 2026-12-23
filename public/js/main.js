@@ -673,6 +673,10 @@ function drawOpsHud() {
   const sps = V.sp.filter(p => p.team === ME.team); let j = 0;
   for (const p of sps) marker('mk-s' + j++, p.x, heightAt(p.x, p.z) + 3.2, p.z, `<b>${p.n}</b><br>${Math.round(Math.hypot(p.x - P.x, p.z - P.z))} m`, 'r');
   for (; j < 8; j++) { const el = document.getElementById('mk-s' + j); if (el) el.style.display = 'none'; }
+  // your side's fire missions: a red marker over the target with the time to splash, so nobody walks into it
+  let q = 0;
+  for (const m of (V.fm || []).slice(0, 2)) { const d = Math.round(Math.hypot(m.x - P.x, m.z - P.z)); marker('mk-a' + q++, m.x, heightAt(m.x, m.z) + 6, m.z, `<b style="border-color:#ff5030;color:#ff9060">✹</b><br><span style="color:${d < 150 ? '#ff6040' : '#ffb080'}">Artillery${m.t ? ` · ${m.t} s` : ' · landing'} · ${d} m</span>`); }
+  for (; q < 2; q++) { const el = document.getElementById('mk-a' + q); if (el) el.style.display = 'none'; }
   // spectating: names over your side
   if (SPEC.on) { let k = 0; for (const a of actors) if (a !== ME && a.alive && a.team === ME.team && k < 40) marker('mk-t' + k++, a.p.x, a.p.y + 2.2, a.p.z, `<span style="color:${TEAMS[ME.team].css}">${esc(a.name)}</span>`); for (; k < 40; k++) { const el = document.getElementById('mk-t' + k); if (el) el.style.display = 'none'; } }
   // what holding Use would do here

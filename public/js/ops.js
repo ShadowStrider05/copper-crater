@@ -522,6 +522,10 @@ function botRedeploys(dt) {
 }
 // ---------- artillery: five guns at each HQ, ten rounds each; the commander picks a spot and how many rounds
 export const ARTY_GUNS = 5, ARTY_ROUNDS = 10;
+// officers (players and bots) can call fire missions too: smaller ones, then a wait before their next one
+export const OFF_ARTY_MAX = 6, OFF_ARTY_CD = 90, BOT_OFF_ARTY_CD = 150, BOT_OFF_RESERVE = 10;
+// seconds until this officer can call another fire mission (0 = ready; the commander never waits)
+export const artyWait = a => !O || !a || O.cmd[a.team] === a ? 0 : Math.max(0, Math.ceil(O.time - (O.artyCD?.get(a) ?? Infinity)));
 const artyMats = { green: new THREE.MeshStandardMaterial({ color: 0x4d5236, roughness: 0.8 }), dark: new THREE.MeshStandardMaterial({ color: 0x2e3026, roughness: 0.7, metalness: 0.3 }) };
 export function makeGunMesh(x, z, yaw) {
   const g = new THREE.Group(), y = heightAt(x, z); g.position.set(x, y, z); g.rotation.y = yaw;
@@ -549,8 +553,9 @@ export const artyLeft = t => O ? O.arty[t].reduce((n, g) => n + g.rounds, 0) : 0
 // flight time: about 12 s to lay the guns plus the shell's time in the air
 export const artyDelay = (t, x, z) => { const h = O.hq[t]; return Math.round(12 + Math.hypot(x - h.x, z - h.z) / 330); };
 export function callArty(by, x, z, n) {
-  if (!O || O.cmd[by.team] !== by) return 'Only the commander can call artillery';
-  const t = by.team; n = Math.max(1, Math.min(ARTY_ROUNDS * ARTY_GUNS, n | 0));
+  if (!O || !isOfficer(by)) return 'Only the commander and officers can call artillery';
+  const cmd = O.cmd[by.team] === by, t = by.team; n = Math.max(1, Math.min(cmd ? ARTY_ROUNDS * ARTY_GUNS : OFF_ARTY_MAX, n | 0));
+  if (!cmd && artyWait(by)) return `You can call another fire mission in ${artyWait(by)} s`;
   const left = artyLeft(t); if (!left) return 'The guns are out of rounds';
   if (Math.abs(x) > PLAYX || Math.abs(z) > PLAYZ) return 'That is off the map';
   if (O.missions.some(m => m.team === t && m.left > 0)) return 'A fire mission is already under way: wait for it to finish';
@@ -558,8 +563,11 @@ export function callArty(by, x, z, n) {
   // take the rounds from the guns with most left
   for (let k = 0; k < n; k++) O.arty[t].sort((a, b) => b.rounds - a.rounds)[0].rounds--;
   const delay = artyDelay(t, x, z), d = Math.hypot(x - O.hq[t].x, z - O.hq[t].z);
-  O.missions.push({ team: t, x, z, left: n, n, t: delay, gap: 0, spread: 18 + d * 0.004, by, fireT: 0, fired: 0 });
-  H.feed({ info: `Fire mission: ${n} round${n > 1 ? 's' : ''}, splash in ${delay} s`, t: 8 }, t);
+  O.missions.push({ team: t, x, z, left: n, n, t: delay, gap: 0, spread: 18 + d * 0.004, by, who: by.name, fireT: 0, fired: 0 });
+  if (!cmd) (O.artyCD ||= new Map()).set(by, O.time - (by.ai ? BOT_OFF_ARTY_CD : OFF_ARTY_CD));
+  const close = actors.filter(f => f.alive && f.team === t && f !== by && Math.hypot(f.p.x - x, f.p.z - z) < 150).length;
+  radio(t, by.name, `Fire mission, ${n} round${n > 1 ? 's' : ''}, ${placeName(x, z)}${close ? `. Danger close, ${close} of ours within 150 metres!` : ''}`);
+  H.feed({ info: `Fire mission from ${by.isPlayer ? 'you' : by.name}: ${n} round${n > 1 ? 's' : ''}, splash in ${delay} s`, t: 8 }, t);
   return null;
 }
 function updateArty(dt) {
@@ -568,7 +576,7 @@ function updateArty(dt) {
     // the guns fire one after another (sound and flash at the HQ), then the rounds land the same way
     if (m.fired < m.n && (m.fireT -= dt) <= 0) { m.fireT = 1.2; m.fired++; const g = O.arty[m.team][m.fired % ARTY_GUNS]; explosionFx(g.x, heightAt(g.x, g.z) + 2.4, g.z, 0.5); g.recoil = 0.4; H.fx?.('gun', g.x, heightAt(g.x, g.z) + 2.4, g.z); }
     m.t -= dt;
-    if (m.t <= 3 && !m.warned) { m.warned = true; H.incoming?.(other(m.team), m.x, m.z); }
+    if (m.t <= 3 && !m.warned) { m.warned = true; H.incoming?.(other(m.team), m.x, m.z); H.incoming?.(m.team, m.x, m.z); }
     if (m.t > 0) continue;
     if ((m.gap -= dt) > 0) continue;
     m.gap = 1.2; m.left--;
@@ -708,7 +716,22 @@ function botOfficers(dt) {
     const job = o.ai.obj, far = job && Math.hypot(job.x - o.p.x, job.z - o.p.z) > 1200;
     if (far && !o.veh && now - (last.r || -999) > 180 && !vehicles.some(v => v.alive && v.team === t && Math.hypot(v.x - o.p.x, v.z - o.p.z) < 350)) { addMark(o, o.p.x, o.p.z, 'rq4'); last.r = now; }
     O.radioT.set(o, last);
+    botOfficerArty(o, t);
   }
+}
+// a bot officer calls a fire mission on a group of enemies its squad can see, when none of our own are close to them,
+// the guns are free and there are rounds to spare (the last few are kept for the commander)
+function botOfficerArty(o, t) {
+  if (o.downed > 0 || artyWait(o) || artyLeft(t) <= BOT_OFF_RESERVE || O.missions.some(m => m.team === t)) return;
+  const seen = (H.intel?.(t) || []).filter(q => q.exact && q.age < 10 && q.e?.alive && !q.e.jet && Math.hypot(q.x - o.p.x, q.z - o.p.z) < 700);
+  let best = null, bs = 2.5;
+  for (const q of seen) {
+    const near = seen.filter(r => Math.hypot(r.x - q.x, r.z - q.z) < 50), s = near.reduce((n, r) => n + (r.e.veh ? 2 : 1), 0);
+    if (s > bs && !actors.some(f => f.alive && f.team === t && Math.hypot(f.p.x - q.x, f.p.z - q.z) < 130)) {
+      bs = s; best = { x: near.reduce((n, r) => n + r.x, 0) / near.length, z: near.reduce((n, r) => n + r.z, 0) / near.length };
+    }
+  }
+  if (best) callArty(o, best.x, best.z, Math.min(OFF_ARTY_MAX, 2 + Math.round(bs)));
 }
 // ---------- the AI commander (when the team's commander is a bot)
 function botCommander(t, dt) {
@@ -837,8 +860,8 @@ export function opsView(team, viewer = null) {
       car: s.carrier?.id || 0, al: s.alert ? 1 : 0, ex: mine && (s.m === 'retrieve' || s.m === 'rescue') && s.st !== 'done' ? extractions(team, s).map(e => ({ x: r1(e.x), z: r1(e.z), n: e.name })) : null })),
     sp: O.spawns.map(p => ({ id: p.id, team: p.team, x: r1(p.x), z: r1(p.z), n: p.n, hp: p.team === team ? Math.round(p.hp / SP_HP * 100) : 0, dis: p.team === team ? 0 : Math.round((p.dis || 0) / T.dismantle * 100) })),
     calls: O.calls.filter(c => c.team === team).map(c => ({ kind: c.kind, x: r1(c.x), z: r1(c.z), t: Math.ceil(c.t) })),
-    arty: { left: artyLeft(team), guns: O.arty[team].map(g => g.rounds), max: ARTY_GUNS * ARTY_ROUNDS, pos: O.arty[team].map(g => [r1(g.x), r1(g.z)]) },
-    fm: O.missions.filter(m => m.team === team).map(m => ({ x: r1(m.x), z: r1(m.z), n: m.n, left: m.left, t: Math.max(0, Math.ceil(m.t)) })),
+    arty: { left: artyLeft(team), guns: O.arty[team].map(g => g.rounds), max: ARTY_GUNS * ARTY_ROUNDS, pos: O.arty[team].map(g => [r1(g.x), r1(g.z)]), omax: OFF_ARTY_MAX, wait: viewer ? artyWait(viewer) : 0 },
+    fm: O.missions.filter(m => m.team === team).map(m => ({ x: r1(m.x), z: r1(m.z), n: m.n, left: m.left, t: Math.max(0, Math.ceil(m.t)), who: m.who || '' })),
     marks: viewer ? O.marks.filter(m => canSee(m, viewer)).map(m => ({ id: m.id, k: m.k, x: r1(m.x), z: r1(m.z), who: m.who, scope: m.scope, mine: m.by === viewer.id ? 1 : 0 })) : [],
     squad: viewer ? (squadOf(viewer)?.name || null) : null,
     cr: crates.map(c => ({ id: c.id, team: c.team, x: r1(c.x), z: r1(c.z), l: c.landed ? 1 : 0 })),
