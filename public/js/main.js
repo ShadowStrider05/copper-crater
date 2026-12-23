@@ -960,8 +960,8 @@ function followCam(dt) {
 const vehicleRear = () => vehicles.find(v => atVehicleCargo(ME, v));
 // ---------- the ammo truck: stand at its load bed and it tops you up, a magazine a weapon each second
 function truckHint(v) {
-  const r = rearmPulse(ME.weps, ME.ammo, ME.eq, v.stock), load = `ammo load ${Math.round(v.stock / TRUCK_FULL * 100)}%`;
-  return !r.needed ? `Ammo truck · you're fully stocked · ${load}` : r.cost ? `Ammo truck · restocking your ammo and grenades · ${load}` : 'Ammo truck · the load is empty: it fills up again at your HQ';
+  const r = rearmPulse(ME.weps, ME.ammo, ME.eq, isClient() ? (v.stock > 0 ? null : { ammo: {}, gear: {} }) : v.cargo), load = `ammo load ${Math.round(v.stock / TRUCK_FULL * 100)}%`;
+  return !r.needed ? `Ammo truck · you're fully stocked · ${load}` : r.cost ? `Ammo truck · restocking your ammo and grenades · ${load}` : `Ammo truck · out of what you need · it refills at your HQ${GAME.mode === 'ops' ? ' (paid from the budget)' : ''}`;
 }
 let truckReqT = 0, truckSaidT = -9;
 function truckGave(give, gear) {
@@ -976,7 +976,7 @@ function truckRequests(dt) {
   if (!isClient() || (truckReqT -= dt) > 0) return;
   truckReqT = 1;
   const v = ME.alive ? truckAt(ME) : null; if (!v) return;
-  if (!rearmPulse(ME.weps, ME.ammo, ME.eq, Math.max(1, v.stock)).needed) return;
+  if (!rearmPulse(ME.weps, ME.ammo, ME.eq, null).needed) return;
   netVeh({ a: 'rearm', id: v.id, ss: NET.ss, r: ME.ammo.map(m => m.reserve) });
 }
 let refillT = -99;
@@ -994,13 +994,13 @@ function cargoReply(result) {
   if (result.loadout) cargoMenu.draft = { ...result.loadout };
   const gear = cargoMenu.stock?.gear;
   const stock = gear ? ` · Gear left: ${gear.frag} frags, ${gear.smoke} smoke, ${gear.bandage} bandages, ${gear.medkit} medkits, ${gear.plate} plates` : '';
-  $('cargoStatus').textContent = (result.error || (result.loadout ? 'Loadout applied; available supplies issued' : '4x4 stock')) + stock;
+  $('cargoStatus').textContent = (result.error || (result.loadout ? 'Loadout applied; available supplies issued' : (cargoMenu.v?.spec?.supply ? 'Ammo truck stock' : '4x4 stock'))) + stock;
   renderLoadout(); renderSupply();
 }
 function cargoRequest(apply) {
   const req = ++cargoSeq, v = cargoMenu.v, lo = apply ? cargoMenu.draft : undefined;
   cargoMenu.req = req; cargoMenu.pending = true;
-  $('cargoStatus').textContent = apply ? 'Checking supplies…' : 'Checking 4x4 stock…';
+  $('cargoStatus').textContent = apply ? 'Checking supplies…' : 'Checking stock…';
   renderLoadout(); renderSupply();
   if (isClient()) {
     netVeh({ a: apply ? 'supply' : 'cargo', id: v.id, req, ss: NET.ss, ...(apply ? { lo, ammo: ME.ammo } : {}) });
@@ -1101,9 +1101,9 @@ function vehicleHud() {
     camInit = false; lastVyaw = null;
     if (el.style.display !== 'none') el.style.display = 'none';
     // prompt when standing next to one
-    const tk = ME.alive && ME.downed <= 0 && !reviveTarget() ? truckAt(ME) : null;
-    if (tk) { $('hint').style.display = 'block'; setT('hint', truckHint(tk)); }
-    else if (ME.alive && ME.downed <= 0 && !reviveTarget() && vehicleRear()) { $('hint').style.display = 'block'; setT('hint', `Press ${kn('use')} to ${GAME.mode === 'range' ? 'refill ammo and gear' : 'open loadouts and supplies'} at the 4x4`); }
+    const tk = ME.alive && ME.downed <= 0 && !reviveTarget() ? truckAt(ME) : null, rear = ME.alive && ME.downed <= 0 && !reviveTarget() ? vehicleRear() : null;
+    if (rear) { $('hint').style.display = 'block'; setT('hint', `Press ${kn('use')} to ${GAME.mode === 'range' ? 'refill ammo and gear' : 'open loadouts and supplies'} at the ${rear.spec?.supply ? 'ammo truck' : '4x4'}` + (tk === rear ? ` · ${truckHint(tk).replace('Ammo truck · ', '')}` : '')); }
+    else if (tk) { $('hint').style.display = 'block'; setT('hint', truckHint(tk)); }
     else if (ME.alive && ME.downed <= 0 && !reviveTarget()) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); $('hint').style.display = 'block'; setT('hint', i < 0 ? `${nv.spec.name} · no free seats` : `Press ${kn('use')} to get in the ${nv.spec.name} (${nv.spec.seats[i].name.toLowerCase()})` + (nv.spec.supply ? ` · ammo load ${Math.round(nv.stock / TRUCK_FULL * 100)}%` : '')); } }
     return;
   }
@@ -1226,7 +1226,7 @@ function frameBody(now) {
       // get in a vehicle with F (reviving a teammate comes first)
       if (KP('map')) openMap();
       const atBack = !ME.veh && !ME.jet && ME.downed <= 0 && !rt ? vehicleRear() : null;
-      if (atBack && KP('use')) { if (GAME.mode === 'range') refillAtRangeVehicle(); else { openCargo(atBack); return; } }
+      if (atBack && KP('use')) { if (GAME.mode === 'range') refillAtRangeVehicle(); else { openCargo(atBack, atBack.spec?.supply ? 'Ammo truck supplies' : undefined); return; } }
       else if (!ME.veh && !ME.jet && ME.downed <= 0 && !rt && KP('use') && nearestJet(ME)) { const nj = nearestJet(ME); if (isClient()) NET.peer?.send({ t: 'jet', a: 'in', id: nj.id }); else enterJet(ME, nj); vehPressT = time; }
       else if (!ME.veh && !ME.jet && ME.downed <= 0 && !rt && KP('use')) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); if (i < 0) msg('No free seats', 1); else if (isClient()) netVeh({ a: 'in', id: nv.id, s: i }); else if (enterSeat(ME, nv, i)) msg(`${nv.spec.name} · ${nv.spec.seats[i].name}`, 1.4); vehPressT = time; } }
       const ev = ME.jet ? (jetControls(ME.jet, dt, { kd: K, kp: KP, mouseL, mouseR, wheel, P, firePressed, client: isClient(), me: ME, noUse: time - vehPressT < 0.4 }), []) : ME.veh ? (vehicleControls(dt), []) : updatePlayer(P, inp, dt);

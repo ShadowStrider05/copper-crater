@@ -4,7 +4,7 @@ import { actors, makeActor, spawnActor, hooks, kill, wep, setLoadout, NETF, clea
 import { spawnVehicle, clearVehicles, vehicleSpot, vehicles, removeVehicle, vhooks } from './vehicles.js';
 import { Brain, aiCfg, clearIntel, intel, aiClock, crewVehicles } from './ai.js';
 import { bhooks } from './bullets.js';
-import { thooks, nades } from './throwables.js';
+import { thooks, nades, truckBlast, cookBlast } from './throwables.js';
 import { SPAWN, TDM, FRONT, pickArena } from './layout.js';
 import { isFree } from './collide.js';
 import { heightAt, WATER, PLAYX, PLAYZ } from './terrain.js';
@@ -112,10 +112,19 @@ export function startRange() { resetWorld(); GAME.mode = 'range'; player.team = 
 // one vehicle for each side at the start of every match, near where that side starts
 // four 4x4s for each side at the start of every match
 // a destroyed jeep stays as a wreck; a new one turns up at the team's HQ 45 seconds later (a new ammo truck after 90)
-// and one ammo truck for each side, which restocks its load while parked at HQ
+// and three ammo trucks for each side, which restock their loads while parked at HQ
 const HQV = { spots: null, face: null, due: { A: [], B: [] } };
 vhooks.home = t => HQV.spots?.[t] || (GAME.mode === 'range' ? SPAWN : null);
-const CAP = { ranger: 4, truck: 1 };
+vhooks.bigBlast = truckBlast; vhooks.cookBlast = cookBlast;
+// refilling a truck is paid for where a side has a budget (Operations): a full load of rounds and gear 600, a gun 40
+export const TRUCK_REFILL = 600;
+vhooks.pay = (t, share, guns) => {
+  const O = GAME.mode === 'ops' ? GAME.ops : null; if (!O?.budget) return true;
+  const price = Math.ceil(share * TRUCK_REFILL + guns * 40);
+  if (O.budget[t] < price) return false;
+  O.budget[t] -= price; return true;
+};
+const CAP = { ranger: 4, truck: 3 };
 function hqSpot(c, type) {
   const room = type === 'truck' ? 4.2 : 2.9;
   for (let k = 0; k < 12; k++) { const a = Math.random() * 6.28, q = vehicleSpot(c.x + Math.cos(a) * (14 + k * 4), c.z + Math.sin(a) * (14 + k * 4), 26, room); if (vehicles.every(o => !o.alive || Math.hypot(o.x - q.x, o.z - q.z) > (type === 'truck' ? 11 : 8))) return q; }
@@ -153,7 +162,7 @@ function teamVehicles(spots, face) {
       if (!s) continue;
       placed.push(s); spawnVehicle(t, s.x, s.z, yawTo(s.x, s.z, face.x, face.z));
     }
-    const s = hqSpot(c, 'truck'); if (s) spawnVehicle(t, s.x, s.z, yawTo(s.x, s.z, face.x, face.z), 'truck');
+    for (let k = 0; k < CAP.truck; k++) { const s = hqSpot(c, 'truck'); if (s) spawnVehicle(t, s.x, s.z, yawTo(s.x, s.z, face.x, face.z), 'truck'); }
   }
 }
 

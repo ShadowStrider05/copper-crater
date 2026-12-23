@@ -17,7 +17,7 @@ import { fireBullet } from './bullets.js';
 import { sfx, engineVoice, listenerPos } from './audio.js';
 import { makeRanger, makeRangerWheel, buildMount, WB, TRACK, WR, SEATS, BOXES, GUN_AT } from './rangermodel.js';
 import { buildTruck, TRUCK_SEATS, TRUCK_EYES, TRUCK_BOXES, TRUCK_MG, WR as T_WR, TRACK as T_TRACK, AXLES as T_AXLES } from './truckmodel.js';
-import { newCargo, planCargo, rearmPulse, TRUCK_STOCK } from './supplies.js';
+import { newCargo, planCargo, rearmPulse, TRUCK_STOCK, truckCargo, cargoStock, restockStep, applyRestock } from './supplies.js';
 
 export const vehicles = [];
 let nextVid = 1;
@@ -61,7 +61,7 @@ export function spawnVehicle(team, x, z, yaw, type = 'ranger') {
   scene.add(root);
   const g = heightAt(x, z);
   const v = { id: nextVid++, team, type: spec.id, spec, stock: truck ? TRUCK_STOCK : 0, root, body, glass, wheels, parts: R, mgYaw, mgPitch, muzzleZ: gm.muzzleZ - 0.1, x, y: g, z, yaw, pitch: 0, roll: 0, vy: 0, speed: 0, steer: 0, rpm: 0, load: 0,
-    hp: spec.hp, alive: true, cargo: NETF.client || truck ? null : newCargo(), seats: [null, null, null, null], mg: { w, yaw: 0, pitch: 0, cool: 0, ammo: 200, reload: 0, n: 0 }, last: null, deadT: 0, fire: null, sound: null, net: null, spin: 0 };
+    hp: spec.hp, alive: true, cargo: NETF.client ? null : truck ? truckCargo() : newCargo(), seats: [null, null, null, null], mg: { w, yaw: 0, pitch: 0, cool: 0, ammo: 200, reload: 0, n: 0 }, last: null, deadT: 0, fire: null, sound: null, net: null, spin: 0 };
   vehicles.push(v); place(v);
   return v;
 }
@@ -84,12 +84,13 @@ export const seatWorld = (v, i) => { const s = seatsOf(v)[i]; return toWorld(v, 
 
 export function atVehicleCargo(a, v) {
   if (v?.crate) return v.alive && v.landed && a.alive && a.downed <= 0 && !a.veh && v.team === a.team && Math.hypot(a.p.x - v.x, a.p.z - v.z) < 2.4 && Math.abs(a.p.y - v.y) < 2.5;
-  if (!v?.alive || v.spec?.supply || !a.alive || a.downed > 0 || a.veh || v.team !== a.team || Math.abs(a.p.y - v.y) >= 2.5) return false;
+  if (!v?.alive || !a.alive || a.downed > 0 || a.veh || v.team !== a.team || Math.abs(a.p.y - v.y) >= 2.5) return false;
   const l = toLocal(v, a.p.x, a.p.z);
+  if (v.spec?.supply) return l.z > 3.4 && l.z < 5.6 && Math.abs(l.x) < 1.5; // the truck's tailgate
   return l.z > 1.6 && l.z < 4.6 && Math.abs(l.x) < 1.4;
 }
 export function useCargo(a, v, lo, reportedAmmo) {
-  if (!atVehicleCargo(a, v) || !v.cargo) return { error: 'Stand behind a friendly 4x4 to use its supplies' };
+  if (!atVehicleCargo(a, v) || !v.cargo) return { error: `Stand behind a friendly ${v?.spec?.supply ? 'ammo truck' : '4x4'} to use its supplies` };
   if (lo === undefined) return { cargo: v.cargo };
   const result = planCargo(v.cargo, a, lo, reportedAmmo);
   if (result.error) return { error: result.error, cargo: v.cargo };
@@ -99,6 +100,7 @@ export function useCargo(a, v, lo, reportedAmmo) {
   a.ammo = result.ammo;
   a.eq = result.eq;
   v.cargo = result.cargo;
+  if (v.spec?.supply) v.stock = cargoStock(v.cargo);
   return { ...result, cur: a.cur };
 }
 
@@ -113,11 +115,13 @@ export const truckAt = a => vehicles.find(v => atTruckBed(a, v)) || null;
 // one hand-out to a soldier: a magazine for each weapon, a grenade if short. `reported`: a joiner's own reserve counts
 // (their computer keeps their ammo); otherwise the soldier's are topped up here. Returns what was given, or null.
 export function rearmFrom(v, a, reported = null) {
-  if (!atTruckBed(a, v) || NETF.client) return null;
+  if (!atTruckBed(a, v) || NETF.client || !v.cargo) return null;
   const ammo = reported ? a.weps.map((w, i) => ({ reserve: Math.max(0, Math.min(w.reserve, Math.floor(+reported[i] || 0))) })) : a.ammo;
-  const r = rearmPulse(a.weps, ammo, a.eq, v.stock);
+  const r = rearmPulse(a.weps, ammo, a.eq, v.cargo);
   if (!r.cost) return r;
-  v.stock = Math.max(0, v.stock - r.cost);
+  for (const [k, n] of Object.entries(r.take)) v.cargo.ammo[k] = Math.max(0, v.cargo.ammo[k] - n);
+  for (const [k, n] of Object.entries(r.gear)) v.cargo.gear[k] = Math.max(0, v.cargo.gear[k] - n);
+  v.stock = cargoStock(v.cargo);
   if (!reported) r.give.forEach((n, i) => { if (n) a.ammo[i].reserve += n; });
   for (const [k, n] of Object.entries(r.gear)) a.eq[k] = (a.eq[k] || 0) + n;
   vhooks.rearmed?.(a, v, r);
@@ -137,9 +141,14 @@ export function truckFor(a, range = 220) {
 function supplyTick(v, dt) {
   if ((v.supT = (v.supT || 0) - dt) > 0) return;
   v.supT = 1;
-  // back at its own HQ the load is made up again (about a minute and a half from empty), while it stands still
+  // back at its own HQ the load is made up again (about a minute and a half from empty), while it stands still;
+  // where the side has a budget (Operations), the refill is paid from it a second at a time
   const h = vhooks.home?.(v.team);
-  if (h && v.stock < TRUCK_STOCK && Math.abs(v.speed) < 1 && Math.hypot(v.x - h.x, v.z - h.z) < 90) v.stock = Math.min(TRUCK_STOCK, v.stock + TRUCK_STOCK / 90);
+  v.unpaid = false;
+  if (h && v.cargo && Math.abs(v.speed) < 1 && Math.hypot(v.x - h.x, v.z - h.z) < 90) {
+    const st = restockStep(v.cargo);
+    if (!st.empty) { if (!vhooks.pay || vhooks.pay(v.team, st.share, st.guns)) { applyRestock(v.cargo, st.add); v.stock = cargoStock(v.cargo); } else v.unpaid = true; }
+  }
   // everyone on this computer standing at the bed gets a hand-out (joiners ask for theirs)
   for (const a of actors) if (!a.remote && a.alive && !a.veh && a.team === v.team) rearmFrom(v, a);
 }
@@ -265,7 +274,8 @@ function follow(v, dt) {
 }
 
 // ------------------------------------------------------------------ damage
-export const vhooks = { onDestroyed: null, local: null, home: null, rearmed: null }; // local(): the actor playing on this computer; home(team): where its trucks restock; rearmed(a, v, r): a hand-out at a truck
+export const vhooks = { onDestroyed: null, local: null, home: null, rearmed: null, pay: null, bigBlast: null, cookBlast: null }; // local(): the actor playing on this computer; home(team): where its trucks restock; rearmed(a, v, r): a hand-out at a truck;
+// pay(team, share of a full load, guns): true when a truck's refill is paid for; bigBlast / cookBlast: an ammo truck going up
 function hurtVehicle(v, dmg, by) {
   if (!v.alive || NETF.client || dmg <= 0) return;
   v.hp -= dmg; if (by) v.last = by;
@@ -276,7 +286,10 @@ export function destroy(v, quiet = false) {
   v.alive = false; v.hp = 0; v.speed = 0; v.deadT = 0;
   const p = { x: v.x, y: v.y + 1, z: v.z };
   // a truck with ammunition aboard keeps cooking off for a while after it goes
-  v.cook = !quiet && v.spec.supply && v.stock > 300 ? [1.2, 2.6, 3.4, 5.5, 8.0].slice(0, 2 + Math.round(v.stock / TRUCK_STOCK * 3)) : null;
+  const load = v.spec.supply ? v.stock / TRUCK_STOCK : 0;
+  v.cook = !quiet && v.spec.supply && load > 0.05 ? [0.9, 1.7, 2.6, 3.4, 4.6, 5.5, 7.0, 8.4, 10.5, 13].slice(0, 3 + Math.round(load * 7)) : null;
+  // everything aboard goes up at once: a blast that grows with the load (only the host decides the damage online)
+  if (!quiet && v.spec.supply && load > 0.02 && !NETF.client) vhooks.bigBlast?.(v.x, v.y + 1.6, v.z, load, v.last);
   if (!quiet) {
     explosionFx(p.x, p.y, p.z, v.spec.supply ? 4 : 3); sfx('boom', { ...p, big: 3, kind: 'vehicle' });
     // everyone aboard goes with it (only the host decides that online)
@@ -374,7 +387,7 @@ export function updateVehicles(dt, ctl) {
       // wrecks stay where they died for the rest of the match (only the oldest go, past a dozen)
       const was = v.deadT; v.deadT += dt;
       // the load cooking off: a crack and a flash every so often
-      if (v.cook) for (const t of v.cook) if (was < t && v.deadT >= t) { const w = toWorld(v, (Math.random() - 0.5) * 1.6, 2.2, 0.4 + Math.random() * 2.6); explosionFx(w.x, w.y, w.z, 1.2 + Math.random()); sfx('boom', { ...w, big: 1.2 }); }
+      if (v.cook) for (const t of v.cook) if (was < t && v.deadT >= t) { const w = toWorld(v, (Math.random() - 0.5) * 1.6, 2.2, 0.4 + Math.random() * 2.6); if (!NETF.client && vhooks.cookBlast) vhooks.cookBlast(w.x, w.y, w.z, v.last); else { explosionFx(w.x, w.y, w.z, 1.2 + Math.random()); sfx('boom', { ...w, big: 1.2 }); } }
       continue;
     }
     if (ctl.simulates(v)) {

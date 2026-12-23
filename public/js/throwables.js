@@ -46,6 +46,9 @@ function indoors(x, y, z) {
 export function shellBlast(x, y, z, owner) { blast({ x, y, z, r: 20, dmg: 380, kind: 'rocket', owner, wname: 'Artillery', hitMat: 'ground' }); }
 // a demolition charge going off (Operations)
 export function bigBlast(x, y, z, owner) { blast({ x, y, z, r: 16, dmg: 420, kind: 'rocket', owner, wname: 'Demolition charge', hitMat: 'concrete' }); }
+// an ammo truck going up: the rockets, shells and rounds aboard all at once (load: 0..1 of a full truck), then cooking off
+export function truckBlast(x, y, z, load, owner) { blast({ x, y, z, r: 10 + 14 * load, dmg: 320 + 380 * load, kind: 'rocket', owner, wname: 'Ammo truck explosion', hitMat: 'vehicle' }); }
+export function cookBlast(x, y, z, owner) { blast({ x, y, z, r: 7, dmg: 160, kind: 'rocket', owner, wname: 'Ammo truck explosion', hitMat: 'vehicle' }); }
 // any warhead (jets: bombs, missiles, 25 mm HE rounds)
 export function warheadBlast(x, y, z, wh, owner, wname, hitMat) { blast({ x, y, z, wh, owner, wname, hitMat }); }
 function blast(n) {

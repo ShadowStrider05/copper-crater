@@ -49,25 +49,31 @@ test('resupply uses only available rounds and gear, with separate stocks for RPG
   assert.equal(result.eq.bandage, 0);
 });
 
-import { rearmPulse, TRUCK_STOCK, roundCost } from '../public/js/supplies.js';
-test('the ammo truck hands out a magazine a weapon at a time and stops at a full reserve', () => {
-  const p = equip({ primary: 'k7', secondary: 'rk7', sidearm: 'p9' });
+import { rearmPulse, truckCargo, cargoStock, restockStep, applyRestock, TRUCK_STOCK, roundCost } from '../public/js/supplies.js';
+test('an ammo truck carries two of every gun and 20 of each RPG rocket', () => {
+  const c = truckCargo();
+  assert.ok(Object.values(c.guns).every(n => n === 2));
+  for (const k of ['rk7', 'rk7f', 'rk7t']) assert.equal(c.ammo[k], 20);
+  assert.equal(cargoStock(c), TRUCK_STOCK);
+});
+test('the truck hands out a magazine a weapon at a time from its own stock, and stops at a full reserve', () => {
+  const c = truckCargo(), p = equip({ primary: 'k7', secondary: 'rk7', sidearm: 'p9' });
   p.ammo[0].reserve = 0; p.ammo[1].reserve = 0; p.eq = { frag: 0, smoke: 1 };
-  const r = rearmPulse(p.weps, p.ammo, p.eq, TRUCK_STOCK);
-  assert.equal(r.give[0], p.weps[0].mag);
-  assert.equal(r.give[1], 1);
-  assert.equal(r.give[2], 0);
-  assert.deepEqual(r.gear, { frag: 1 });
+  const r = rearmPulse(p.weps, p.ammo, p.eq, c);
+  assert.equal(r.give[0], p.weps[0].mag); assert.equal(r.give[1], 1); assert.equal(r.give[2], 0);
+  assert.deepEqual(r.gear, { frag: 1 }); assert.equal(r.take.rk7, 1);
   assert.equal(r.cost, p.weps[0].mag + roundCost(p.weps[1]) + 25);
   const full = equip({ primary: 'k7', secondary: 'none', sidearm: 'p9' }); full.eq = { frag: 2, smoke: 1 };
-  const none = rearmPulse(full.weps, full.ammo, full.eq, TRUCK_STOCK);
+  const none = rearmPulse(full.weps, full.ammo, full.eq, c);
   assert.equal(none.cost, 0); assert.equal(none.needed, false);
 });
-test('an empty truck gives nothing but knows rounds were wanted', () => {
-  const p = equip({ primary: 'k7', secondary: 'none', sidearm: 'p9' });
-  p.ammo[0].reserve = 0; p.eq = { frag: 2, smoke: 1 };
-  const r = rearmPulse(p.weps, p.ammo, p.eq, 10);
-  assert.equal(r.give[0], 10); assert.equal(r.cost, 10);
-  const e = rearmPulse(p.weps, p.ammo, p.eq, 0);
-  assert.equal(e.cost, 0); assert.equal(e.needed, true);
+test('out of a calibre gives nothing of it; HQ makes the load up again a step at a time', () => {
+  const c = truckCargo(), p = equip({ primary: 'k7', secondary: 'none', sidearm: 'p9' });
+  p.ammo[0].reserve = 0; p.eq = { frag: 2, smoke: 1 }; c.ammo['5.56'] = 7;
+  assert.equal(rearmPulse(p.weps, p.ammo, p.eq, c).give[0], 7);
+  c.ammo['5.56'] = 0; const e = rearmPulse(p.weps, p.ammo, p.eq, c); assert.equal(e.cost, 0); assert.equal(e.needed, true);
+  c.guns.k7 = 0; const st = restockStep(c); assert.ok(st.share > 0 && st.guns === 1);
+  applyRestock(c, st.add); assert.ok(c.ammo['5.56'] > 0 && c.guns.k7 === 1);
+  let k = 0; while (!restockStep(c).empty && k++ < 200) applyRestock(c, restockStep(c).add);
+  assert.ok(k < 120); assert.equal(cargoStock(c), TRUCK_STOCK);
 });
