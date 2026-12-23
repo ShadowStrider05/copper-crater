@@ -1,19 +1,24 @@
 // Detailed first-person pistols: M9, Glock 18C, Desert Eagle and the Model 686 revolver. Same contract as makePistol()
 // and makeRevolver() in gunmodel.js: bore along -z, the slide (or cylinder) in its own group for the animations.
 import * as THREE from 'three';
-import { materials, markMat, shapeOf, rectPts, side, cross, box, cyl, pin, lathe, Build, rrect, P, ribs } from './gunkit.js';
+import { materials, markMat, shapeOf, rectPts, side, cross, box, cyl, pin, lathe, Build, rrect, P, ribs, crossH } from './gunkit.js';
 
 const mark = (g, x, y, f, w, a, c) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, w / 2), markMat('COPPER CRATER', a, c)); m.rotation.y = -Math.PI / 2; m.position.set(x, y, -f); g.add(m); };
 // slide serrations: thin grooves across the slide's sides
 function serr(b, part, f0, n, y0, y1, hw, step = 0.0045) { for (let i = 0; i < n; i++) for (const sd of [-1, 1]) b.add(part, 'dark', box(0.0008, y1 - y0, 0.0016, sd * hw, (y0 + y1) / 2, -(f0 + i * step), 0)); }
-// red dot on the slide (RMR style) and its window; returns the sight line
+// red dot on the slide (RMR style): a low base, a hooded frame open front and back with a clear lens, the dot inside;
+// returns the sight line
 function slideDot(b, root, slide, M, f, top, part = 'slide') {
-  b.add(part, 'black', side([[f - 0.02, top], [f + 0.02, top], [f + 0.02, top + 0.006], [f + 0.012, top + 0.024], [f + 0.006, top + 0.024], [f + 0.004, top + 0.01], [f - 0.014, top + 0.01], [f - 0.02, top + 0.006]], 0.026, 0.002));
-  for (const sd of [-1, 1]) b.add(part, 'black', side([[f + 0.004, top + 0.006], [f + 0.01, top + 0.006], [f + 0.012, top + 0.026], [f + 0.006, top + 0.026]], 0.004, 0.0008).translate(sd * 0.011, 0, 0));
-  b.add(part, 'black', box(0.026, 0.003, 0.008, 0, top + 0.026, -(f + 0.009), 0.001));
-  const ln = new THREE.Mesh(new THREE.PlaneGeometry(0.019, 0.016), M.glass); ln.position.set(0, top + 0.016, -(f + 0.008)); ln.renderOrder = 3; slide.add(ln);
-  const d = new THREE.Mesh(new THREE.SphereGeometry(0.0005, 8, 6), M.red); d.position.set(0, top + 0.016, -(f + 0.009)); slide.add(d);
-  return top + 0.016;
+  const c = top + 0.0155;
+  b.add(part, 'black', side([[f - 0.02, top], [f + 0.02, top], [f + 0.02, top + 0.005], [f + 0.016, top + 0.006], [f - 0.014, top + 0.006], [f - 0.02, top + 0.004]], 0.026, 0.0015));
+  b.add(part, 'black', side([[f - 0.016, top + 0.005], [f - 0.006, top + 0.005], [f - 0.006, top + 0.0075], [f - 0.016, top + 0.0075]], 0.022, 0.001)); // battery / adjuster block at the back, below the sight line
+  const hood = shapeOf(rrect(-0.013, top + 0.004, 0.013, top + 0.027, 0.004));
+  hood.holes.push(P(rrect(-0.0098, top + 0.0075, 0.0098, top + 0.0235, 0.0025).reverse()));
+  b.add(part, 'black', crossH(hood, f + 0.002, f + 0.016, 0.0012));
+  b.add(part, 'steel', pin(0.0022, 0.002, 0.0135, top + 0.016, -(f + 0.009), 10)); // windage screw
+  const ln = new THREE.Mesh(new THREE.PlaneGeometry(0.019, 0.015), M.glass); ln.position.set(0, c, -(f + 0.012)); ln.renderOrder = 3; slide.add(ln);
+  const d = new THREE.Mesh(new THREE.SphereGeometry(0.00055, 8, 6), M.red); d.position.set(0, c, -(f + 0.011)); slide.add(d);
+  return c;
 }
 // pistol suppressor threaded onto the barrel; returns its front
 function pSupp(b, f, y) { b.add('root', 'black', lathe([[0.006, f - 0.002], [0.0155, f + 0.002], [0.0165, f + 0.006], [0.0165, f + 0.13], [0.0155, f + 0.134], [0.0052, f + 0.134]], y, 28)); for (let i = 0; i < 10; i++) b.add('root', 'black', box(0.002, 0.0014, 0.016, 0, 0.0162, 0, 0.0003).rotateZ(i * Math.PI / 5).translate(0, y, -(f + 0.012))); return f + 0.134; }
