@@ -179,7 +179,9 @@ function ospreyControls(j, dt, io) {
   if (kp('oRamp')) { const opening = !j.rampOpen; if (io.client) jcfg.send?.({ t: 'jet', a: 'ramp' }); else j.rampOpen = opening; jcfg.msg(opening ? 'Ramp going down' : 'Ramp going up', 1.2); sfx('ui'); }
   if (kp('oView')) VIEW.cockpit = !VIEW.cockpit;
   if (kp('oKeys')) { VIEW.oKeys = VIEW.oKeys === false; try { localStorage.setItem('ccOspreyKeys', VIEW.oKeys ? '1' : '0'); } catch { /* private mode */ } }
-  for (const [code, kind, left] of [['oFlare', 'flare', 'flares']]) if (kd(code) && ((VIEW[kind + 'T'] = (VIEW[kind + 'T'] ?? 0) - dt) <= 0 || kp(code))) { VIEW[kind + 'T'] = 0.4; if (j[left] <= 0) { if (kp(code)) jcfg.msg(`No ${left} left`, 1); } else if (io.client) jcfg.send?.({ t: 'jet', a: kind }); else dropFlares(j); }
+  for (const [code, kind, left] of [['oFlare', 'flare', 'flares'], ['oChaff', 'chaff', 'chaff']]) if (kd(code) && ((VIEW[kind + 'T'] = (VIEW[kind + 'T'] ?? 0) - dt) <= 0 || kp(code))) { VIEW[kind + 'T'] = 0.4; if (j[left] <= 0) { if (kp(code)) jcfg.msg(`No ${left} left`, 1); } else if (io.client) jcfg.send?.({ t: 'jet', a: kind }); else if (kind === 'chaff') dropChaff(j); else dropFlares(j); }
+  // the two 30 mm gun pods under the nose: left click (they point where the nose points)
+  pilotGun(j, dt, io.mouseL && !VIEW.free);
   if (io.mouseR && !VIEW.lastR) VIEW.zoomed = !VIEW.zoomed; VIEW.lastR = io.mouseR;
   // hold C: look around without steering
   const free = kd('oLook');
@@ -471,7 +473,7 @@ function drawOspreyHud(j, camera, dt, me) {
     const [px, py] = at(j.nac); x.lineWidth = 3; x.beginPath(); x.moveTo(cx, cy); x.lineTo(px, py); x.stroke(); x.lineWidth = 1.6; const [tx, ty] = at(j.nacT); x.beginPath(); x.arc(tx, ty, 4, 0, Math.PI * 2); x.stroke();
     txt(`NAC ${Math.round(j.nac)}°`, cx + R0 + 12, cy - 10); txt(h > 0.6 ? 'HELICOPTER' : h > 0.25 ? 'CONVERSION' : 'AEROPLANE', cx + R0 + 12, cy + 12); }
   // power and rotor speed
-  txt(`TQ ${Math.round((j.coll || 0) * 100)}%   NR ${Math.round(j.rpm * 104)}%`, 24, H - 30);
+  txt(`TQ ${Math.round((j.coll || 0) * 100)}%   NR ${Math.round(j.rpm * 104)}%   GUN ${j.gun}   FLR ${j.flares}   CHF ${j.chaff}`, 24, H - 30);
   // status line: hover hold, ramp, gear, people aboard
   const pax = aboard(j).length, st = [];
   if (j.hold) st.push(['HOVER HOLD', AMB]); if (j.rampOpen || j.ramp < 0.3) st.push([j.rampOpen ? 'RAMP OPEN' : 'RAMP CLOSING', AMB]); st.push([j.gear ? 'GEAR DOWN' : 'GEAR UP', G]); st.push([`${pax} ABOARD`, G]);
@@ -491,7 +493,7 @@ function drawOspreyHud(j, camera, dt, me) {
       [`${key('oUp')} / ${key('oDown')}`, h > 0.5 ? 'climb / descend' : 'throttle up / down'],
       [`${key('oFwd')}${key('oLeft')}${key('oBack')}${key('oRight')}`, h > 0.5 ? 'move fwd / left / back / right' : 'nose down / roll / nose up'],
       [`mouse, ${key('oYawL')} / ${key('oYawR')}`, 'turn'], [key('oHover'), 'hover hold (stops it)'], [key('oRamp'), 'ramp up / down'],
-      [key('oOut'), 'leave seat, walk the cabin'], [`${key('oView')} / ${key('oLook')}`, 'cockpit view / look around'], [key('oFlare'), 'flares']];
+      [key('oOut'), 'leave seat, walk the cabin'], ['left click', `30 mm guns (${j.gun} rounds)`], [`${key('oFlare')} / ${key('oChaff')}`, `flares ${j.flares} / chaff ${j.chaff}`], [`${key('oView')} / ${key('oLook')}`, 'cockpit view / look around']];
     x.font = '600 13px ui-monospace, Menlo, Consolas, monospace'; const top = H / 2 - L.length * 10 - 30, lh = 19;
     x.fillStyle = 'rgba(0,0,0,0.38)'; x.shadowBlur = 0; x.fillRect(14, top - 14, 300, L.length * lh + 10); x.shadowBlur = 3;
     L.forEach(([k, t], i) => { x.fillStyle = i ? AMB : G; txt(k, 24, top + i * lh); x.fillStyle = G; txt(t, 120, top + i * lh); });

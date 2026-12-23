@@ -384,6 +384,20 @@ function buildGear() {
   add(g, box(0.02, 0.4, 0.7), 0x8d949b, 0.22, -1.32, nz); add(g, box(0.02, 0.4, 0.7), 0x8d949b, -0.22, -1.32, nz);
   return g;
 }
+// the gun pods: one each side of the lower nose on a short pylon, a rotary 30 mm gun in each (barrels out front)
+export const GUN_POD = { x: 1.02, y: -0.88, zMuzzle: -8.55 };
+function buildGuns() {
+  const g = new THREE.Group();
+  for (const s of [-1, 1]) {
+    const x = s * GUN_POD.x, y = GUN_POD.y;
+    add(g, box(0.3, 0.12, 1.3), 0x4a4f54, s * 0.86, y + 0.12, -6.4); // the pylon
+    add(g, tube(0.17, 2.0, 16), 0x5b6066, x, y, -6.75); // the pod
+    add(g, new THREE.SphereGeometry(0.17, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2).rotateX(Math.PI / 2), 0x5b6066, x, y, -5.75); // its rounded back
+    add(g, tube(0.1, 0.08, 14), 0x2b2e31, x, y, -7.78);
+    for (let i = 0; i < 7; i++) { const a = i / 7 * Math.PI * 2; add(g, tube(0.022, 0.8, 8), 0x202224, x + Math.cos(a) * 0.065, y + Math.sin(a) * 0.065, -8.15); }
+  }
+  return g;
+}
 function buildStowed() { const g = new THREE.Group(); add(g, box(0.42, 0.02, 0.8), 0x8d949b, 0, -1.215, Z(1.75)); for (const s of [-1, 1]) add(g, box(0.02, 0.62, 1.0), 0x8d949b, s * 1.71, -0.85, Z(9.7)); return g; }
 // the ramp (its hinge at the group's origin; it lies along +z) and the upper door (hinged at the top)
 function buildRamp() {
@@ -443,7 +457,7 @@ function buildMarks(team) {
 }
 
 // ---------- put together; the shapes are shared by every Osprey
-let HULL = null, CABIN = null, GEAR = null, STOW = null, CREW = null, COCK = null, NACG = {}, ROT = {}; const SIDE_PARTS = {};
+let GUNS = null, HULL = null, CABIN = null, GEAR = null, STOW = null, CREW = null, COCK = null, NACG = {}, ROT = {}; const SIDE_PARTS = {};
 export function makeV22(team) {
   const M = mats(), root = new THREE.Group(); root.rotation.order = 'YXZ';
   if (!HULL) { HULL = buildHull(); CABIN = buildCabin(); GEAR = bakeTree(buildGear(), M.solid); STOW = bakeTree(buildStowed(), M.solid); CREW = bakeTree(buildCrew(), M.solid); COCK = bakeTree(buildCockpit(), M.solidIn);
@@ -459,7 +473,8 @@ export function makeV22(team) {
   const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.38, 0.59), M.panel); panel.geometry.attributes.uv.array.forEach((v, i, a) => { if (i % 2) a[i] = 0.5 + v * 0.5; }); panel.position.set(0, 0.17, -7.012); panel.rotation.x = -0.15;
   const cdu = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 1.1), M.panel); cdu.geometry.attributes.uv.array.forEach((v, i, a) => { if (i % 2) a[i] = v * 0.5; else a[i] = v; }); cdu.rotation.x = -Math.PI / 2; cdu.position.set(0, CAB.cockFloor + 0.6, -6.55);
   body.add(sk, wg, solid, glass, new THREE.Mesh(part.marks, M.mark[team]), new THREE.Mesh(part.text, M.text[team]), lining, floor, lamps, cab, cock, panel, cdu);
-  const gearMesh = GEAR.clone(), stowed = STOW.clone(), crew = CREW.clone(); crew.visible = false; body.add(crew, stowed);
+  if (!GUNS) GUNS = bakeTree(buildGuns(), M.solid);
+  const gearMesh = GEAR.clone(), stowed = STOW.clone(), crew = CREW.clone(); crew.visible = false; body.add(crew, stowed); body.add(GUNS.clone());
   // the moving parts: nacelles (each with its rotor and the blur of it turning), the ramp and the upper door
   const nac = [], rotor = [], blur = [];
   for (const s of [-1, 1]) {

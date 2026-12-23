@@ -53,7 +53,7 @@ const GUN = { id: 'gau22', name: 'GAU-22/A 25 mm', def: { cal: '25mm', name: 'GA
 // the GAU-8/A Avenger: 30 mm, 1,010 m/s, 3,900 rounds a minute; armour-piercing with an explosive round in three
 // (combat mix: armour-piercing incendiary with every other round high-explosive incendiary)
 const GAU8 = { id: 'gau8', name: 'GAU-8/A 30 mm', def: { cal: '30mm', name: 'GAU-8/A' }, cal: { v0: 1010, drag: 0.00028, dmg: 520, pen: 4, armor: 5, loud: 3.6, tracer: 0xff7a28 }, v0: 1010, drag: 0.00028, dmg: 520, pen: 4, falloff: [0, 4000, 1], loud: 3.6, flash: 1, launcher: false, rpm: 3900, he: 2 };
-export const gunWeapon = GUN;
+export const gunWeapon = GUN, gunWeapon30 = GAU8;
 // warheads: a GBU-12 (Mk 82, 87 kg of HE), 25 and 30 mm HEI rounds, a Maverick's 136 kg blast warhead, a Hydra 70's 4.5 kg
 const GBU_WH = { r: 75, lethal: 30, dmg: 420, kind: 'rocket', big: 6, vehMul: 2.6, veh: 1400 };
 const HEI_WH = { r: 5, lethal: 1.8, dmg: 110, kind: 'gl', big: 0.55, vehMul: 0.25, veh: 0 };
@@ -71,7 +71,7 @@ export const TYPES = {
   a10: { id: 'a10', name: 'A-10C', hp: 1700, gun: 1150, flares: 240, chaff: 240, gunDef: GAU8, gunAt: [-0.06, -0.13, 7.9], st: ST10, LO: LOADOUTS10, lo: 'cas', weps: ['gun', 'agm', ...BOMBS, ...ROCKETS, 'aim9'],
     thr: 5.4, ab: 0, drag: 1.3e-4, sdrag: 0.022, rot: 52, lift: 57, l0: 28, l1: 58, e0: 18, e1: 68, eHi: 235, g: 7.3, pr: 1.95, rr: 3.1, yr: 0.95, stall: 42, land: 95, auto: 85, slow: 42, cush: 40, align: [25, 70],
     app: [115, 88, 64, 50], bombAlt: 750, patrol: 900, bound: 11, cockpit: 'model' },
-  v22: { id: 'v22', name: 'MV-22B Osprey', hp: 2600, gun: 0, flares: 60, chaff: 60, gunDef: GUN, gunAt: [0, 0, 0], st: [], LO: { troops: { name: 'Troops', st: [] } }, lo: 'troops', weps: [],
+  v22: { id: 'v22', name: 'MV-22B Osprey', hp: 2600, gun: 1150, flares: 60, chaff: 60, gunDef: GAU8, gunAt: [1.02, -0.88, 8.55], twinGun: true, st: [], LO: { troops: { name: 'Troops', st: [] } }, lo: 'troops', weps: [],
     thr: 0, ab: 0, drag: 1e-4, sdrag: 0, rot: 999, lift: 999, l0: 30, l1: 60, e0: 10, e1: 60, eHi: 200, g: 3, pr: 0.6, rr: 1.3, yr: 0.4, stall: 45, land: 30, auto: 70, slow: 40, cush: 10, align: [30, 70],
     app: [60, 40, 20, 10], bombAlt: 300, patrol: 300, bound: 14, cockpit: 'model', tilt: true },
 };
@@ -325,7 +325,7 @@ function gunStep(j, dt, trigger) {
   while (j.gunT <= 0 && j.gun > 0) {
     j.gunT += 60 / W.rpm; j.gun--; j.gunN++; n++;
     // F-35A: the gun sits left of the cockpit, a hair below the nose line. A-10C: under the nose. 6 mrad of dispersion
-    const o = new THREE.Vector3(j.x, j.y, j.z).addScaledVector(right, ga).addScaledVector(up, gb).addScaledVector(fwd, gc).addScaledVector(j.vel, dt * 0.5);
+    const o = new THREE.Vector3(j.x, j.y, j.z).addScaledVector(right, j.spec.twinGun && j.gunN % 2 ? -ga : ga).addScaledVector(up, gb).addScaledVector(fwd, gc).addScaledVector(j.vel, dt * 0.5);
     const d = fwd.clone().addScaledVector(right, (Math.random() - .5) * 0.012).addScaledVector(up, (Math.random() - .5) * 0.012 + 0.006).normalize();
     // the shell leaves at the jet's speed plus its own
     const sp = j.vel.length(); fireBullet(j.pilot, o, d.multiplyScalar(1).addScaledVector(j.vel, 1 / W.v0).normalize(), sp > 1 ? { ...W, v0: W.v0 + sp * 0.9 } : W, { tracer: j.gunN % 3 === 0, he: j.gunN % W.he === 0 });
@@ -674,7 +674,7 @@ export function updateJets(dt) {
     } else if (j.net) { follow(j, dt); if (j.spec.tilt) { syncEuler(j); j.nac += Math.max(-8 * dt, Math.min(8 * dt, (j.nacNet ?? j.nac) - j.nac)); } }
     else if (!j.onGround) { j.x += j.vel.x * dt; j.y += j.vel.y * dt; j.z += j.vel.z * dt; }
     j.idleT = j.pilot ? 0 : (j.idleT || 0) + dt;
-    if (!client) { if (!j.spec.tilt) lockStep(j, dt); if (j.rearmT > 0 && (j.rearmT -= dt) <= 0) finishRearm(j); }
+    if (!client) { if (!j.spec.tilt) lockStep(j, dt); else if (j.rearmT <= 0 && (j.gun < j.spec.gun || j.flares < j.spec.flares || j.chaff < j.spec.chaff) && canRearm(j)) { startRearm(j, 'troops'); if (j.pilot?.isPlayer) jcfg.msg?.('On your airfield: rearming the guns, flares and chaff (10 s)', 2); } if (j.rearmT > 0 && (j.rearmT -= dt) <= 0) finishRearm(j); }
     else if (mine && !j.spec.tilt) lockStep(j, dt);
     place(j); poseCrew(j); if (j.spec.tilt) { if (!sim) j.turn += j.rpm * (j.nac > 45 ? 41.6 : 34.9) * dt; poseTilt(j, dt); }
     // engine and cannon sound
@@ -683,7 +683,7 @@ export function updateJets(dt) {
     if (j.spec.tilt) { const on = j.rpm > 0.02 && j.alive; if (on && !j.voice) j.voice = ospreyVoice(); if (j.voice) { if (on) { const f = fwdOf(j); j.voice.update(j.rpm, j.coll || 0, j.nac, { x: j.x, y: j.y, z: j.z }, (!!mine && jetEars.cockpit) || me?.p?.ob?.j === j, { vx: j.vel.x, vy: j.vel.y, vz: j.vel.z, fx: f.x, fy: f.y, fz: f.z, sp: j.vel.length(), me: !!mine }); } else { j.voice.stop(); j.voice = null; } } }
     else if (j.pilot || j.throttle > 0.05) { if (!j.voice) { j.voice = jetVoice(j.type, !!j.coldStart); j.coldStart = false; } const f = fwdOf(j); j.voice?.update(Math.max(0.15, j.throttle), j.spec.ab && j.throttle > 0.95 ? 1 : 0, mine ? 0.55 : 1, { x: j.x, y: j.y, z: j.z }, !!mine && jetEars.cockpit, { vx: j.vel.x, vy: j.vel.y, vz: j.vel.z, fx: f.x, fy: f.y, fz: f.z, sp: j.vel.length(), me: !!mine }); }
     else if (j.voice) { j.voice.stop(j.alive && j.onGround); j.voice = null; }
-    if (j.firing || j.cvoice) { if (!j.cvoice) j.cvoice = cannonVoice(j.type); j.cvoice?.set(j.firing, Math.min(1, 900 / (200 + d)), { x: j.x, y: j.y, z: j.z }, !!mine); }
+    if (j.firing || j.cvoice) { if (!j.cvoice) j.cvoice = cannonVoice(j.spec.gunDef === GAU8 ? 'a10' : j.type); j.cvoice?.set(j.firing, Math.min(1, 900 / (200 + d)), { x: j.x, y: j.y, z: j.z }, !!mine); }
     if (j.hp < (j.spec.tilt ? 700 : 450) && Math.random() < dt * 12) puff(j.x, j.y, j.z + 0, j.hp < 200 ? 0x1e1c1a : 0x55504a, 1.4, 3, 0, 0.5, 0);
   }
   if (!client) {

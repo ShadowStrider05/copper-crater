@@ -259,6 +259,9 @@ export function fireRampGun(j, shooter, trigger) {
   puff(o.x + d.x * 0.3, o.y + d.y * 0.3, o.z + d.z * 0.3, 0xffc070, 0.45, 0.05, 0, 0, 0, true, 0.6);
   return true;
 }
+// sit in a troop seat / get up into the aisle (someone aboard)
+export function sitDown(a, i) { const o = a.p.ob, st = CAB.seats[i]; if (!o || !st) return; o.seat = i; o.sat = true; o.gun = false; o.vx = o.vz = 0; o.x = st.x; o.z = st.z; o.y = CAB.floor; a.p.stance = 'crouch'; a.p.yaw = o.j.yawA + (st.side > 0 ? Math.PI / 2 : -Math.PI / 2); a.p.pitch = -0.05; }
+export function standUp(a) { const o = a.p.ob; if (!o) return; const st = CAB.seats[o.seat]; o.sat = false; o.seat = null; a.p.stance = 'stand'; if (st) { o.x = Math.sign(st.x) * 0.3; o.z = st.z; } }
 // take the gun / let it go (someone aboard, standing near it)
 export function manGun(a, on) { const o = a.p.ob; if (!o) return; o.gun = !!on; o.sat = false; o.seat = null; a.p.stance = on ? 'crouch' : 'stand'; if (on) { o.x = RG.x; o.z = RG.stand; o.vx = o.vz = 0; a.p.yaw = o.j.yawA + Math.PI; a.p.pitch = -0.3; } }
 
@@ -326,7 +329,15 @@ export function cabinWalk(a, inp, dt) {
 export function cabinUse(a) {
   const o = a.p.ob; if (!o) return null; const j = o.j;
   if (o.gun) return { k: 'ungun', text: 'leave the ramp gun' };
-  if (Math.hypot(o.x - RG.x, o.z - RG.stand) < 0.6) { const g = rgGunner(j); return g ? { k: 'busy', text: `${g.name} is on the ramp gun` } : { k: 'gun', text: 'man the ramp gun' }; }
+  if (o.sat) return { k: 'stand', text: 'stand up' };
+  if (Math.hypot(o.x - RG.x, o.z - RG.stand) < 0.55) { const g = rgGunner(j); return g ? { k: 'busy', text: `${g.name} is on the ramp gun` } : { k: 'gun', text: 'man the ramp gun' }; }
+  if (Math.hypot(o.x - CAB.btn.x, o.z - CAB.btn.z) < 0.5) return { k: 'ramp', text: j.rampOpen ? 'raise the ramp' : 'lower the ramp' };
+  if (j.onGround && o.x > 0.1 && Math.abs(o.z - CAB.door.z) < 0.3) return { k: 'door', text: 'get out by the crew door' };
+  if (Math.abs(o.x) > 0.12) { // a troop seat beside you (step toward it), if nobody has it
+    const taken = new Set(aboard(j).filter(q => q.p.ob !== o).map(q => q.p.ob.seat));
+    let best = -1, bd = 0.65; CAB.seats.forEach((st, i) => { const d = Math.hypot(o.x - st.x, o.z - st.z); if (Math.sign(st.x) === Math.sign(o.x) && d < bd && !taken.has(i)) { bd = d; best = i; } });
+    if (best >= 0) return { k: 'sit', i: best, text: 'sit down' };
+  }
   if (Math.hypot(o.x - CAB.btn.x, o.z - CAB.btn.z) < 0.95) return { k: 'ramp', text: j.rampOpen ? 'raise the ramp' : 'lower the ramp' };
   if (Math.hypot(o.x - CAB.pilot.x, o.z - (CAB.pilot.z + 0.5)) < 0.75 || (o.z < -5.5 && Math.abs(o.x) < 0.35)) return j.pilot ? { k: 'busy', text: `${j.pilot.name} is flying` } : { k: 'seat', text: 'take the pilot\'s seat' };
   if (j.onGround && o.z > CAB.door.z - 0.6 && o.z < CAB.door.z + 0.6 && o.x > 0.1) return { k: 'door', text: 'get out by the crew door' };
@@ -429,7 +440,7 @@ export function updateAboard() {
     const o = a.p.ob; if (!o) continue;
     if (!a.alive || !o.j.alive || !jets.includes(o.j)) { a.p.ob = null; continue; }
     if (o.gun) { o.x = RG.x; o.z = RG.stand; o.y = CAB.floor; }
-    else if (o.sat && o.seat !== null && o.seat !== undefined) { const st = CAB.seats[o.seat]; if (st) { o.x = st.x; o.z = st.z; o.y = CAB.floor; a.p.yaw = o.j.yawA + (st.side > 0 ? Math.PI / 2 : -Math.PI / 2); } }
+    else if (o.sat && o.seat !== null && o.seat !== undefined) { const st = CAB.seats[o.seat]; if (st) { o.x = st.x; o.z = st.z; o.y = CAB.floor; if (a.ai) a.p.yaw = o.j.yawA + (st.side > 0 ? Math.PI / 2 : -Math.PI / 2); } }
     obWorld(a);
   }
 }

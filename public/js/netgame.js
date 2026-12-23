@@ -17,7 +17,7 @@ import { KIT_SLOTS } from './supplies.js';
 import { sfx } from './audio.js';
 import { SH as STRUCT, eventLog, applyEvent, applyLog } from './structs.js';
 import { puff, explosionFx, bombFx } from './fx.js';
-import { packJets, packShots, applyJets, jetState, applyJetState, jetMsg, gunWeapon, setFieldTeams, jets } from './aircraft.js';
+import { packJets, packShots, applyJets, jetState, applyJetState, jetMsg, gunWeapon, gunWeapon30, setFieldTeams, jets } from './aircraft.js';
 import { obWorld } from './osprey.js';
 import { openHost, joinHost, PROTO } from './net.js';
 import { vehicles, packVehicle, vehicleById, spawnVehicle, forceId, enterSeat, leaveSeat, switchSeat, destroy, removeVehicle, useCargo, rearmFrom } from './vehicles.js';
@@ -453,8 +453,8 @@ function snapshot(m) {
   // other people's shots: fly them here too, for tracers, impacts and cracks
   for (const s of m.S || []) {
     const a = puppets.get(s[0]); if (!a) continue;
-    const w = s[7] === 9 ? a.veh?.v.mg.w : s[7] === 8 ? a.p.ob?.j?.rgW : s[7] >= 10 ? gunWeapon : a.weps[s[7] | 0]; if (!w || w.launcher) continue;
-    if (s[7] >= 10) { const o = V([s[1], s[2], s[3]]), d = unit([s[4], s[5], s[6]]); if (d) fireBullet(a, o, d, w, { tracer: !!s[8], he: s[7] === 11 }); continue; }
+    const w = s[7] === 9 ? a.veh?.v.mg.w : s[7] === 8 ? a.p.ob?.j?.rgW : s[7] >= 12 ? gunWeapon30 : s[7] >= 10 ? gunWeapon : a.weps[s[7] | 0]; if (!w || w.launcher) continue;
+    if (s[7] >= 10) { const o = V([s[1], s[2], s[3]]), d = unit([s[4], s[5], s[6]]); if (d) fireBullet(a, o, d, w, { tracer: !!s[8], he: s[7] === 11 || s[7] === 13 }); continue; }
     const o = V([s[1], s[2], s[3]]), d = unit([s[4], s[5], s[6]]); if (!d) continue;
     fireBullet(a, o, d, w, { tracer: !!s[8] }); a.fireT = 0.7;
     if (w.flash > 0.2) { const z = o.clone().addScaledVector(d, 0.4); puff(z.x, z.y, z.z, 0xffc070, 0.35 * w.flash, 0.06, 0, 0, 0, true, 0.5); }
@@ -584,9 +584,9 @@ function installHooks() {
   bhooks.onHit = (...args) => { if (NETF.client) return; origOnHit?.(...args); const [s, , zone, killed] = args; if (NET.role === 'host' && s?.remote) send(s.remote, { t: 'hit', z: zone, k: killed ? 1 : 0 }); };
   bhooks.onFire = (s, o, d, w, opts) => {
     if (!s) return;
-    if (w.id === 'gau22') {
+    if (w.id === 'gau22' || w.id === 'gau8') { // the jets' cannon (and the Osprey's 30 mm pods): the A-10's 30 mm sent as 12/13
       if (NET.role === 'client' && s === ME) NET.peer.send({ t: 'jet', a: 'gun', o: arr(o), d: arr(d), he: opts?.he ? 1 : 0, tr: opts?.tracer ? 1 : 0 }, false);
-      else if (NET.role === 'host' && NET.peers.length) shotQ.push([s.id, r3(o.x), r3(o.y), r3(o.z), r3(d.x), r3(d.y), r3(d.z), opts?.he ? 11 : 10, opts?.tracer ? 1 : 0]);
+      else if (NET.role === 'host' && NET.peers.length) shotQ.push([s.id, r3(o.x), r3(o.y), r3(o.z), r3(d.x), r3(d.y), r3(d.z), (w.id === 'gau8' ? 12 : 10) + (opts?.he ? 1 : 0), opts?.tracer ? 1 : 0]);
       return;
     }
     const slot = w === s.veh?.v.mg.w ? 9 : w === s.p?.ob?.j?.rgW ? 8 : s.weps.indexOf(w);
