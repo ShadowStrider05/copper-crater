@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { scene } from './world.js';
 import { heightAt, WATER } from './terrain.js';
 import { dropChaff, jets, shots, SEL, count, locked, gunLead, instructor, leaveJet, dropFlares, startRearm, canRearm, LOADOUTS, bombSolution, groundHit, agl, fireMissile, dropBomb, jcfg, pilotGun, onOwnField, fieldOf } from './aircraft.js';
-import { sfx } from './audio.js';
+import { sfx, jetEars } from './audio.js';
 import { actors } from './actors.js';
 import { vehicles } from './vehicles.js';
 
@@ -170,6 +170,7 @@ export function jetCamera(j, camera, P, dt, baseFov) {
   }
   if (VIEW.zoomed && !VIEW.pod) fov = fov / 2.6;
   // in the cockpit the photo is the jet (wings and fins included): our own model would poke through it
+  jetEars.cockpit = !!(VIEW.cockpit || VIEW.pod); // the chase view hears the jet from outside
   const hide = VIEW.cockpit && !VIEW.pod;
   if (hide && VIEW.hidden !== j) { if (VIEW.hidden) VIEW.hidden.root.visible = true; j.root.visible = false; VIEW.hidden = j; }
   if (!hide && VIEW.hidden) { VIEW.hidden.root.visible = true; VIEW.hidden = null; }

@@ -188,12 +188,18 @@ async function loadSamples() {
 export function setVolume(v) { audio.volume = v; if (master) master.gain.value = v; }
 
 // ---------------- the space around the listener: indoors? where are the hills and walls?
-const LIS = { x: 0, y: 0, z: 0, yaw: 0 };
+const LIS = { x: 0, y: 0, z: 0, yaw: 0, vx: 0, vy: 0, vz: 0 };
 let refl = 0.5;
 // how quickly a gunshot's own echo dies away here (0 = let it ring out in full)
 const tailFade = (d = 0) => refl > 0.72 ? 0 : 0.1 + refl * 1.1 + Math.min(0.4, d / 900);
 export const reflectivity = () => refl;
 export function setListener(x, y, z, yaw, dt) {
+  // how fast the listener is moving (a jump of hundreds of metres in a frame is a respawn or a seat change, not speed)
+  if (dt > 0.001) {
+    let vx = (x - LIS.x) / dt, vy = (y - LIS.y) / dt, vz = (z - LIS.z) / dt;
+    if (vx * vx + vy * vy + vz * vz > 700 * 700) vx = vy = vz = 0;
+    const k = Math.min(1, dt * 6); LIS.vx += (vx - LIS.vx) * k; LIS.vy += (vy - LIS.vy) * k; LIS.vz += (vz - LIS.vz) * k;
+  }
   LIS.x = x; LIS.y = y; LIS.z = z; LIS.yaw = yaw;
   if (!ctx || (envT -= dt) > 0) return;
   envT = 1.2;
@@ -510,37 +516,92 @@ export function engineVoice() {
     stop() { if (dead) return; dead = true; const t = ctx.currentTime; g.gain.setTargetAtTime(0, t, 0.1); rg.gain.setTargetAtTime(0, t, 0.1); setTimeout(() => { for (const o of [o1, o2, o3, rs]) try { o.stop(); } catch {} }, 600); },
   };
 }
-// a jet engine: turbine whine over a broad roar; afterburner adds a deep rumble. Positioned like the 4x4's engine.
+// a jet engine: turbine whine over a broad roar; afterburner adds a deep rumble and a crackle. Positioned like the 4x4's engine.
 function panned(g) { if (!ctx.createPanner) { g.connect(master); return null; } const pan = ctx.createPanner(); pan.panningModel = 'HRTF'; pan.distanceModel = 'linear'; pan.rolloffFactor = 0; g.connect(pan); pan.connect(master); return pan; }
 function placePan(pan, at, t) { if (!pan || !at) return; const d = localDir(at); if (pan.positionX) { pan.positionX.setTargetAtTime(d.x, t, 0.05); pan.positionY.setTargetAtTime(d.y, t, 0.05); pan.positionZ.setTargetAtTime(d.z, t, 0.05); } else pan.setPosition(d.x, d.y, d.z); }
+// the camera is in the cockpit (the engine heard through the airframe) or outside it (the chase view)
+export const jetEars = { cockpit: true };
+const C_AIR = 343;
+// afterburner crackle: sparse, uneven pops, made once and looped
+let crackleBuf = null;
+function crackle() {
+  if (crackleBuf) return crackleBuf;
+  const sr = ctx.sampleRate, n = sr * 2, b = ctx.createBuffer(1, n, sr), d = b.getChannelData(0), r = rand(7);
+  for (let i = 0; i < n;) { const amp = 0.3 + Math.abs(r()) * 0.7, len = 20 + ((Math.abs(r()) * 60) | 0); for (let k = 0; k < len && i + k < n; k++) d[i + k] += amp * r() * Math.exp(-k / (len * 0.3)); i += (sr / 70) * (0.2 + Math.abs(r()) * 1.6) | 0; }
+  return (crackleBuf = b);
+}
 export function jetVoice() {
   if (!ctx) return null;
+  // g: the engine; air: what the air between the jet and you does to it (highs die away with distance)
   const g = ctx.createGain(); g.gain.value = 0;
+  const air = ctx.createBiquadFilter(); air.type = 'lowpass'; air.frequency.value = 18000; air.Q.value = 0.5; g.connect(air);
   const wh = ctx.createOscillator(); wh.type = 'sawtooth'; const wf = ctx.createBiquadFilter(); wf.type = 'bandpass'; wf.Q.value = 6; const wg = ctx.createGain(); wg.gain.value = 0.12;
   wh.connect(wf); wf.connect(wg); wg.connect(g);
   const rs = ctx.createBufferSource(); rs.buffer = noiseBuf; rs.loop = true; const rf = ctx.createBiquadFilter(); rf.type = 'lowpass'; rf.frequency.value = 600; const rg = ctx.createGain(); rg.gain.value = 0.9;
   rs.connect(rf); rf.connect(rg); rg.connect(g);
   const lo = ctx.createOscillator(); lo.type = 'triangle'; lo.frequency.value = 38; const lg = ctx.createGain(); lg.gain.value = 0; lo.connect(lg); lg.connect(g);
-  const pan = panned(g); const send = ctx.createGain(); send.gain.value = 0.2; g.connect(send); send.connect(echoIn);
-  wh.start(); rs.start(); lo.start();
+  // afterburner crackle, mostly heard from behind and outside
+  const cs = ctx.createBufferSource(); cs.buffer = crackle(); cs.loop = true; const cf = ctx.createBiquadFilter(); cf.type = 'bandpass'; cf.frequency.value = 1300; cf.Q.value = 0.7; const cg = ctx.createGain(); cg.gain.value = 0;
+  cs.connect(cf); cf.connect(cg); cg.connect(g);
+  // rushing air: over the canopy in the cockpit, a tearing whoosh outside when one goes low and fast past you
+  const as = ctx.createBufferSource(); as.buffer = noiseBuf; as.loop = true; const af = ctx.createBiquadFilter(); af.type = 'bandpass'; af.Q.value = 0.6; af.frequency.value = 900; const ag = ctx.createGain(); ag.gain.value = 0;
+  as.connect(af); af.connect(ag); ag.connect(air);
+  const pan = panned(air); const send = ctx.createGain(); send.gain.value = 0.2; air.connect(send); send.connect(echoIn);
+  wh.start(); rs.start(); lo.start(); cs.start(ctx.currentTime, Math.random() * 1.5); as.start(ctx.currentTime, Math.random());
   // the recordings (when they've loaded): the engine loop, and a roar on top for power and afterburner
   const rec = [];
   const layer = (k) => { const b = one(k); if (!b) return null; const src = ctx.createBufferSource(); src.buffer = b; src.loop = true; src.loopStart = 0.06; src.loopEnd = b.duration - 0.06; const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 18000; const lg = ctx.createGain(); lg.gain.value = 0; src.connect(f); f.connect(lg); lg.connect(g); src.start(ctx.currentTime, Math.random() * (b.duration - 1)); const L = { src, f, g: lg }; rec.push(L); return L; };
   const loopL = layer('jet_loop'), roarL = layer('jet_roar');
   if (loopL) { wg.gain.value = 0.03; rg.gain.value = 0.25; }
-  let dead = false;
+  // where the jet has been: sound left it a moment ago, so you hear it where it was, not where it is
+  const hist = []; let dead = false, lastT = ctx.currentTime, spool = 0, burner = 0, abWas = false, wasInside = null;
   return {
-    update(rpm, ab, vol, at, inside) {
-      if (dead) return; const t = ctx.currentTime;
-      if (loopL) { loopL.src.playbackRate.setTargetAtTime(0.75 + rpm * 0.45, t, 0.4); loopL.g.gain.setTargetAtTime(1.6 * (0.5 + rpm * 0.5), t, 0.3); loopL.f.frequency.setTargetAtTime(inside ? 1200 : 16000, t, 0.2); }
-      if (roarL) { roarL.src.playbackRate.setTargetAtTime(0.85 + rpm * 0.2, t, 0.4); roarL.g.gain.setTargetAtTime(1.4 * (rpm * 0.6 + ab * 0.9), t, 0.3); roarL.f.frequency.setTargetAtTime(inside ? 700 : 14000, t, 0.2); }
-      wh.frequency.setTargetAtTime(700 + rpm * 2400, t, 0.3); wf.frequency.setTargetAtTime(1400 + rpm * 4200, t, 0.3);
-      rf.frequency.setTargetAtTime(inside ? 300 + rpm * 500 : 500 + rpm * 1600 + ab * 1800, t, 0.3);
-      lg.gain.setTargetAtTime(ab * 0.35, t, 0.3);
-      g.gain.setTargetAtTime(vol * (0.05 + rpm * 0.12 + ab * 0.12), t, 0.2);
-      placePan(pan, inside ? null : at, t);
+    // rpm 0..1, ab 0/1, vol (before distance), at = where the jet is, inside = you're in its cockpit,
+    // info = { vx, vy, vz (velocity), fx, fy, fz (nose direction), sp (airspeed), me (it's your own jet) }
+    update(rpm, ab, vol, at, inside, info) {
+      if (dead) return; const t = ctx.currentTime, dt = Math.min(0.25, Math.max(0, t - lastT)); lastT = t;
+      // turbines take a moment to wind up, and a little longer to wind down
+      spool = wasInside === null ? rpm : spool + (rpm - spool) * Math.min(1, dt * (rpm > spool ? 1.1 : 0.7));
+      burner += ((ab ? 1 : 0) - burner) * Math.min(1, dt * 4);
+      let src = at, dop = 1, dist = 0, front = 0.5, rear = 0.5;
+      if (at && info && !info.me && !inside) {
+        hist.push({ t, x: at.x, y: at.y, z: at.z, vx: info.vx, vy: info.vy, vz: info.vz, fx: info.fx, fy: info.fy, fz: info.fz });
+        while (hist.length > 2 && t - hist[1].t > 14) hist.shift();
+        // the newest place whose sound has had time to reach you
+        let e = hist[0];
+        for (let i = hist.length - 1; i >= 0; i--) { const h = hist[i]; if ((t - h.t) * C_AIR >= Math.hypot(h.x - LIS.x, h.y - LIS.y, h.z - LIS.z)) { e = h; break; } }
+        src = e; dist = Math.hypot(e.x - LIS.x, e.y - LIS.y, e.z - LIS.z) || 1;
+        const ux = (LIS.x - e.x) / dist, uy = (LIS.y - e.y) / dist, uz = (LIS.z - e.z) / dist;
+        // Doppler: higher coming in, lower going away (your own speed counts too)
+        const vs = e.vx * ux + e.vy * uy + e.vz * uz, vl = LIS.vx * ux + LIS.vy * uy + LIS.vz * uz;
+        dop = Math.max(0.6, Math.min(1.5, (C_AIR - vl) / Math.max(40, C_AIR - vs))); // kept within a range that still sounds like an engine
+        // the intake whine carries forward, the exhaust roar backward
+        const c = e.fx * ux + e.fy * uy + e.fz * uz; front = Math.max(0, c); rear = Math.max(0, Math.min(1, (0.2 - c) / 1.2));
+      } else if (at) { hist.length = 0; dist = Math.hypot(at.x - LIS.x, at.y - LIS.y, at.z - LIS.z); }
+      const near = inside ? 1 : Math.min(1, 500 / (120 + dist)), fw = 0.6 + 0.8 * front, bk = 0.6 + 0.8 * rear, tc = inside === wasInside ? 0.08 : 0.01;
+      wasInside = inside;
+      if (loopL) { loopL.src.playbackRate.setTargetAtTime((0.75 + spool * 0.45) * dop, t, tc); loopL.g.gain.setTargetAtTime(1.6 * (0.5 + spool * 0.5) * (inside ? 1 : 0.5 + 0.5 * fw), t, 0.2); loopL.f.frequency.setTargetAtTime(inside ? 1200 : 16000, t, 0.2); }
+      if (roarL) { roarL.src.playbackRate.setTargetAtTime((0.85 + spool * 0.2) * dop, t, tc); roarL.g.gain.setTargetAtTime(1.4 * (spool * 0.6 + burner * 0.9) * (inside ? 1 : bk), t, 0.2); roarL.f.frequency.setTargetAtTime(inside ? 700 : 14000, t, 0.2); }
+      wh.frequency.setTargetAtTime((700 + spool * 2400) * dop, t, tc); wf.frequency.setTargetAtTime((1400 + spool * 4200) * dop, t, tc);
+      wg.gain.setTargetAtTime((loopL ? 0.03 : 0.12) * (inside ? 0.6 : fw), t, 0.2);
+      rf.frequency.setTargetAtTime(inside ? 300 + spool * 500 : (500 + spool * 1600 + burner * 1800) * dop, t, tc);
+      rg.gain.setTargetAtTime((loopL ? 0.25 : 0.9) * (inside ? 1 : bk), t, 0.2);
+      lo.frequency.setTargetAtTime(38 * dop, t, tc);
+      lg.gain.setTargetAtTime(burner * (inside ? 0.5 : 0.35 * bk), t, 0.2);
+      cg.gain.setTargetAtTime(burner * (inside ? 0.06 : 0.25 + 0.6 * rear), t, 0.15);
+      // lighting the afterburner: a deep thump you feel
+      if (ab && !abWas && spool > 0.5) noise(t, 0.6, 70, 0.8, inside ? 1.2 : 1.8 * bk, 'lowpass', g, 0.01, 35);
+      abWas = !!ab;
+      g.gain.setTargetAtTime(vol * near * (0.05 + spool * 0.12 + burner * 0.12), t, 0.2);
+      // the air takes the top off with distance: a far jet is a rumble
+      air.frequency.setTargetAtTime(inside ? 18000 : Math.max(900, 18000 * 260 / (260 + dist)), t, 0.15);
+      const s = Math.min(1, (info?.sp || 0) / 280);
+      af.frequency.setTargetAtTime(inside ? 700 + s * 1400 : (600 + s * 1600) * dop, t, 0.2);
+      ag.gain.setTargetAtTime(vol * (inside ? 0.03 + 0.22 * s * s : 0.5 * s * s * Math.max(0, 1 - dist / 450)), t, 0.2);
+      if (inside) { if (pan) placePan(pan, { x: LIS.x + Math.sin(LIS.yaw) * -1, y: LIS.y, z: LIS.z - Math.cos(LIS.yaw) }, t); }
+      else placePan(pan, src, t);
     },
-    stop() { if (dead) return; dead = true; const t = ctx.currentTime; g.gain.setTargetAtTime(0, t, 0.3); setTimeout(() => { for (const o of [wh, rs, lo, ...rec.map(r => r.src)]) try { o.stop(); } catch {} }, 1500); },
+    stop() { if (dead) return; dead = true; const t = ctx.currentTime; g.gain.setTargetAtTime(0, t, 0.3); ag.gain.setTargetAtTime(0, t, 0.3); setTimeout(() => { for (const o of [wh, rs, lo, cs, as, ...rec.map(r => r.src)]) try { o.stop(); } catch {} }, 1500); },
   };
 }
 // a rotary cannon: a 55 Hz buzz-saw with a crackle on top
