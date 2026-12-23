@@ -5,11 +5,12 @@
 // thousands of storeys here would be far too heavy merged into the general prop batches.
 import { heightAt, townEdge, TOWN_H, riverZ, rng, roads, PAVE, fbm } from './terrain.js';
 import { addBox, addCyl } from './collide.js';
+import { bldBegin, bldEnd } from './structs.js';
 
 export const CITY = { lines: null, blocks: [], segs: [], gates: [], bridges: [], quays: [], lamps: [], rails: [], marks: [], walks: [], yards: [], districts: [], areas: [], misc: [] };
 export const BUILDINGS = [];
 // the building-damage system plugs in here: begin({ kind, fl, floors, hide }) returns its record, end() closes it
-export const BLD = { begin: null, end: null };
+export const BLD = { begin: bldBegin, end: bldEnd };
 // citydraw.js plugs in here so a building can be left out of (or put back into) its cell's drawing
 export const CITYDRAW = { hide: null };
 

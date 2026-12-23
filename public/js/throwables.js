@@ -3,7 +3,8 @@ import * as THREE from 'three';
 import { scene } from './world.js';
 import { heightAt, normalAt, surfaceAt } from './terrain.js';
 import { segment } from './collide.js';
-import { actors, damage, chestPos, blastBodies } from './actors.js';
+import { actors, damage, chestPos, blastBodies, NETF } from './actors.js';
+import { structBlast, SH } from './structs.js';
 import { explosionFx, smokeCloud, puff } from './fx.js';
 import { VEH } from './hitreg.js';
 import { aiCfg } from './ai.js';
@@ -66,6 +67,8 @@ function blast(n) {
   if (big > 0) { explosionFx(x, y, z, big, handFrag ? 'frag' : ''); sfx('boom', { x, y, z, big, kind: kind === 'tbx' ? 'vehicle' : n.kind || 'frag' }); }
   if (kind === 'tbx') { for (let k = 0; k < 3; k++) explosionFx(x + (Math.random() - .5) * 6, y + 1 + Math.random() * 2, z + (Math.random() - .5) * 6, 1.6); }
   VEH.blast?.(x, y, z, R, D, n.owner, n.kind || 'frag', n.hitVeh || null, W);
+  // buildings: walls and floors break (the host decides; joiners get the result)
+  if (!NETF.client) { crushBy = { owner: n.owner, wname: n.wname }; structBlast(x, y, z, R, D, kind, handFrag); }
   blastBodies(x, y, z, Math.min(R, 14), D, L || 4);
   if (handFrag) { fragGrenade(n, x, y, z, room); thooks.onBlast?.(x, y, z, 8, n.owner); return; }
   for (const a of actors) {
@@ -87,6 +90,17 @@ function blast(n) {
   thooks.onBlast?.(x, y, z, R, n.owner);
 }
 
+// people under a falling building: a piece landing on them hurts, a storey landing on them kills
+let crushBy = null;
+SH.onCrush = (b, fell) => {
+  if (NETF.client) return;
+  for (const a of actors) {
+    if (!a.alive || a.jet || a.p.x < b.x0 - 1 || a.p.x > b.x1 + 1 || a.p.z < b.z0 - 1 || a.p.z > b.z1 + 1) continue;
+    let w = 0; for (const c of fell) if (c.y0 > a.p.y + 0.3 && a.p.x > c.x0 - 0.5 && a.p.x < c.x1 + 0.5 && a.p.z > c.z0 - 0.5 && a.p.z < c.z1 + 0.5) w += (c.x1 - c.x0) * (c.y1 - c.y0) * (c.z1 - c.z0);
+    if (w < 0.05) continue;
+    damage(a, { zone: 'chest', dmg: Math.min(400, 40 + w * 160), explosive: true, attacker: crushBy?.owner || null, weapon: 'Falling building', dist: 0, dir: { x: 0, y: -1, z: 0 }, x: a.p.x, y: a.p.y + 1.2, z: a.p.z });
+  }
+};
 // A fragmentation grenade (M67 / F1 class): deadly within ~5 m, casualties to ~15 m, stray pieces further.
 // Each person is hit by a random number of fragments: many up close, gaps opening up with distance.
 // Lying flat shrinks what they can hit; solid cover between stops them; a closed room bounces them around.

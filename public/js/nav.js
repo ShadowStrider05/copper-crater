@@ -1,7 +1,7 @@
 // AI navigation: a coarse 4 m grid over the whole valley (slopes, water, cliffs) and a fine 1 m grid
 // around the current fight (walls, doors, windows, trees, rocks). A* with path smoothing on either.
 import { heightAt, normalAt, WATER, PLAYX, PLAYZ } from './terrain.js';
-import { boxes, cyls } from './collide.js';
+import { boxes, cyls, near } from './collide.js';
 
 function makeGrid(x0, z0, w, h, cs) { return { x0, z0, w, h, cs, cost: new Uint8Array(w * h) }; }
 // the 10 km map uses 6 m cells to keep the grid (and the search buffers) the same size, the 20 km map 12 m cells
@@ -34,9 +34,10 @@ export function buildNav() {
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const x = G.x0 + (i + 0.5) * G.cs, z = G.z0 + (j + 0.5) * G.cs; if (b.y1 - heightAt(x, z) > 1.5 && b.y0 < heightAt(x, z) + 1) G.cost[i + j * G.w] = 0; }
   }
 }
-function rasterBox(G, b, ag) {
-  const i0 = Math.max(0, Math.floor((b.x0 - ag - G.x0) / G.cs)), i1 = Math.min(G.w - 1, Math.floor((b.x1 + ag - G.x0) / G.cs));
-  const j0 = Math.max(0, Math.floor((b.z0 - ag - G.z0) / G.cs)), j1 = Math.min(G.h - 1, Math.floor((b.z1 + ag - G.z0) / G.cs));
+function rasterBox(G, b, ag, R) {
+  let i0 = Math.max(0, Math.floor((b.x0 - ag - G.x0) / G.cs)), i1 = Math.min(G.w - 1, Math.floor((b.x1 + ag - G.x0) / G.cs));
+  let j0 = Math.max(0, Math.floor((b.z0 - ag - G.z0) / G.cs)), j1 = Math.min(G.h - 1, Math.floor((b.z1 + ag - G.z0) / G.cs));
+  if (R) { i0 = Math.max(i0, R[0]); i1 = Math.min(i1, R[1]); j0 = Math.max(j0, R[2]); j1 = Math.min(j1, R[3]); }
   for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
     const x = G.x0 + (i + 0.5) * G.cs, z = G.z0 + (j + 0.5) * G.cs;
     const g = heightAt(x, z), top = b.y1 - g, k = i + j * G.w;
@@ -48,6 +49,28 @@ function rasterBox(G, b, ag) {
     if (b.y0 > g + 1.75 || top < 0.5) continue;
     if (G.cs === 1 && top <= 1.3 && !b.noClimb && b.y0 < g + 0.6) { if (G.cost[k]) G.cost[k] = Math.max(G.cost[k], 6); }
     else G.cost[k] = 0;
+  }
+}
+// a building broke: work out the grid cells over that area again from what stands there now
+export function patchNav(x0, z0, x1, z1) {
+  for (const G of [COARSE, FINE]) {
+    if (!G) continue;
+    const R = [Math.max(0, Math.floor((x0 - G.x0) / G.cs)), Math.min(G.w - 1, Math.floor((x1 - G.x0) / G.cs)), Math.max(0, Math.floor((z0 - G.z0) / G.cs)), Math.min(G.h - 1, Math.floor((z1 - G.z0) / G.cs))];
+    if (R[0] > R[1] || R[2] > R[3]) continue;
+    for (let j = R[2]; j <= R[3]; j++) for (let i = R[0]; i <= R[1]; i++) G.cost[i + j * G.w] = terrainCost(G.x0 + (i + 0.5) * G.cs, G.z0 + (j + 0.5) * G.cs);
+    const p = G.cs + 1, list = near(x0 - p, z0 - p, x1 + p, z1 + p).slice();
+    for (const b of list) {
+      if (b.kind === 'cyl') {
+        if (G !== FINE) continue;
+        const c = b, Rr = c.r + AG;
+        for (let j = Math.max(R[2], Math.floor(c.z - Rr - G.z0)); j <= Math.min(R[3], Math.floor(c.z + Rr - G.z0)); j++) for (let i = Math.max(R[0], Math.floor(c.x - Rr - G.x0)); i <= Math.min(R[1], Math.floor(c.x + Rr - G.x0)); i++) {
+          const x = G.x0 + i + 0.5, z = G.z0 + j + 0.5; if (Math.hypot(x - c.x, z - c.z) <= Rr && c.y1 - heightAt(x, z) > 0.5) G.cost[i + j * G.w] = 0; }
+        continue;
+      }
+      if (G === FINE) { rasterBox(G, b, AG, R); continue; }
+      const deck = b.y1 - b.y0 <= 0.5 && !b.noClimb;
+      if (deck || !(b.y1 - b.y0 < 1.4 || b.x1 - b.x0 < 3 && b.z1 - b.z0 < 3)) rasterBox(G, b, 0, R);
+    }
   }
 }
 // fine grid around (cx, cz); rebuilt when the fight moves
