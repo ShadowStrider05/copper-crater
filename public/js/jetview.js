@@ -154,7 +154,7 @@ export function jetCamera(j, camera, P, dt, baseFov) {
   if (VIEW.pod) {
     camera.position.copy(podEye(j)); camera.rotation.set(VIEW.podPitch, VIEW.podYaw, 0); fov = baseFov / ZOOMS[VIEW.zoom];
   } else if (VIEW.cockpit) {
-    camera.position.set(0, 0.92, -4.35).applyQuaternion(j.q).add(new THREE.Vector3(j.x, j.y, j.z));
+    camera.position.set(0, 1.28, -4.85).applyQuaternion(j.q).add(new THREE.Vector3(j.x, j.y, j.z));
     camera.quaternion.copy(j.q);
     if (VIEW.free) { let dy = P.yaw - VIEW.free.yaw; while (dy > Math.PI) dy -= 2 * Math.PI; while (dy < -Math.PI) dy += 2 * Math.PI; camera.rotateY(Math.max(-2.6, Math.min(2.6, dy))); camera.rotateX(Math.max(-0.9, Math.min(1.2, P.pitch - VIEW.free.pitch))); }
     camera.rotateX(0.1 + rx); camera.rotateY(ry);
