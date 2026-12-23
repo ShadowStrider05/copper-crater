@@ -23,7 +23,7 @@ export function enteredJet(P, j) {
 // T thermal view in the pod, G gear, X flares, Z chaff, V cockpit, R rearm, F get out (hold in the air to eject),
 // 1/2/3 weapon (1-4 pick a loadout while rearming). Mouse buttons stay fixed: click fires, right click zooms.
 const key = a => jcfg.key?.(a) ?? a;
-const WKEY = { gun: 'jGun', aim: 'jAim', agm: 'jAim', aim9: 'jAim', ...Object.fromEntries(BOMBS.map(k => [k, 'jGbu'])), ...Object.fromEntries(ROCKETS.map(k => [k, 'jBomber'])) }, LOKEYS = ['jGun', 'jAim', 'jGbu', 'jBomber'];
+const WKEY = { gun: 'jGun', aim: 'jAim', agm: 'jAim', aim9: 'jAim9', ...Object.fromEntries(BOMBS.map(k => [k, 'jGbu'])), ...Object.fromEntries(ROCKETS.map(k => [k, 'jBomber'])) }, LOKEYS = ['jGun', 'jAim', 'jGbu', 'jBomber'];
 function pick(j, k, again) { if (k === 'gun' || count(j, k)) { j.sel = k; return true; } if (!again) jcfg.msg(`No ${WNAME[k]}s left`, 1); return false; }
 // the next kind of a group the jet still carries (pressing the key again steps through them)
 function cycle(j, list, none) { const have = list.filter(k => count(j, k)); if (!have.length) { jcfg.msg(none, 1); return; } const i = have.indexOf(j.sel); j.sel = have[(i + 1) % have.length]; jcfg.msg(WNAME[j.sel], 0.8); }
@@ -35,7 +35,8 @@ export function jetControls(j, dt, io) {
     if (lo) { VIEW.rearmT = 0; if (io.client) jcfg.send?.({ t: 'jet', a: 'rearm', lo }); else if (startRearm(j, lo)) jcfg.msg(`Rearming · ${j.spec.LO[lo].name} · 10 s`, 2); }
   } else {
     if (kp('jGun')) j.sel = 'gun';
-    if (kp('jAim')) { if (j.type !== 'a10') pick(j, 'aim'); else if (j.sel === 'agm' && count(j, 'aim9')) pick(j, 'aim9'); else if (!pick(j, 'agm', true)) pick(j, 'aim9'); }
+    if (kp('jAim')) pick(j, j.type === 'a10' ? 'agm' : 'aim');
+    if (kp('jAim9')) { if (j.type === 'a10') pick(j, 'aim9'); else jcfg.msg('The F-35A carries AIM-120s: ' + key('jAim'), 1.2); }
     if (kp('jGbu')) { if (j.type === 'a10') cycle(j, BOMBS, 'No bombs left'); else pick(j, 'gbu'); }
     if (kp('jBomber') && j.type === 'a10') cycle(j, ROCKETS, 'No rockets left');
   }
@@ -87,7 +88,7 @@ export function jetControls(j, dt, io) {
   if (isRocket(j.sel) && count(j, j.sel) && rocketStep(j, dt, io.mouseL && !VIEW.pod && !(VIEW.rearmT > 0))) { if (io.client) jcfg.send?.({ t: 'jet', a: 'rk', k: j.sel }); else fireRocket(j, j.sel); }
   if (io.firePressed && VIEW.pod) podLockToggle(j, io.client);
   else if (io.firePressed) {
-    if (j.sel === 'aim' || j.sel === 'aim9') { const heat = j.sel === 'aim9'; if (!count(j, j.sel)) jcfg.msg(`No ${WNAME[j.sel]}s left`, 1); else if (!locked(j)) jcfg.msg(heat ? 'No tone: put an enemy jet in front of the nose, within 4 km' : 'No lock: keep an enemy jet in front of you', 1.2); else if (io.client) jcfg.send?.({ t: 'jet', a: 'aim', id: j.lock.id, heat: heat ? 1 : 0 }); else fireMissile(j, j.lock, null, heat); }
+    if (j.sel === 'aim' || j.sel === 'aim9') { const heat = j.sel === 'aim9'; if (!count(j, j.sel)) jcfg.msg(`No ${WNAME[j.sel]}s left`, 1); else if (!locked(j)) jcfg.msg(heat ? 'No tone: put an enemy jet in the air in front of the nose, 200 m to 5 km away' : 'No lock: keep an enemy jet in front of you', 1.2); else if (io.client) jcfg.send?.({ t: 'jet', a: 'aim', id: j.lock.id, heat: heat ? 1 : 0 }); else fireMissile(j, j.lock, null, heat); }
     if (isBomb(j.sel)) releaseBomb(j, io.client);
     if (j.sel === 'agm') launchAGM(j, io.client);
   }
@@ -165,12 +166,13 @@ const podEye = j => new THREE.Vector3(0, -1.4, -3).applyQuaternion(j.q).add(new 
 // ---------- cameras
 const cam = new THREE.Vector3(); let camInit = false, shake = 0;
 const fog0 = { near: 0, far: 0 };
-export function jetCamera(j, camera, P, dt, baseFov) {
+// late: placed again after the jets move this frame, so the view sits on the jet, not where it was a frame ago
+export function jetCamera(j, camera, P, dt, baseFov, late = false) {
   if (!fog0.far && scene.fog) { fog0.near = scene.fog.near; fog0.far = scene.fog.far; }
   if (camera.far !== 16000) { camera.far = 16000; camera.updateProjectionMatrix(); }
   const alt = Math.max(0, j.y - Math.max(heightAt(j.x, j.z), WATER));
   if (scene.fog) { scene.fog.near = fog0.near + alt * 1.6; scene.fog.far = fog0.far + alt * 3.2; }
-  shake = Math.max(0, shake - dt * 3); if (j.firing) shake = Math.min(1, shake + dt * 8);
+  if (!late) { shake = Math.max(0, shake - dt * 3); if (j.firing) shake = Math.min(1, shake + dt * 8); }
   const sh = shake * 0.004, rx = (Math.random() - .5) * sh, ry = (Math.random() - .5) * sh;
   let fov = baseFov;
   if (VIEW.pod) {
@@ -185,10 +187,12 @@ export function jetCamera(j, camera, P, dt, baseFov) {
   } else {
     const a = dirOf(P.yaw, P.pitch), want = new THREE.Vector3(j.x, j.y, j.z).addScaledVector(a, -26).add(new THREE.Vector3(0, 5.5, 0));
     want.y = Math.max(want.y, heightAt(want.x, want.z) + 2);
-    if (!camInit) { cam.copy(want); camInit = true; } else cam.lerp(want, Math.min(1, dt * 12));
+    if (!camInit) { cam.copy(want); camInit = true; } else if (late && VIEW.camJ) cam.add(new THREE.Vector3(j.x - VIEW.camJ.x, j.y - VIEW.camJ.y, j.z - VIEW.camJ.z)); else cam.lerp(want, Math.min(1, dt * 12));
     camera.position.copy(cam); camera.rotation.set(P.pitch - 0.08 + rx, P.yaw + ry, 0);
     fov = baseFov + Math.min(12, j.vel.length() * 0.03);
   }
+  VIEW.camJ = { x: j.x, y: j.y, z: j.z };
+  if (late) return;
   if (VIEW.zoomed && !VIEW.pod) fov = fov / 2.6;
   // in the cockpit the photo is the jet (wings and fins included): our own model would poke through it
   jetEars.cockpit = !!(VIEW.cockpit || VIEW.pod); // the chase view hears the jet from outside
@@ -390,7 +394,7 @@ export function drawJetHud(j, camera, dt, me) {
     const k2 = (a, b) => `${key(a)}/${key(b)}`;
     const a10 = j.type === 'a10';
     const lines = [`Mouse: steer (the jet turns to where you look) · ${k2('jDown', 'jUp')}: nose down/up · ${k2('jRollL', 'jRollR')}: roll · ${k2('jYawL', 'jYawR')}: rudder`, `${k2('jThrUp', 'jThrDn')}: throttle up/down (${a10 ? 'no afterburner' : 'full = afterburner'}, ${key('jThrDn')} at idle = brakes) · hold ${key('jLook')}: look around · right click: zoom`,
-      a10 ? `${key('jGun')} GAU-8 · ${key('jAim')} AGM-65 (again: AIM-9X) · ${key('jGbu')} bombs · ${key('jBomber')} rockets (press again for the next kind) · click: fire · ${key('jBomb')}: drop a bomb · ${key('jPod')}: targeting pod · ${key('jFlare')}: flares · ${key('jChaff')}: chaff`
+      a10 ? `${key('jGun')} GAU-8 · ${key('jAim')} AGM-65 · ${key('jAim9')} AIM-9X · ${key('jGbu')} bombs · ${key('jBomber')} rockets (press again for the next kind) · click: fire · ${key('jBomb')}: drop a bomb · ${key('jPod')}: targeting pod · ${key('jFlare')}: flares · ${key('jChaff')}: chaff`
         : `${key('jGun')}/${key('jAim')}/${key('jGbu')}: gun / AIM-120 / GBU-12 · click: fire · ${key('jBomb')}: drop a bomb · ${key('jPod')}: targeting pod (laser) · ${key('jIr')}: thermal · ${key('jFlare')}: flares · ${key('jChaff')}: chaff`,
       `${key('jView')}: cockpit view · ${key('jGear')}: gear · ${key('jRearm')}: rearm on your airfield · hold ${key('jOut')} in the air: eject · take-off: full throttle, ${key('jUp')} past ${Math.round(j.spec.lift * 3.5 / 10) * 10} km/h · keys can be changed in Settings`];
     x.globalAlpha = Math.min(1, VIEW.hintT / 2); lines.forEach((s, i) => txt(s, W / 2, 90 + i * 22, 'center')); x.globalAlpha = 1;

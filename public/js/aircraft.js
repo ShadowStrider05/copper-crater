@@ -15,7 +15,7 @@ import { TEAMS } from './data.js';
 import { VEH } from './hitreg.js';
 import { explosionFx, burn, puff, bombFx } from './fx.js';
 import { fireBullet, bhooks } from './bullets.js';
-import { sfx, jetVoice, cannonVoice, listenerPos, jetEars } from './audio.js';
+import { sfx, jetVoice, cannonVoice, listenerPos, jetEars, hasSound } from './audio.js';
 import { warheadBlast, thooks } from './throwables.js';
 import { makeJet, storeMesh, STATIONS } from './jetmodel.js';
 import { makeA10, a10Store, STATIONS as ST10 } from './a10model.js';
@@ -228,7 +228,7 @@ export function enterJet(a, j) {
   if (!j.alive || j.pilot || a.veh) return false;
   if (a.jet) leaveJet(a, 'quiet');
   j.pilot = a; a.jet = j; j.lock = null; j.lockT = 0;
-  if (j.onGround && j.throttle < 0.05) sfx('jetstart', { at: { x: j.x, y: j.y, z: j.z } });
+  if (j.onGround && j.throttle < 0.05) { if (j.type === 'a10') { j.voice?.stop(); j.voice = null; j.coldStart = true; } else sfx('jetstart', { at: { x: j.x, y: j.y, z: j.z } }); } // the A-10's start is its own engine recording winding up
   a.body.root.visible = false;
   if (!j.onGround) j.throttle = Math.max(j.throttle, 0.7);
   return true;
@@ -241,7 +241,7 @@ export function leaveJet(a, how = 'out') {
   const p = a.p;
   if (how === 'quiet') return true;
   if (how === 'eject') { const u = upOf(j); p.x = j.x + u.x * 4; p.z = j.z + u.z * 4; p.y = j.y + Math.max(2, u.y * 6); p.vx = j.vel.x * 0.15; p.vz = j.vel.z * 0.15; p.vy = 8; p.chute = true; p.onGround = false; if (!j.onGround) j.throttle = 0.3; }
-  else { sfx('jetdown', { at: { x: j.x, y: j.y, z: j.z } }); const r = rightOf(j); p.x = j.x - r.x * 4; p.z = j.z - r.z * 4; p.y = heightAt(p.x, p.z); p.vx = p.vz = p.vy = 0; p.onGround = true; j.throttle = 0; }
+  else { if (j.type !== 'a10') sfx('jetdown', { at: { x: j.x, y: j.y, z: j.z } }); const r = rightOf(j); p.x = j.x - r.x * 4; p.z = j.z - r.z * 4; p.y = heightAt(p.x, p.z); p.vx = p.vz = p.vy = 0; p.onGround = true; j.throttle = 0; }
   p.stance = 'stand'; p.h = 1.8; p.eye = 1.64;
   return true;
 }
@@ -419,9 +419,12 @@ function countermeasure(j, k) {
   }
   if (!NETF.client) for (const m of shots) {
     if (m.k !== 'm' || m.tgt !== j || m.decoy) continue;
+    // the AIM-9X's seeker gets one look at each new spread of flares, about every 1.5 s, not a fresh chance at every salvo
+    if (m.heat) { if (m.t - (m.cmAt ?? -9) < 1.5) continue; m.cmAt = m.t; }
     const d = Math.hypot(m.x - j.x, m.y - j.y, m.z - j.z); if (d > 4500) continue;
     const right = (k === 'f') === !!(m.sam || m.heat), near = d < 1500 ? 1 : d < 3000 ? 0.75 : 0.45, ecm = k === 'c' && right && hasEcm(j) ? 1.3 : 1;
-    if (Math.random() < Math.min(0.92, (right ? 0.7 : 0.12) * near * ecm)) m.decoy = made[Math.floor(Math.random() * made.length)];
+    // the AIM-9X's imaging seeker sees a flare for what it is far more often than an older heat seeker or a SAM does
+    if (Math.random() < Math.min(0.92, (right ? (m.heat ? 0.15 : 0.7) : 0.12) * near * ecm)) m.decoy = made[Math.floor(Math.random() * made.length)];
   }
   return true;
 }
@@ -456,7 +459,9 @@ function missileStep(s, dt) {
     // steer the velocity towards the lead point, limited to 30 g
     const wx = px / pl * sp - s.vx, wy = py / pl * sp - s.vy, wz = pz / pl * sp - s.vz, wl = Math.hypot(wx, wy, wz) || 1, lim = Math.min(300, wl * 4);
     ax = wx / wl * lim; ay = wy / wl * lim; az = wz / wl * lim;
-    if (R < 18 && !NETF.client) return explodeMissile(s, tg);
+    // proximity fuse: inside 18 m, or at the closest pass once within 40 m (a miss that would have slid by)
+    if (!NETF.client && (R < 18 || (R < 40 && s.lastR !== undefined && R > s.lastR))) return explodeMissile(s, tg);
+    s.lastR = R;
   }
   s.vx += (s.vx / sp * (acc - drag) + ax) * dt; s.vy += (s.vy / sp * (acc - drag) + ay - (tg ? 0 : G)) * dt; s.vz += (s.vz / sp * (acc - drag) + az) * dt;
   const ox = s.x, oy = s.y, oz = s.z;
@@ -464,7 +469,7 @@ function missileStep(s, dt) {
   if (Math.random() < dt * 40) puff(s.x - s.vx * 0.01, s.y - s.vy * 0.01, s.z - s.vz * 0.01, s.t < 6 ? 0xe8e4dc : 0xb8b4ac, 0.8, s.t < 6 ? 3 : 1.5, 0, 0.3, 0);
   s.mesh.position.set(s.x, s.y, s.z); s.mesh.lookAt(_p.set(s.x + s.vx, s.y + s.vy, s.z + s.vz)); s.mesh.rotateY(Math.PI);
   if (NETF.client) { if (s.t > 30) killShot(s); return; }
-  if (s.t > 30 || (s.t > 8 && sp < 150) || s.y < heightAt(s.x, s.z) || segment(ox, oy, oz, s.x, s.y, s.z)) explodeMissile(s, null);
+  if (s.t > 30 || (s.t > 8 && sp < (s.heat ? 120 : 150)) || s.y < heightAt(s.x, s.z) || segment(ox, oy, oz, s.x, s.y, s.z)) explodeMissile(s, null);
 }
 // a Maverick: a short hard burn, then it glides in on its seeker, up to about 20 g
 function agmStep(s, dt) {
@@ -656,8 +661,9 @@ export function updateJets(dt) {
     place(j); poseCrew(j);
     // engine and cannon sound
     const d = Math.hypot(L.x - j.x, L.y - j.y, L.z - j.z);
-    if (j.pilot || j.throttle > 0.05) { if (!j.voice) j.voice = jetVoice(j.type); const f = fwdOf(j); j.voice?.update(Math.max(0.15, j.throttle), j.spec.ab && j.throttle > 0.95 ? 1 : 0, mine ? 0.55 : 1, { x: j.x, y: j.y, z: j.z }, !!mine && jetEars.cockpit, { vx: j.vel.x, vy: j.vel.y, vz: j.vel.z, fx: f.x, fy: f.y, fz: f.z, sp: j.vel.length(), me: !!mine }); }
-    else if (j.voice) { j.voice.stop(); j.voice = null; }
+    if (j.voice && !j.voice.real && hasSound('a10_engine')) { j.voice.stop(); j.voice = null; } // its recordings have just loaded
+    if (j.pilot || j.throttle > 0.05) { if (!j.voice) { j.voice = jetVoice(j.type, !!j.coldStart); j.coldStart = false; } const f = fwdOf(j); j.voice?.update(Math.max(0.15, j.throttle), j.spec.ab && j.throttle > 0.95 ? 1 : 0, mine ? 0.55 : 1, { x: j.x, y: j.y, z: j.z }, !!mine && jetEars.cockpit, { vx: j.vel.x, vy: j.vel.y, vz: j.vel.z, fx: f.x, fy: f.y, fz: f.z, sp: j.vel.length(), me: !!mine }); }
+    else if (j.voice) { j.voice.stop(j.alive && j.onGround); j.voice = null; }
     if (j.firing || j.cvoice) { if (!j.cvoice) j.cvoice = cannonVoice(j.type); j.cvoice?.set(j.firing, Math.min(1, 900 / (200 + d)), { x: j.x, y: j.y, z: j.z }, !!mine); }
     if (j.hp < 450 && Math.random() < dt * 12) puff(j.x, j.y, j.z + 0, j.hp < 200 ? 0x1e1c1a : 0x55504a, 1.4, 3, 0, 0.5, 0);
   }

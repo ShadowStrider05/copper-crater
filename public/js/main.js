@@ -185,7 +185,7 @@ const JET_ACTIONS = [
   ['jDown', 'Nose down', ['KeyW']], ['jUp', 'Nose up · lift off', ['KeyS']], ['jRollL', 'Roll left', ['KeyA']], ['jRollR', 'Roll right', ['KeyD']],
   ['jYawL', 'Rudder left', ['KeyQ']], ['jYawR', 'Rudder right', ['KeyE']],
   ['jThrUp', 'Throttle up (full = afterburner)', ['ShiftLeft', 'ShiftRight']], ['jThrDn', 'Throttle down · brakes at idle', ['ControlLeft', 'ControlRight']],
-  ['jGun', 'Cannon · 1st loadout when rearming', ['Digit1']], ['jAim', 'AIM-120 (F-35A) · AGM-65, again for AIM-9X (A-10C) · 2nd loadout when rearming', ['Digit2']], ['jGbu', 'Bombs (A-10C: again for the next kind) · 3rd loadout when rearming', ['Digit3']], ['jBomber', 'Rockets (A-10C: again for the next kind) · 4th loadout when rearming', ['Digit4']],
+  ['jGun', 'Cannon · 1st loadout when rearming', ['Digit1']], ['jAim', 'AIM-120 (F-35A) · AGM-65 Maverick (A-10C) · 2nd loadout when rearming', ['Digit2']], ['jGbu', 'Bombs (A-10C: again for the next kind) · 3rd loadout when rearming', ['Digit3']], ['jBomber', 'Rockets (A-10C: again for the next kind) · 4th loadout when rearming', ['Digit4']], ['jAim9', 'AIM-9X Sidewinder (A-10C)', ['Digit5']],
   ['jBomb', 'Drop a bomb', ['Space']], ['jPod', 'Targeting pod (laser)', ['KeyB']], ['jIr', 'Thermal view in the pod', ['KeyT']], ['jLook', 'Look around (hold)', ['KeyC']],
   ['jView', 'Cockpit view', ['KeyV']], ['jGear', 'Landing gear', ['KeyG']], ['jFlare', 'Flares (hold for salvos)', ['KeyX']], ['jChaff', 'Chaff (hold for salvos)', ['KeyZ']],
   ['jRearm', 'Rearm and change loadout (on your airfield)', ['KeyR']], ['jOut', 'Get out · hold in the air to eject', ['KeyF']],
@@ -258,7 +258,7 @@ function renderControls() {
     + r(['cSeat1', 'cSeat2', 'cSeat3', 'cSeat4'].map(kn).join(' '), '4x4: driver / roof gun / front / rear seat') + r(knAll('cView'), '4x4 and truck: inside view from your seat / follow camera') + r('Stand by its load bed', 'Ammo truck: restocks your ammo and grenades') + r('Mouse (roof gun)', '4x4: aim and fire the roof gun');
   const d = r('Mouse', 'Jet: steer (the jet turns to where you look)') + r(`${kn('jDown')} / ${kn('jUp')}`, 'Jet: nose down / up') + r(`${kn('jRollL')} / ${kn('jRollR')}`, 'Jet: roll left / right')
     + r(`${kn('jYawL')} / ${kn('jYawR')}`, 'Jet: rudder left / right') + r(`${kn('jThrUp')} / ${kn('jThrDn')}`, 'Jet: throttle up / down (idle + down = brakes)')
-    + r(`${kn('jGun')} / ${kn('jAim')} / ${kn('jGbu')}`, 'Jet: cannon / AIM-120 / GBU-12') + r(`${kn('jAim')} / ${kn('jBomber')}`, 'A-10C: AGM-65 (press again: AIM-9X) / rockets (again: next kind)') + r('Left / right click', 'Jet: fire / zoom') + r(knAll('jBomb'), 'Jet: drop a bomb')
+    + r(`${kn('jGun')} / ${kn('jAim')} / ${kn('jGbu')}`, 'Jet: cannon / AIM-120 / GBU-12') + r(`${kn('jAim')} / ${kn('jAim9')} / ${kn('jBomber')}`, 'A-10C: AGM-65 Maverick / AIM-9X Sidewinder / rockets (again: next kind)') + r('Left / right click', 'Jet: fire / zoom') + r(knAll('jBomb'), 'Jet: drop a bomb')
     + r(`${kn('jPod')} / ${kn('jIr')}`, 'Jet: targeting pod / thermal') + r(`${kn('jFlare')} / ${kn('jChaff')}`, 'Jet: flares / chaff') + r(knAll('jLook'), 'Jet: look around (hold)')
     + r(`${kn('jView')} / ${kn('jGear')}`, 'Jet: cockpit view / gear') + r(knAll('jRearm'), 'Jet: rearm on your airfield') + r(knAll('jOut'), 'Jet: get out · hold in the air to eject');
   $('ctrl').innerHTML = `<table>${a}</table><table>${b}</table><table>${c}</table><table>${d}</table>`;
@@ -839,9 +839,8 @@ function placeCamera(dt) {
   if (ME.jet && ME.alive) {
     jetCamera(ME.jet, camera, P, dt, fovFor(1));
     sky.position.copy(camera.position); followSun(ME.jet.x, ME.jet.y, ME.jet.z);
-    camera.getWorldDirection(_cd); const cy = Math.atan2(-_cd.x, -_cd.z);
-    aiCfg.listener = { x: camera.position.x, z: camera.position.z, yaw: cy }; setListener(camera.position.x, camera.position.y, camera.position.z, cy, dt);
-    return;
+    return; // the ears go with the late placing below, once the jet has moved
+
   }
   if (ME.veh && ME.alive) return followCam(dt);
   if (SPEC.on && !ME.alive) {
@@ -931,6 +930,14 @@ function insideCam(dt, late = false) {
 // the camera is placed before the vehicles move each frame; in a seat that left it a frame behind the cab, so at speed
 // you slid back through your seat and the view shook. Once the vehicles have moved, put the eyes back in the seat.
 function seatCamLate(dt) { if (ME.veh && ME.alive && vehInside && !BINO.on) insideCam(dt, true); }
+// the same for jets: at 200 m/s a frame behind is metres, so the cockpit slid away from your eyes and the chase view shook
+function jetCamLate(dt) {
+  if (!(ME.jet && ME.alive)) return;
+  jetCamera(ME.jet, camera, P, dt, fovFor(1), true);
+  sky.position.copy(camera.position); followSun(ME.jet.x, ME.jet.y, ME.jet.z);
+  camera.getWorldDirection(_cd); const cy = Math.atan2(-_cd.x, -_cd.z);
+  aiCfg.listener = { x: camera.position.x, z: camera.position.z, yaw: cy }; setListener(camera.position.x, camera.position.y, camera.position.z, cy, dt);
+}
 function followCam(dt) {
   const inside = vehInside && !BINO.on;
   ME.body.root.visible = !inside; // your own body would fill the inside view
@@ -1254,12 +1261,12 @@ function frameBody(now) {
     updateNades(dt);
     if (!isClient()) { for (const a of actors) updateVitals(a, dt); for (const a of actors) updateDrag(a); tickAI(dt); updateMode(dt); }
     netTick(dt);
-    updateVehicles(dt, vctl); seatCamLate(dt); updateJets(dt);
+    updateVehicles(dt, vctl); seatCamLate(dt); updateJets(dt); jetCamLate(dt);
     updateHud(dt); vehicleHud(); truckRequests(dt); updateMap(dt, ME, GAME);
     if (ME.jet && ME.alive) drawJetHud(ME.jet, camera, dt, ME); else hideJetHud();
     if (GAME.mode === 'ops') { drawOps(opsNow(), dt); updateOpsScreen(dt); }
     pressed.clear(); firePressed = false; wheel = 0;
-  } else { jetSwitch(); placeCamera(dt); netTick(dt); updateVehicles(dt, vctl); seatCamLate(dt); updateJets(dt); if (!(ME.jet && ME.alive)) hideJetHud(); updateMap(dt, ME, GAME); if (GAME.mode === 'ops') { drawOps(opsNow(), dt); updateOpsScreen(dt); } if (GAME.state === 'end') updateHud(dt); }
+  } else { jetSwitch(); placeCamera(dt); netTick(dt); updateVehicles(dt, vctl); seatCamLate(dt); updateJets(dt); jetCamLate(dt); if (!(ME.jet && ME.alive)) hideJetHud(); updateMap(dt, ME, GAME); if (GAME.mode === 'ops') { drawOps(opsNow(), dt); updateOpsScreen(dt); } if (GAME.state === 'end') updateHud(dt); }
   if (!isClient()) {
     const E = GAME.state === 'play' && GAME.front?.election;
     renderVote(E?.candidates.includes(ME) ? { c: E.candidates.map(p => [p.id, p.name]), voted: E.votes.has(ME) } : null);
