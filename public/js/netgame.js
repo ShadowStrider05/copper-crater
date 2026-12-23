@@ -12,6 +12,7 @@ import { setPointState, makeRallyMesh, removeMesh } from './objviz.js';
 import { MAPID, MAP } from './terrain.js';
 import { aiCfg, panOf } from './ai.js';
 import { build } from './data.js';
+import { BUILD, joinVerdict } from './update.js';
 import { KIT_SLOTS } from './supplies.js';
 import { sfx } from './audio.js';
 import { puff, explosionFx, bombFx } from './fx.js';
@@ -142,6 +143,16 @@ function hostMsg(rec, m) {
   if (m.t === 'hello') {
     if (rec.actor) return;
     if (m.v !== PROTO) { send(rec, { t: 'bye', why: 'Your game is a different version from the host\'s. Reload the page.' }); return setTimeout(() => rec.peer.close(), 300); }
+    // everyone in a match runs the same build. A joiner on an older one updates and comes back by itself;
+    // a joiner on a newer one waits for the host, who switches at the next break (now, if this is the lobby)
+    const verdict = joinVerdict(BUILD, m.b == null ? null : String(m.b));
+    if (verdict) {
+      const old = verdict === 'old';
+      if (!old) UI.newerJoiner?.();
+      send(rec, old ? { t: 'bye', upd: 'old', why: 'Your game is an older version than the host\'s. Updating…' }
+        : { t: 'bye', upd: 'host-old', why: NET.lobby ? 'The host is updating to the new version. Joining again in a moment…' : 'This match is still on the previous version of Copper Crater. It switches when the match ends.' });
+      return setTimeout(() => rec.peer.close(), 300);
+    }
     if (m.map !== MAPID && !NET.lobby) { send(rec, { t: 'bye', why: 'The host changed map' }); return setTimeout(() => rec.peer.close(), 300); }
     rec.name = cleanName(m.name); rec.lo = cleanLoadout(m.lo);
     if (actors.some(a => a.name === rec.name) || NET.peers.some(r => r.name === rec.name) || rec.name === NET.name) rec.name = (rec.name + ' ' + ((Math.random() * 90 + 10) | 0)).slice(0, 18);
@@ -309,7 +320,7 @@ export async function joinMatch(hostId, name, loadout) {
   peer.onclose = () => { if (NET.role === 'client') leave('Lost the connection to the host'); };
   return new Promise((resolve, reject) => {
     helloWait = { resolve, reject, t: setTimeout(() => { helloWait = null; leave(); reject(new Error('The host didn\'t answer')); }, 10000) };
-    peer.send({ t: 'hello', v: PROTO, map: MAPID, name: NET.name, lo: loadout });
+    peer.send({ t: 'hello', v: PROTO, b: BUILD, map: MAPID, name: NET.name, lo: loadout });
   });
 }
 export function leave(why) {
@@ -356,7 +367,8 @@ function clientMsg(m) {
       if (helloWait) { clearTimeout(helloWait.t); helloWait.resolve(m); helloWait = null; }
       return;
     }
-    case 'bye': { const w = m.why || 'The host closed the match'; if (helloWait) { clearTimeout(helloWait.t); helloWait.reject(new Error(w)); helloWait = null; leave(); } else leave(w); return; }
+    case 'bye': { const w = m.why || 'The host closed the match'; if (helloWait) { clearTimeout(helloWait.t); const e = new Error(w); e.upd = m.upd === 'old' || m.upd === 'host-old' ? m.upd : null; helloWait.reject(e); helloWait = null; leave(); } else leave(w); return; }
+    case 'upd': UI.hostUpdating?.(String(m.b || '')); return; // the host is switching to a new build: follow it
     case 'roster': syncRoster(m.r || []); return;
     case 'lobby': {
       NET.lobbyView = m; NET.hostName = m.m?.find?.(x => x.host)?.name || NET.hostName;
@@ -652,4 +664,6 @@ export function lobbyLaunch(plan) {
   return byLobby;
 }
 
+// the host is about to switch to a new build: tell everyone connected (lobby and match) so they follow and come back
+export function netUpdating(b) { for (const r of NET.peers) send(r, { t: 'upd', b: String(b || '') }); }
 export function netDrag(t) { NET.peer?.send({ t: 'drag', id: t ? t.netId : 0 }); }

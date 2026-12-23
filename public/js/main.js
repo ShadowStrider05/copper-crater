@@ -27,9 +27,10 @@ import { GAME, initModes, startRange, startTDM, startFront, startOpsMode, opsCom
 import { rideCall, opsView, setUsing, drawOps, OTYPES, R_USE, R_HOLD, T as OPT, DIFFS, LIVES, BUDGETS } from './ops.js';
 import { initOpsUI, openOpsScreen, closeOpsScreen, opsScreenOpen, updateOpsScreen, opsAnswer, objLine } from './opsui.js';
 import { buildNav } from './nav.js';
-import { initAudio, sfx, setVolume, setListener, startAmbience, setMicStyle, setEars } from './audio.js';
-import { NET, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh, netVote, openLobby, closeLobby, lobbyState, lobbyHost, lobbySet, lobbyRemap, lobbyPlan, lobbyLaunch, lobbyListed, lobbyRename, netDrag, opsAct, netOps, myNetId, netActor } from './netgame.js';
+import { initAudio, sfx, setVolume, setListener, startAmbience, setMicStyle, setEars, swapSamples } from './audio.js';
+import { NET, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh, netVote, openLobby, closeLobby, lobbyState, lobbyHost, lobbySet, lobbyRemap, lobbyPlan, lobbyLaunch, lobbyListed, lobbyRename, netDrag, opsAct, netOps, myNetId, netActor, netUpdating } from './netgame.js';
 import { onlineAvailable, listMatches, PROTO } from './net.js';
+import { UPD, BUILD, live, newer, initUpdates, startChecks, checkUpdate, readyToSwitch, switchTo } from './update.js';
 import { loadBrain, learnInfo } from './learn.js';
 
 const $ = id => document.getElementById(id);
@@ -1300,40 +1301,58 @@ function frameBody(now) {
 }
 
 
-// ---------- a new version of the game is live: say so (top right, dismissable); reload now, or by itself after the match
-const UPD = { ready: false, hidden: false, after: false, el: null, endT: 0 };
-async function checkUpdate() {
-  const mine = window.CC_BUILD; if (!mine || mine === 'dev' || UPD.ready) return;
-  try { const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return; const v = await r.json(); if (v.b && String(v.b) !== String(mine)) { UPD.ready = true; showUpdate(); } } catch {}
+// ---------- a new version of the game is live: it downloads in the background (update.js) and the game switches to it
+// by itself at a natural break, with no question: the scoreboard after a match, the host's lobby, or the menu.
+// Never in the middle of a match. A joiner follows its host, so everyone in a match stays on the same build.
+let lastInput = Date.now();
+for (const ev of ['keydown', 'mousedown', 'mousemove', 'wheel', 'touchstart']) addEventListener(ev, () => { lastInput = Date.now(); }, { passive: true, capture: true });
+const idleFor = ms => Date.now() - lastInput > ms;
+const typing = () => { const a = document.activeElement; return !!a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable); };
+const SW = { endT: 0, going: false };
+let joinUpd = 0, waitHost = null, lastList = []; // joining across a version change (joinFromList)
+// one quiet line while the switch happens (nothing to press)
+function updNote(text) {
+  let e = $('updNote');
+  if (!e) { e = document.createElement('div'); e.id = 'updNote'; Object.assign(e.style, { position: 'fixed', right: '14px', bottom: '14px', zIndex: 60, background: 'rgba(30,26,20,.9)', border: '1px solid #6a5e44', borderRadius: '6px', padding: '6px 10px', color: '#e8e0cc', font: '13px Barlow,sans-serif', pointerEvents: 'none' }); document.body.appendChild(e); }
+  e.textContent = text;
 }
-function showUpdate() {
-  if (!UPD.el) {
-    const e = UPD.el = document.createElement('div');
-    Object.assign(e.style, { position: 'fixed', top: '12px', right: '12px', zIndex: 60, background: 'rgba(30,26,20,.94)', border: '1px solid #e8c070', borderRadius: '8px', padding: '10px 12px', color: '#e8e0cc', font: '14px Barlow,sans-serif', maxWidth: '300px', boxShadow: '0 6px 24px #000' });
-    document.body.appendChild(e);
-  }
-  if (UPD.hidden) { UPD.el.style.display = 'none'; return; }
-  const inMatch = started && GAME.mode !== 'range' && GAME.state === 'play';
-  UPD.el.style.display = '';
-  UPD.el.innerHTML = `<b style="color:#e8c070">Update available</b><button id="updX" style="float:right;background:none;border:0;color:inherit;cursor:pointer;font-size:16px;line-height:1" title="Dismiss">✕</button><div style="margin:6px 0 8px;opacity:.85">${inMatch ? 'It will load by itself when this match ends.' : 'A new version of Copper Crater is ready.'}</div><button id="updGo" style="padding:5px 10px;border-radius:5px;border:1px solid #6a5e44;background:#2e2a22;color:inherit;cursor:pointer">Reload now</button>`;
-  UPD.el.querySelector('#updX').onclick = () => { UPD.hidden = true; UPD.el.style.display = 'none'; };
-  UPD.el.querySelector('#updGo').onclick = () => updateNow();
-}
-// reload, coming back to the same place: the host's lobby reopens, joiners find it again
-function updateNow() {
+// switch now, coming back to the same place: the host's lobby reopens, joiners find it again
+function updateNow(b) {
+  if (SW.going) return; SW.going = true;
+  const host = NET.role === 'host' && NET.peers.length;
   try {
     if (NET.role === 'host' && lastLobby) sessionStorage.setItem('cc-lobby', JSON.stringify({ s: lastLobby, t: Date.now() }));
     if (NET.role === 'client' && NET.hostName) sessionStorage.setItem('cc-rejoin', JSON.stringify({ host: NET.hostName, t: Date.now() }));
   } catch {}
-  location.reload();
+  if (NET.role === 'host') netUpdating(b || UPD.latest);
+  updNote('Updating Copper Crater…');
+  setTimeout(() => switchTo(b), host ? 700 : 250);
 }
-setInterval(checkUpdate, 180000); setTimeout(checkUpdate, 20000);
-// after a match ends with an update waiting: a few seconds on the scoreboard, then reload
-setInterval(() => {
-  if (!UPD.ready) return;
-  if (GAME.state === 'end' && GAME.mode !== 'range') { if (!UPD.endT) { UPD.endT = Date.now(); UPD.hidden = false; if (UPD.el) { showUpdate(); UPD.el.querySelector('div').textContent = 'Match over: updating in a few seconds…'; } } else if (Date.now() - UPD.endT > 8000) updateNow(); }
-  else UPD.endT = 0;
-}, 1000);
+// is this a natural break for the new code?
+function atBreak() {
+  if (mapLoading || launching || cargoMenu) return false;
+  if (NET.role === 'client') return false; // a joiner switches when its host does (netUI.hostUpdating)
+  if (started && GAME.mode !== 'range') {
+    // a match, offline against bots or hosted online: only once it's over, after a few seconds on the scoreboard
+    if (GAME.state !== 'end') { SW.endT = 0; return false; }
+    if (!SW.endT) SW.endT = Date.now();
+    return Date.now() - SW.endT > 10000;
+  }
+  SW.endT = 0;
+  if (NET.role === 'host') return !!NET.lobby && idleFor(4000) && !typing(); // the host's lobby, between matches
+  // the menu (also the firing range's pause menu), once you've stopped clicking and typing for a moment
+  if (menu.style.display === 'none') return false;
+  return (document.hidden || idleFor(15000)) && !typing();
+}
+initUpdates({
+  swapSounds: swapSamples,
+  low: () => !!NET.role, // online: download more gently, the match connection matters more
+  staged: () => { if (atBreak()) updateNow(readyToSwitch()); },
+});
+startChecks();
+setInterval(() => { if (SW.going) return; const b = readyToSwitch(); if (b && atBreak()) updateNow(b); }, 1000);
+// a match just ended: look for a new build straight away, so the switch can happen on this scoreboard
+{ let was = GAME.state; setInterval(() => { if (GAME.state === 'end' && was !== 'end') checkUpdate(); was = GAME.state; }, 1000); }
 // ---------- online: host from your own computer, or join someone else's match
 let onlineOK = false, listT = null;
 const netUI = {
@@ -1349,6 +1368,10 @@ const netUI = {
     showLobby(st);
   },
   remap: map => { if (map !== MAPID) loadMap(map, () => lobbySet({ mapOk: MAPID })); },
+  // the host is switching to a new build: switch too, and find the host again afterwards
+  hostUpdating: b => { if (!live() || !b || newer(b, BUILD)) updateNow(b || null); },
+  // someone tried to join on a build newer than ours: look now, so we switch at the next break (at once in the lobby)
+  newerJoiner: () => checkUpdate(),
   joined: m => { showLobby(null); started = true; hudMode(); $('board').style.display = 'none'; resume(); msg(`Joined ${m.mode === 'tdm' ? 'Team Deathmatch' : m.mode === 'ops' ? 'Operations' : 'Frontline'} · ${TEAMS[m.team].name}${m.mode === 'ops' ? ` · ${kn('command')} for the command map` : ''}`, 4); },
   spawned: () => { equip(ME, 0); if (opsScreenOpen() && opsMode === 'respawn') { closeOpsScreen(); resume(); } },
   vote: renderVote,
@@ -1476,6 +1499,7 @@ async function refreshList() {
   let list;
   try { list = await listMatches(); } catch { box.innerHTML = '<p class="note">Couldn\'t load the list. Try again in a moment.</p>'; return; }
   list = list.filter(m => m.v === PROTO && m.st !== 'end' && m.id !== NET.hostConn?.id);
+  lastList = list;
   if (!list.length) { box.innerHTML = '<p class="note">No public matches right now. Start one: tick the box above, then deploy.</p>'; return; }
   box.innerHTML = list.map(m => `<button data-j="${esc(m.id)}" data-map="${esc(m.map)}">${esc(m.name || 'Match')}<span>${esc(m.mode === 'tdm' ? 'Team Deathmatch' : m.mode === 'front' ? 'Frontline' : m.mode)} · ${esc(m.mapName || m.map)} · ${m.n | 0}/${m.max | 0} players${m.st === 'lobby' ? ' · in the lobby' : ''}</span></button>`).join('');
   box.querySelectorAll('button').forEach(b => b.onclick = () => joinFromList(b.dataset.j, b.dataset.map));
@@ -1488,8 +1512,30 @@ async function joinFromList(id, map) {
   }
   stopHosting();
   netUI.status('Connecting to the host…');
-  try { applyLoadout(); await joinMatch(id, S.pname, { ...LO }); }
-  catch (e) { netUI.status(e.message); refreshList(); }
+  // who hosts it, so we can find them again if the game switches to a new build mid-session
+  NET.hostName = lastList.find(x => x.id === id)?.host || (waitHost?.id === id ? waitHost.host : null) || null;
+  try { applyLoadout(); await joinMatch(id, S.pname, { ...LO }); joinUpd = 0; waitHost = null; }
+  catch (e) {
+    netUI.status(e.message);
+    // our build is older than the host's: switch to the new one and join the same match from there (twice at most)
+    if (e.upd === 'old' && live() && joinUpd < 2) {
+      try { sessionStorage.setItem('cc-join', JSON.stringify({ id, map: MAPID, t: Date.now(), n: joinUpd + 1 })); } catch {}
+      updateNow(null); return;
+    }
+    // the host is still on the previous build: it switches at its next break; keep trying for a few minutes
+    if (e.upd === 'host-old') { hostWait(id); return; }
+    refreshList();
+  }
+}
+async function hostWait(id) {
+  if (!waitHost || waitHost.id !== id) { let list = []; try { list = await listMatches(); } catch {} waitHost = { id, host: list.find(x => x.id === id)?.host || waitHost?.host || null, n: 0 }; }
+  if (++waitHost.n > 20) { netUI.status('The host hasn\'t switched to the new version yet. Try joining again later.'); waitHost = null; refreshList(); return; }
+  setTimeout(async () => {
+    if (!waitHost || NET.role) return;
+    let list = []; try { list = await listMatches(); } catch {}
+    const m = list.find(x => x.id === waitHost.id) || (waitHost.host && list.find(x => x.host === waitHost.host));
+    if (m) { waitHost.id = m.id; joinFromList(m.id, m.map); } else hostWait(waitHost.id);
+  }, 9000);
 }
 async function setupOnline() {
   if (setupOnline.done) return; setupOnline.done = true;
@@ -1504,14 +1550,15 @@ async function setupOnline() {
   // refresh while the menu is open (each refresh is a request on the free plan, so not too often)
   clearInterval(listT); listT = setInterval(() => { if (menu.style.display !== 'none' && $('p-play').classList.contains('on')) refreshList(); }, 20000);
   let pend = null; try { pend = JSON.parse(sessionStorage.getItem('cc-join') || 'null'); sessionStorage.removeItem('cc-join'); } catch {}
-  if (pend && Date.now() - pend.t < 120000) joinFromList(pend.id, MAPID);
+  if (pend && Date.now() - pend.t < 120000) { joinUpd = pend.n || 0; joinFromList(pend.id, pend.map || MAPID); }
   // came back from a map change: the host reopens the lobby; joiners find it again and rejoin
   let lb = null, rj = null;
   try { lb = JSON.parse(sessionStorage.getItem('cc-lobby') || 'null'); sessionStorage.removeItem('cc-lobby'); rj = JSON.parse(sessionStorage.getItem('cc-rejoin') || 'null'); sessionStorage.removeItem('cc-rejoin'); } catch {}
   if (lb && Date.now() - lb.t < 120000) { S.listed = true; hostLobby(lb.s); }
   if (rj && Date.now() - rj.t < 120000) {
     let tries = 0;
-    const look = async () => { let list = []; try { list = await listMatches(); } catch {} const m = list.find(x => x.host === rj.host && x.st === 'lobby' && x.map === MAPID); if (m) joinFromList(m.id, MAPID); else if (++tries < 12) setTimeout(look, 2500); else netUI.status('Couldn\'t find the host\'s lobby again'); };
+    // (after an update the host may take a while to build its map again, so keep looking for a couple of minutes)
+    const look = async () => { if (NET.role) return; let list = []; try { list = await listMatches(); } catch {} const mine = list.filter(x => x.host === rj.host && x.st !== 'end'), m = mine.find(x => x.st === 'lobby' && x.map === MAPID) || mine.find(x => x.st === 'lobby') || mine[0]; if (m) joinFromList(m.id, m.map); else if (++tries < 48) setTimeout(look, 2500); else netUI.status('Couldn\'t find the host\'s match again'); };
     setTimeout(look, 2000);
   }
 }
@@ -1600,6 +1647,13 @@ async function boot(saved) {
   await step('Ready', 1);
   const go = $('go'); go.style.visibility = 'visible'; go.focus();
   go.onclick = () => { initAudio(); $('load').style.display = 'none'; $('hud').style.display = 'block'; pause(); setupOnline(); };
+  // back from a quiet switch to a new build: carry straight on to the menu (and the lobby or match we were in);
+  // the browser only lets sound start after a click or a key, so it wakes on the first one
+  if (UPD.back) {
+    go.onclick();
+    const wake = () => { initAudio(); removeEventListener('pointerdown', wake, true); removeEventListener('keydown', wake, true); };
+    addEventListener('pointerdown', wake, true); addEventListener('keydown', wake, true);
+  }
   requestAnimationFrame(frame);
   void saved; void TDM; void heightAt;
 }

@@ -19,6 +19,14 @@ In the existing `coppercrater` Cloudflare Pages project's **Settings → Build**
 
 The Pages production and preview domains continue to use the existing Cloudflare lobby Worker. Pushing changes to the game does not redeploy the Worker.
 
+### New versions reach players by themselves
+
+Every deploy that should reach open games changes the build number in two places, to the same new number: `window.CC_BUILD` in `public/index.html` and `b` in `public/version.json` (a larger number is a newer build).
+
+A running game looks at `version.json` every minute (`public/js/update.js`). When the number is newer, it quietly downloads the new page, every code module, the sounds and the pictures in the background, then switches to the new build at the next natural break with nothing to click: about 10 seconds into the scoreboard after a match, in the host's lobby, or on the menu once nobody has touched anything for 15 seconds (at once if the tab is in the background). It never switches in the middle of a match. Recorded sounds that changed swap in straight away, from the next time each one plays; looping sounds whose loop points live in `audio.js` (`LOOPS`) and everything built by code (models, maps, rules) wait for the switch.
+
+Everyone in an online match runs the same build. When the host switches, joiners switch with it and find the host again afterwards. A joiner on an older build is updated and sent back to the same match; one on a newer build waits until the host's game switches, which happens at once if the host is in the lobby and when the match ends otherwise.
+
 ## Sound credits
 
 Recorded sound effects in `public/sfx/` come from free sound libraries (Pixabay / Freesound community uploads), cut into single shots, cracks, impacts and reload parts. The game layers its own modelled shock waves, distance filtering, echoes and 3D direction on top.

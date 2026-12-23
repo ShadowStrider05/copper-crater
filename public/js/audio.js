@@ -178,12 +178,37 @@ async function loadSamples() {
     const base = globalThis.CC_ASSETS || '';
     const r = await fetch(base + 'sfx/manifest.json'); if (!r.ok) return;
     const m = await r.json(), cache = new Map();
-    const get = url => { if (!cache.has(url)) cache.set(url, fetch(base + url).then(x => x.arrayBuffer()).then(b => ctx.decodeAudioData(b)).catch(() => null)); return cache.get(url); };
+    const get = url => { if (!cache.has(url)) cache.set(url, fetch(base + url).then(x => { tags.set(url, fileTag(x)); return x.arrayBuffer(); }).then(b => ctx.decodeAudioData(b)).catch(() => null)); return cache.get(url); };
     // the battle bed last: it's the biggest file and the least urgent
     const keys = Object.keys(m).sort((a, b) => (a === 'ambience') - (b === 'ambience'));
     for (const k of keys) { const list = []; for (const url of m[k]) { const b = await get(url); if (b) list.push(b); } if (list.length) samples[k] = list; }
     if (ambWant) startAmbience(true);
   } catch {}
+}
+// which version of each recording we have (the website's tag for the file), so a new build's changed sounds can swap in
+const tags = new Map(), fileTag = r => r.headers.get('etag') || r.headers.get('last-modified') || null;
+// a new build of the game is downloaded: load the recordings that changed (or are new) and use them from the next
+// sound on; sounds already playing finish as they are. Looping recordings whose loop points are written in this code
+// (LOOPS) wait for the new code, since the new file may not fit the old loop points. Returns how many changed.
+export async function swapSamples() {
+  if (!ctx) return 0;
+  const base = globalThis.CC_ASSETS || '';
+  const r = await fetch(base + 'sfx/manifest.json', { cache: 'no-cache' }); if (!r.ok) return 0;
+  const m = await r.json(); let n = 0;
+  for (const [k, urls] of Object.entries(m)) {
+    if (k in LOOPS || !Array.isArray(urls) || !urls.length) continue;
+    let changed = !samples[k] || samples[k].length !== urls.length, ok = true; const list = [], fresh = [];
+    for (let i = 0; i < urls.length && ok; i++) {
+      try {
+        const x = await fetch(base + urls[i], { cache: 'no-cache' }), tag = x.ok ? fileTag(x) : null;
+        if (!tag) { ok = false; break; } // can't tell whether it changed: leave it
+        if (tag === tags.get(urls[i]) && samples[k]?.[i]) { list.push(samples[k][i]); continue; }
+        list.push(await ctx.decodeAudioData(await x.arrayBuffer())); fresh.push([urls[i], tag]); changed = true;
+      } catch { ok = false; }
+    }
+    if (ok && changed) { samples[k] = list; for (const [u, t] of fresh) tags.set(u, t); n++; }
+  }
+  return n;
 }
 export function setVolume(v) { audio.volume = v; if (master) master.gain.value = v; }
 
