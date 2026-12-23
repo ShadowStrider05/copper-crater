@@ -1,7 +1,7 @@
 // Procedural gun models from weapon parameters and attachments. Barrel points down -z.
 import * as THREE from 'three';
 import { OPTICS } from './data.js';
-import { makeM4 } from './m4model.js';
+import { makeM4, makeHK416, makeM110 } from './m4model.js';
 import { materials, Build, buildOptic } from './gunkit.js';
 
 const mat = (c, r, m) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: m });
@@ -25,12 +25,14 @@ export function Cy(p, m, r, l, x, y, z, s = 12, r2 = r, open = false) { const o 
 function torus(p, m, r, t, x, y, z) { const o = new THREE.Mesh(new THREE.TorusGeometry(r, t, 6, 24), m); o.position.set(x, y, z); p.add(o); return o; }
 
 // returns { root, sightY, sightZ, muzzleZ, eject, parts: {mag, bolt, pump, slide, front, rear}, hands: {l, r} }
+// detailed first-person models, by weapon id; other soldiers carry the simple models below
+const DETAILED = { k7: makeM4, hk416: makeHK416, dmr: makeM110 };
 export function makeGun(w, att, lite = false) {
   const md = w.def.model, root = new THREE.Group(), parts = {};
+  if (!lite && DETAILED[w.id]) return DETAILED[w.id](w, att, OPTICS); // first person: the detailed models
   if (md.launcher) return makeLauncher(w, att, lite, root);
   if (md.revolver) return makeRevolver(w, att, lite, root);
   if (md.pistol) return makePistol(w, att, lite, root);
-  if (md.detailed && !lite) return makeM4(w, att, OPTICS); // the first-person M4 has its own detailed model
   const F = furn(md.col), R = md.recv, Gd = md.guard, rail = 0.052;
   const recvZ0 = 0.04, recvZ1 = recvZ0 - R, guardZ1 = recvZ1 - Gd;
   // lower and upper receiver

@@ -44,6 +44,14 @@ export function materials() {
   return MT;
 }
 
+// roll-marks: one material per text, made when first needed
+const marks = new Map();
+export function markMat(top, a, b2) {
+  const key = [top, a, b2].join('|'); let m = marks.get(key); if (m) return m;
+  const t = canvasTex(256, 128, (x, w) => { x.fillStyle = '#fff'; x.textAlign = 'center'; x.font = '700 32px sans-serif'; x.fillText(top, w / 2, 38, 240); x.font = '600 23px sans-serif'; if (a) x.fillText(a, w / 2, 72, 240); if (b2) x.fillText(b2, w / 2, 102, 240); });
+  marks.set(key, m = new THREE.MeshStandardMaterial({ color: 0xa8aaa8, map: t, transparent: true, opacity: 0.6, roughness: 0.7, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }));
+  return m;
+}
 // ---------- geometry. Outlines use f = distance forward (-z) and y.
 export const shapeOf = pts => new THREE.Shape(pts.map(p => new THREE.Vector2(p[0], p[1])));
 export const rectPts = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
@@ -102,11 +110,12 @@ export const ring = (r, t, y, f, s = 24, rs = 6) => new THREE.TorusGeometry(r, t
 export function ribs(b, part, mat, r, y, f0, f1, n, x = 0, h = 0.0012) {
   for (let i = 0; i < n; i++) b.add(part, mat, box(0.0016, h, f1 - f0, 0, r, 0, 0.0003).rotateZ(i * Math.PI * 2 / n).translate(x, y, -(f0 + f1) / 2));
 }
-// picatinny rail along the bore: base plus cross-slotted teeth; top surface at `top`, half width `hw`
-export function picRail(b, part, mat, f0, f1, top, hw = 0.0084, x = 0, rot = 0) {
+// picatinny rail along the bore: base plus cross-slotted teeth; top surface at `top` above the axis, half width `hw`,
+// turned by `rot` round the axis (0 on top, -PI/2 on the right), the axis at height `cy`
+export function picRail(b, part, mat, f0, f1, top, hw = 0.0084, rot = 0, cy = 0) {
   const g = [cross([[-hw + 0.0006, top - 0.0095], [hw - 0.0006, top - 0.0095], [hw - 0.0006, top - 0.0035], [-hw + 0.0006, top - 0.0035]], f0, f1, 0.0004)];
   for (let f = f0 + 0.0008; f < f1 - 0.004; f += 0.01) g.push(cross([[-hw + 0.0006, top - 0.0055], [hw - 0.0006, top - 0.0055], [hw + 0.0022, top - 0.0026], [hw, top], [-hw, top], [-hw - 0.0022, top - 0.0026]], f, f + 0.0052, 0.0004));
-  for (const q of g) { if (rot) q.rotateZ(rot); if (x) q.translate(x, 0, 0); b.add(part, mat, q); }
+  for (const q of g) b.add(part, mat, q.rotateZ(rot).translate(0, cy, 0));
 }
 // rail clamp with a cross bolt and nut, centred at forward distance f
 function clamp(b, rail, f, len = 0.02, w = 0.029, h = 0.0075, lever = false) {
@@ -225,13 +234,13 @@ export function buildUnder(b, kind, f, uy, mountW = 0.018) {
   return null;
 }
 // a curved 5.56 magazine (as on the M4), in its own group, top at y 0.018 relative to the group
-export function arMag(b, att, part = 'mag', mat = 'poly', bendK = 1.55) {
-  const len = 0.152 * (att.mag === 'ext' ? 1.35 : 1), bend = y => { const t = Math.max(0, -y - 0.03); return t * t * bendK; }, N = 12, fr = [], bk = [];
-  for (let i = 0; i <= N; i++) { const y = 0.018 - (len + 0.018) * i / N; fr.push([0.0305 + bend(y), y + bend(y) * 0.12]); bk.push([-0.0305 + bend(y), y - bend(y) * 0.28]); }
-  b.add(part, mat, side([...fr, ...bk.reverse()], 0.0235, 0.002));
+export function arMag(b, att, part = 'mag', mat = 'poly', bendK = 1.55, len0 = 0.152, half = 0.0305, wd = 0.0235) {
+  const len = len0 * (att.mag === 'ext' ? 1.35 : 1), bend = y => { const t = Math.max(0, -y - 0.03); return t * t * bendK; }, N = 12, fr = [], bk = [];
+  for (let i = 0; i <= N; i++) { const y = 0.018 - (len + 0.018) * i / N; fr.push([half + bend(y), y + bend(y) * 0.12]); bk.push([-half + bend(y), y - bend(y) * 0.28]); }
+  b.add(part, mat, side([...fr, ...bk.reverse()], wd, 0.002));
   const slope = y => Math.atan(2 * bendK * Math.max(0, -y - 0.03));
-  for (let y = -0.052; y > -len + 0.012; y -= 0.0125) b.add(part, mat, box(0.0262, 0.0048, 0.051, 0, 0, 0, 0.001).rotateX(slope(y) * 0.6).translate(0, y - bend(y) * 0.08, -bend(y)));
-  { const y = -len, sl = slope(y) * 0.6; b.add(part, mat, box(0.0285, 0.011, 0.07, 0, 0, 0, 0.0025).rotateX(sl).translate(0, y - bend(y) * 0.08 - 0.002, -bend(y)));
+  for (let y = -0.052; y > -len + 0.012; y -= 0.0125) b.add(part, mat, box(wd + 0.0027, 0.0048, half * 1.67, 0, 0, 0, 0.001).rotateX(slope(y) * 0.6).translate(0, y - bend(y) * 0.08, -bend(y)));
+  { const y = -len, sl = slope(y) * 0.6; b.add(part, mat, box(wd + 0.005, 0.011, half * 2.3, 0, 0, 0, 0.0025).rotateX(sl).translate(0, y - bend(y) * 0.08 - 0.002, -bend(y)));
     if (att.mag === 'fast') b.add(part, 'tan', box(0.011, 0.026, 0.024, 0, -0.012, 0.012, 0.003).rotateX(sl).translate(0, y - bend(y) * 0.08 - 0.004, -bend(y))); }
   for (const [x, y] of [[0.0035, 0.0215], [-0.0035, 0.0165]]) { b.add(part, 'brass', cyl(0.0047, 0.034, x, y, 0.0085, 12), cyl(0.0032, 0.007, x, y, -0.0115, 12)); b.add(part, 'copper', cyl(0.0028, 0.013, x, y, -0.0205, 12, 0.0006)); }
 }
