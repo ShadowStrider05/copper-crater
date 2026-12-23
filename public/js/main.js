@@ -651,6 +651,14 @@ function opsAction() {
   return { kind: s.act === 'take' && s.m === 'rescue' ? 'Freeing them' : ACTN[s.act] || 'Working', t: s.p, dur: 1 };
 }
 let opsMk = 0;
+// riding with someone you're escorting: who it is, and the way to the nearest place to bring them
+const ESC_NAME = { vip: 'VIP', pilot: 'pilot', hostage: 'hostage' };
+function escortLine(v) {
+  const V = GAME.mode === 'ops' ? opsNow() : null; if (!V) return '';
+  const rs = V.sites.filter(s => s.rv === v.id && s.st === 'taken'); if (!rs.length) return '';
+  const e = (rs[0].ex || [{ ...V.hq[ME.team], n: 'HQ' }]).sort((p, q) => Math.hypot(p.x - v.x, p.z - v.z) - Math.hypot(q.x - v.x, q.z - v.z))[0];
+  return ` · ${rs.map(s => ESC_NAME[s.type] || s.type).join(' and ')} aboard: ${e.n} ${Math.round(Math.hypot(e.x - v.x, e.z - v.z))} m`;
+}
 function drawOpsHud() {
   const V = opsNow(); if (!V) { setT('objH', 'Operations'); return ''; }
   const amAtt = ME.team === V.att, myId = myNetId(), fmt = v => `${Math.floor(Math.max(0, v) / 60)}:${String(Math.floor(Math.max(0, v) % 60)).padStart(2, '0')}`;
@@ -692,13 +700,15 @@ function drawOpsHud() {
       if (s.m === 'destroy' && s.st === 'idle' && at(s.x, s.z)) return `Hold ${u} to plant a charge (${OPT.plant} s)`;
       if (s.m === 'destroy' && s.st === 'planted' && at(s.x, s.z, 40)) return `Charge planted · ${s.fuse ?? '?'} s · keep them off it`;
       if ((s.m === 'retrieve' || s.m === 'rescue') && s.st === 'idle' && at(s.x, s.z)) return `Hold ${u} to ${s.m === 'rescue' ? 'free them' : 'take it'} (${s.m === 'rescue' ? OPT.free : OPT.take} s)`;
+      if (s.m === 'rescue' && s.st === 'dropped' && s.rv && at(s.ix, s.iz, 7)) return `They're waiting in the vehicle: get in with them to take them on`;
       if ((s.m === 'retrieve' || s.m === 'rescue') && s.st === 'dropped' && at(s.ix, s.iz)) return `Hold ${u} to ${s.m === 'rescue' ? 'lead them again' : 'pick it up'}`;
-      if ((s.m === 'retrieve' || s.m === 'rescue') && s.st === 'taken' && s.car === myId) { const e = (s.ex || [{ ...V.hq[ME.team], n: 'HQ' }]).sort((p, q) => Math.hypot(p.x - P.x, p.z - P.z) - Math.hypot(q.x - P.x, q.z - P.z))[0]; return `${s.m === 'rescue' ? 'They follow you' : 'You have it'}: get to ${e.n} (${Math.round(Math.hypot(e.x - P.x, e.z - P.z))} m) · or a spawn point 1 km from the site, set up at least a minute`; }
+      if ((s.m === 'retrieve' || s.m === 'rescue') && s.st === 'taken' && s.car === myId) { const e = (s.ex || [{ ...V.hq[ME.team], n: 'HQ' }]).sort((p, q) => Math.hypot(p.x - P.x, p.z - P.z) - Math.hypot(q.x - P.x, q.z - P.z))[0]; return `${s.m === 'rescue' ? (s.nr ? 'No room for them in that vehicle: they follow on foot' : 'They follow you, and get in a vehicle with you') : 'You have it'}: get to ${e.n} (${Math.round(Math.hypot(e.x - P.x, e.z - P.z))} m) · or a spawn point 1 km from the site, set up at least a minute`; }
       if (s.m === 'defuse' && at(s.x, s.z)) return `Hold ${u} to defuse the bomb (${OPT.bomb} s)`;
       if (s.m === 'hold' && at(s.x, s.z, R_HOLD)) return `Hold the position · ${s.held || 0} / ${OPT.hold} s`;
       if (s.m === 'steal' && at(s.ix, s.iz, 6)) return `Drive the 4x4 back to HQ`;
     } else {
       if (s.m === 'destroy' && s.st === 'planted' && at(s.x, s.z, R_USE + 1)) return `Hold ${u} to defuse the charge (${OPT.defuse} s) · ${s.fuse ?? '?'} s left`;
+      if (s.m === 'rescue' && s.st === 'dropped' && s.rv && at(s.ix, s.iz, 7)) return `Get in the vehicle, or hold ${u} near it, to recapture them (${OPT.ret} s)`;
       if ((s.m === 'retrieve' || s.m === 'rescue') && s.st === 'dropped' && at(s.ix, s.iz)) return `Hold ${u} to ${s.m === 'rescue' ? 'recapture them' : 'return it'}`;
     }
   }
@@ -1120,7 +1130,7 @@ function vehicleHud() {
   }
   const v = s.v;
   el.style.display = 'block';
-  setT('vhud', `${v.spec.name} · ${v.spec.seats[s.seat].name} · ${Math.round(Math.abs(v.speed) * 3.6)} km/h · armour ${Math.max(0, Math.round(v.hp / v.spec.hp * 100))}%` + (v.spec.supply ? ` · ammo load ${Math.round(v.stock / TRUCK_FULL * 100)}%` : '') + (s.seat === 1 ? ` · ${v.mg.reload > 0 ? 'reloading' : v.mg.ammo + ' rounds'}` : ''));
+  setT('vhud', `${v.spec.name} · ${v.spec.seats[s.seat].name} · ${Math.round(Math.abs(v.speed) * 3.6)} km/h · armour ${Math.max(0, Math.round(v.hp / v.spec.hp * 100))}%` + (v.spec.supply ? ` · ammo load ${Math.round(v.stock / TRUCK_FULL * 100)}%` : '') + (s.seat === 1 ? ` · ${v.mg.reload > 0 ? 'reloading' : v.mg.ammo + ' rounds'}` : '') + escortLine(v));
   $('xh').style.opacity = s.seat === 1 ? 0.9 : 0; $('xh').style.transform = 'scale(1)';
   $('hint').style.display = 'block';
   setT('hint', (s.seat === 0 ? `${kn('cFwd')} ${kn('cLeft')} ${kn('cBack')} ${kn('cRight')} drive · ${kn('cBrake')} handbrake · ` : s.seat === 1 ? 'Mouse aims and fires the roof gun · ' : '') + `${kn('cView')} ${vehInside ? 'follow camera' : 'inside view'} · ${kn('cOut')} get out · ${['cSeat1', 'cSeat2', 'cSeat3', 'cSeat4'].map(kn).join(' ')} change seat`);

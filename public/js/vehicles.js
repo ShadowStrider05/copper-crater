@@ -29,7 +29,7 @@ export { SEATS };
 // what differs between the two: size, seats, where you get out, how it drives
 export const TYPES = {
   ranger: { id: 'ranger', name: 'Ranger 4x4', hp: 1000, seats: SEATS, boxes: BOXES, wr: WR, track: TRACK, axF: -WB, axR: WB, half: { x: 1.0, f: 2.5, b: 2.4 },
-    col: { r: 0.92, at: [1.8, 0, -1.8], y0: 0.55, y1: 1.9 }, exit: { side: 1.7, rear: 3.2, front: -3.4, far: 2.6 }, smoke: [0, 1.3, -1.7], mid: 0.9, blastR: 1.6, spot: 2.9, camH: 2.1, camD: 7.5,
+    col: { r: 0.92, at: [1.8, 0, -1.8], y0: 0.55, y1: 1.9 }, exit: { side: 1.7, rear: 3.2, front: -3.4, far: 2.6 }, escort: { name: 'Rear seat', x: -0.42, y: 1.02, z: 0.9 }, smoke: [0, 1.3, -1.7], mid: 0.9, blastR: 1.6, spot: 2.9, camH: 2.1, camD: 7.5,
     drive: { accel: 8.5, maxF: 36, maxFOff: 25, maxR: 8, rev: 4, top: 27.8, topOff: 22, brake: 11, turnBack: 14, coast: 0.8, steer: 0.6, steerFall: 0.05, crash: 7, land: 7, rpm: 1 } },
   // FMTV-style 6x6: slower to pick up speed, about 88 km/h on a road and 60 across country, wide turns, brakes that take longer
   truck: { id: 'truck', name: 'Ammo truck', hp: 1800, seats: TRUCK_SEATS, eyes: TRUCK_EYES, boxes: TRUCK_BOXES, wr: T_WR, track: T_TRACK, axF: T_AXLES[0], axR: (T_AXLES[1] + T_AXLES[2]) / 2, half: { x: 1.26, f: 3.6, b: 3.55 },
@@ -78,7 +78,7 @@ function place(v) {
   const P = v.parts; if (P) { P.steer.rotation.z = v.steer * 4.5; P.speedo.rotation.z = 2.36 - Math.min(1, Math.abs(v.speed) * 3.6 / 160) * 4.71; P.tach.rotation.z = 2.36 - Math.min(1, 0.12 + (v.rpm || 0) * 0.8) * 4.71; }
 }
 // local <-> world (yaw only: good enough for seats, hits and pushing people out of the way)
-function toWorld(v, lx, ly, lz, out = {}) { const c = Math.cos(v.yaw), s = Math.sin(v.yaw); out.x = v.x + lx * c + lz * s; out.z = v.z - lx * s + lz * c; out.y = v.y + ly - lz * Math.sin(v.pitch) + lx * Math.sin(v.roll); return out; }
+export function toWorld(v, lx, ly, lz, out = {}) { const c = Math.cos(v.yaw), s = Math.sin(v.yaw); out.x = v.x + lx * c + lz * s; out.z = v.z - lx * s + lz * c; out.y = v.y + ly - lz * Math.sin(v.pitch) + lx * Math.sin(v.roll); return out; }
 function toLocal(v, x, z) { const dx = x - v.x, dz = z - v.z, c = Math.cos(v.yaw), s = Math.sin(v.yaw); return { x: dx * c - dz * s, z: dx * s + dz * c }; }
 export const seatWorld = (v, i) => { const s = seatsOf(v)[i]; return toWorld(v, s.x, s.y, s.z); };
 
@@ -163,9 +163,11 @@ export function nearestVehicle(a, range = 2.8) {
   }
   return best;
 }
-export function freeSeat(v, prefer = -1) { if (prefer >= 0 && !v.seats[prefer]) return prefer; for (const i of [0, 1, 2, 3]) if (!v.seats[i]) return i; return -1; }
+// a seat held for someone you're escorting (a hostage, a pilot, the VIP: see ops.js) counts as taken; the host decides
+const held = (v, i) => !!v.held?.has(i);
+export function freeSeat(v, prefer = -1) { if (prefer >= 0 && !v.seats[prefer] && !held(v, prefer)) return prefer; for (const i of [0, 1, 2, 3]) if (!v.seats[i] && !held(v, i)) return i; return -1; }
 export function enterSeat(a, v, i) {
-  if (!v.alive || i < 0 || i > 3 || v.seats[i]) return false;
+  if (!v.alive || i < 0 || i > 3 || v.seats[i] || (!NETF.client && held(v, i))) return false;
   if (a.veh) leaveSeat(a, true);
   v.seats[i] = a; a.veh = { v, seat: i };
   a.body.root.rotation.order = 'YXZ';
@@ -173,7 +175,7 @@ export function enterSeat(a, v, i) {
   if (i === 0 && !v.sound) v.sound = engineVoice();
   return true;
 }
-export function switchSeat(a, i) { const s = a.veh; if (!s || s.seat === i || s.v.seats[i]) return false; s.v.seats[s.seat] = null; s.v.seats[i] = a; s.seat = i; if (i === 0 && !s.v.sound) s.v.sound = engineVoice(); return true; }
+export function switchSeat(a, i) { const s = a.veh; if (!s || s.seat === i || s.v.seats[i] || (!NETF.client && held(s.v, i))) return false; s.v.seats[s.seat] = null; s.v.seats[i] = a; s.seat = i; if (i === 0 && !s.v.sound) s.v.sound = engineVoice(); return true; }
 // get out to the nearest clear side; `quiet` skips finding a spot (for teardown)
 export function leaveSeat(a, quiet = false) {
   const s = a.veh; if (!s) return false;

@@ -6,7 +6,7 @@ import { orderJet, JET_DELAY, jets, jetsOnOrder } from './aircraft.js';
 import * as THREE from 'three';
 import { actors, makeActor, kill, NETF, chestPos, spawnActor } from './actors.js';
 import { Brain, aiCfg, aiClock } from './ai.js';
-import { spawnVehicle, vehicles, vehicleSpot, spawnCrate, crates, removeCrate, enterSeat } from './vehicles.js';
+import { spawnVehicle, vehicles, vehicleSpot, spawnCrate, crates, removeCrate, enterSeat, toWorld, vehicleById } from './vehicles.js';
 import { FRONT, OBJ_SPOTS, HOUSES, WAREHOUSES, BRIDGES, TOWNS } from './layout.js';
 import { SITES, heightAt, normalAt, WATER, PLAYX, PLAYZ, inSea } from './terrain.js';
 import { addBox, isFree } from './collide.js';
@@ -102,21 +102,39 @@ function pickPool(hq, att, size) {
 // ---------- a figure for hostages, pilots and VIPs
 const figMats = { shirt: new THREE.MeshStandardMaterial({ color: 0xc8c0a8, roughness: 0.9 }), pants: new THREE.MeshStandardMaterial({ color: 0x3e4250, roughness: 0.9 }), skin: new THREE.MeshStandardMaterial({ color: 0xc89a7a, roughness: 0.8 }), pilot: new THREE.MeshStandardMaterial({ color: 0x6a7048, roughness: 0.9 }), suit: new THREE.MeshStandardMaterial({ color: 0x24262c, roughness: 0.7 }), hood: new THREE.MeshStandardMaterial({ color: 0x2a2420, roughness: 1 }) };
 export function makeFigure(type) {
-  const g = new THREE.Group(), top = type === 'pilot' ? figMats.pilot : type === 'vip' ? figMats.suit : figMats.shirt;
-  const add = (geo, m, x, y, z) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.castShadow = true; g.add(o); return o; };
-  const legs = [add(new THREE.BoxGeometry(0.16, 0.85, 0.18), type === 'pilot' ? figMats.pilot : figMats.pants, -0.11, 0.43, 0), add(new THREE.BoxGeometry(0.16, 0.85, 0.18), type === 'pilot' ? figMats.pilot : figMats.pants, 0.11, 0.43, 0)];
+  const g = new THREE.Group(), top = type === 'pilot' ? figMats.pilot : type === 'vip' ? figMats.suit : figMats.shirt, low = type === 'pilot' ? figMats.pilot : figMats.pants;
+  const add = (geo, m, x, y, z, to = g) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.castShadow = true; to.add(o); return o; };
+  // each leg hangs from a hip joint, with a knee half way down, so they can walk and sit
+  const legs = [-0.11, 0.11].map(x => {
+    const hip = new THREE.Group(); hip.position.set(x, 0.86, 0); g.add(hip);
+    add(new THREE.BoxGeometry(0.16, 0.44, 0.18), low, 0, -0.22, 0, hip);
+    const knee = new THREE.Group(); knee.position.set(0, -0.44, 0); hip.add(knee);
+    add(new THREE.BoxGeometry(0.15, 0.43, 0.16), low, 0, -0.215, 0, knee);
+    return { hip, knee };
+  });
   add(new THREE.BoxGeometry(0.42, 0.6, 0.24), top, 0, 1.15, 0);
   add(new THREE.BoxGeometry(0.11, 0.55, 0.12), top, -0.27, 1.12, 0.06); add(new THREE.BoxGeometry(0.11, 0.55, 0.12), top, 0.27, 1.12, 0.06);
   const head = add(new THREE.SphereGeometry(0.13, 10, 8), type === 'hostage' ? figMats.hood : figMats.skin, 0, 1.6, 0);
+  g.rotation.order = 'YXZ';
   scene.add(g); return { g, legs, head, walk: 0 };
 }
 function poseFigure(f, x, z, yaw, moving, dt, hidden) {
   f.g.visible = !hidden; if (hidden) return;
   const y = heightAt(x, z);
   f.walk += moving ? dt * 9 : 0;
-  f.legs[0].rotation.x = Math.sin(f.walk) * 0.5 * (moving ? 1 : 0); f.legs[1].rotation.x = -f.legs[0].rotation.x;
+  const sw = moving ? Math.sin(f.walk) * 0.5 : 0;
+  f.legs.forEach((l, k) => { l.hip.rotation.set(k ? -sw : sw, 0, 0); l.knee.rotation.x = moving ? -Math.max(0, Math.sin(f.walk + (k ? Math.PI : 0) + 1)) * 0.6 : 0; });
   // kneeling while waiting
-  f.g.position.set(x, y - (moving ? 0 : 0.42), z); f.g.rotation.y = yaw;
+  f.g.position.set(x, y - (moving ? 0 : 0.42), z); f.g.rotation.set(0, yaw, 0);
+}
+// riding in a vehicle: sat in the seat held for them, facing forward, moving with the body as it pitches and rolls
+function seatFigure(f, v, spot) {
+  const st = spot < 0 ? v.spec.escort : v.spec.seats[spot]; if (!st) return false;
+  const w = toWorld(v, st.x, st.y, st.z);
+  f.g.visible = true;
+  f.legs.forEach((l, k) => { l.hip.rotation.set(1.45, 0, (k ? 1 : -1) * 0.1); l.knee.rotation.x = -1.4; });
+  f.g.position.set(w.x, w.y - 0.86, w.z); f.g.rotation.set(v.pitch || 0, v.yaw, v.roll || 0);
+  return true;
 }
 // planted charges and the bomb: a small box with a blinking light
 const chargeMat = new THREE.MeshStandardMaterial({ color: 0x3a3a30, roughness: 0.7 }), blink = new THREE.MeshBasicMaterial({ color: 0xff3020 });
@@ -181,6 +199,7 @@ export function clearOps() {
   if (!O) return;
   for (const t of ['A', 'B']) for (const g of O.arty[t]) rmMesh(g.mesh);
   for (const s of O.sites) { rmMesh(s.fig?.g); rmMesh(s.charge); for (const f of s.fires || []) f.life = 0; }
+  for (const v of vehicles) v.held?.clear();
   for (const p of O.spawns) { rmMesh(p.mesh); if (p.box) p.box.y1 = p.box.y0 = -100; }
   O = null;
 }
@@ -358,6 +377,41 @@ function complete(s, by) {
 }
 function foiled(s, by, text) { O.budget[O.def] += 150; if (by) by.score += 200; H.feed({ info: `${text} (+150 budget)`, t: 8 }, O.def); H.feed({ info: text, t: 8 }, O.att); }
 const carrierOK = a => a && actors.includes(a) && a.alive && a.downed <= 0;
+// ---------- people you escort can ride: they climb into a friendly vehicle with whoever leads them and sit there till
+// they get out. The 4x4 has a spare rear seat for them; otherwise they hold a free passenger seat (-1 = the spare seat).
+const ESC_PLACES = [3, 2];
+const NAME = s => s.type === 'vip' ? 'The VIP' : `The ${s.type}`;
+const vehOK = v => v && v.alive && vehicles.includes(v);
+function escortPlace(v, skip = -9) {
+  if (!vehOK(v)) return null;
+  const taken = O.sites.filter(s => s.ride === v).map(s => s.rseat);
+  if (v.spec.escort && !taken.includes(-1)) return -1;
+  for (const i of ESC_PLACES) { const st = v.spec.seats[i]; if (i !== skip && st && !st.drive && !st.gun && !v.seats[i] && !taken.includes(i)) return i; }
+  return null;
+}
+function board(s, v, spot) {
+  s.ride = v; s.rseat = spot; s.moving = false; s.noRoom = false;
+  if (spot >= 0) (v.held || (v.held = new Set())).add(spot);
+  s.ix = v.x; s.iz = v.z;
+  H.feed({ info: `${NAME(s)} got into the ${v.spec.name}`, t: 5 }, O.att);
+}
+// out of the vehicle on the side of their seat (or wherever there's room), standing on the ground
+function unboard(s, quiet = false) {
+  const v = s.ride; if (!v) return;
+  if (s.rseat >= 0) v.held?.delete(s.rseat);
+  s.ride = null;
+  const st = (s.rseat < 0 ? v.spec.escort : v.spec.seats[s.rseat]) || { x: 0, z: 0 }, E = v.spec.exit, side = st.x < 0 ? -1 : 1;
+  let put = null;
+  for (const [lx, lz] of [[side * E.side, st.z], [-side * E.side, st.z], [0, E.rear], [0, E.front], [side * E.far, 0]]) {
+    const w = toWorld(v, lx, 0, lz), g = heightAt(w.x, w.z);
+    if (g > WATER + 0.2 && isFree(w.x, w.z, 0.4, g + 0.4, g + 1.7)) { put = w; break; }
+  }
+  if (!put) put = toWorld(v, side * E.side, 0, st.z);
+  s.ix = put.x; s.iz = put.z; s.yaw = v.yaw;
+  if (!quiet) H.feed({ info: `${NAME(s)} got out of the ${v.spec.name}`, t: 4 }, O.att);
+}
+// a friendly who's aboard and can lead them: the driver first
+function leaderAboard(v, team) { const d = v.seats[0]; if (d && d.team === team && carrierOK(d)) return d; return v.seats.find(o => o && o.team === team && carrierOK(o)) || null; }
 function updateSite(s, dt) {
   if (s.st === 'done') return;
   const A = O.att, D = O.def, hq = O.hq[A];
@@ -391,26 +445,73 @@ function updateSite(s, dt) {
         if (progress(s, s.target ? usersAt(s.x, s.z, R_USE, A) : [], rescue ? T.free : T.take, dt, 'take')) { s.st = 'taken'; s.carrier = s.lastUser; alertDefenders(s, rescue ? `The ${s.type === 'vip' ? 'VIP' : s.type} at ${s.n} has been freed!` : `Something was taken from ${s.n}!`); }
         if (s.user) s.lastUser = s.user;
       } else if (s.st === 'taken') {
-        const c = s.carrier;
-        if (!carrierOK(c) || c.team !== A) { s.st = 'dropped'; s.carrier = null; break; }
-        const cx = c.veh ? c.veh.v.x : c.p.x, cz = c.veh ? c.veh.v.z : c.p.z;
-        // a bot carrying it home takes any friendly 4x4 close by, and has it driven to HQ
-        if (c.ai && !c.veh && (s.m === 'retrieve' || Math.hypot(s.ix - cx, s.iz - cz) < 6)) {
-          const v = vehicles.find(v => v.alive && v.team === A && Math.hypot(v.x - cx, v.z - cz) < 6 && !v.seats.some(o => o && !o.ai));
-          if (v) { const seat = v.seats[0] ? [2, 3, 1].find(i => !v.seats[i]) : 0; if (seat !== undefined && enterSeat(c, v, seat)) { const drv = v.seats[0]; if (drv?.ai) drv.ai.order = { x: hq.x, z: hq.z, stop: 12 }; } }
+        let c = s.carrier;
+        if (s.ride && !vehOK(s.ride)) unboard(s);
+        if (s.ride) {
+          // riding: they stay aboard while a friendly is with them; whoever is left in the vehicle leads them now
+          if (!carrierOK(c) || c.team !== A || c.veh?.v !== s.ride) {
+            const nb = leaderAboard(s.ride, A);
+            if (nb) s.carrier = c = nb;
+            else if (carrierOK(c) && c.team === A) unboard(s); // their leader got out and nobody's left with them: out they come too
+            else { s.st = 'dropped'; s.carrier = null; break; }
+          }
         }
-        if (rescue && !c.veh) {
-          // follows a couple of metres behind, at a jog; too far behind and they stop and wait
-          const d = Math.hypot(cx - s.ix, cz - s.iz);
-          if (d > 45) { s.st = 'dropped'; s.carrier = null; break; }
-          if (d > 2.2) { const k = Math.min(1, (6.2 * dt) / d); s.ix += (cx - s.ix) * k; s.iz += (cz - s.iz) * k; s.yaw = Math.atan2(-(cx - s.ix), -(cz - s.iz)); s.moving = true; } else s.moving = false;
-        } else { s.ix = cx; s.iz = cz; s.moving = false; }
-        if (extractions(A, s).some(e => Math.hypot(cx - e.x, cz - e.z) < e.r)) complete(s, c);
+        if (!carrierOK(c) || c.team !== A) { s.st = 'dropped'; s.carrier = null; break; }
+        let cx = c.veh ? c.veh.v.x : c.p.x, cz = c.veh ? c.veh.v.z : c.p.z;
+        // a bot carrying it home takes any friendly vehicle close by (with room for whoever it leads), and has it driven to HQ
+        if (c.ai && !c.veh && !s.ride && (s.m === 'retrieve' || Math.hypot(s.ix - cx, s.iz - cz) < 6)) {
+          const v = vehicles.find(v => v.alive && v.team === A && !(v === s.skipVeh && O.time > s.skipT) && Math.hypot(v.x - cx, v.z - cz) < 6 && !v.seats.some(o => o && !o.ai) && (!rescue || escortPlace(v) !== null));
+          if (v) {
+            const seat = !v.seats[0] ? 0 : [2, 3, 1].find(i => !v.seats[i] && !v.held?.has(i) && (!rescue || escortPlace(v, i) !== null));
+            if (seat !== undefined && enterSeat(c, v, seat)) { const drv = v.seats[0]; if (drv?.ai) drv.ai.order = { x: hq.x, z: hq.z, stop: 12 }; cx = v.x; cz = v.z; }
+          }
+        }
+        if (rescue && !s.ride) {
+          // follows a couple of metres behind, at a jog; too far behind and they stop and wait.
+          // When the leader is in a vehicle they go to it and climb in, if it's slow enough and there's room
+          const v = c.veh?.v, d = Math.hypot(cx - s.ix, cz - s.iz);
+          if (v) { const spot = escortPlace(v); if (spot !== null && d < 9 && Math.abs(v.speed) < 3) board(s, v, spot); else if (spot === null && !s.noRoom) { s.noRoom = true; H.feed({ info: `No room for ${NAME(s).replace(/^The/, 'the')} in the ${v.spec.name}`, t: 5 }, O.att); } }
+          else s.noRoom = false;
+          if (!s.ride) {
+            if (d > 45) { s.st = 'dropped'; s.carrier = null; break; }
+            const near = v ? Math.max(v.spec.half.x, 1) + 0.8 : 2.2;
+            if (d > near) { const k = Math.min(1, (6.2 * dt) / d); s.ix += (cx - s.ix) * k; s.iz += (cz - s.iz) * k; s.yaw = Math.atan2(-(cx - s.ix), -(cz - s.iz)); s.moving = true; } else s.moving = false;
+          }
+        }
+        if (s.ride) {
+          s.ix = s.ride.x; s.iz = s.ride.z; s.moving = false; cx = s.ix; cz = s.iz;
+          // a bot whose ride has got stuck (hardly moved in a minute) gets out and walks them home instead
+          const k = s.rideChk;
+          if (!k || k.v !== s.ride) s.rideChk = { v: s.ride, x: cx, z: cz, t: O.time };
+          else if (k.t - O.time > 60) {
+            if (c.ai && Math.hypot(cx - k.x, cz - k.z) < 10) { s.skipVeh = s.ride; s.skipT = O.time - 120; c.ai.order = null; c.ai.dismount = true; }
+            s.rideChk = { v: s.ride, x: cx, z: cz, t: O.time };
+          }
+        } else {
+          s.rideChk = null;
+          if (!rescue) { s.ix = cx; s.iz = cz; s.moving = false; }
+          // a bot walking to a vehicle it can't reach (no closer in a minute) leaves it and walks home
+          const gk = c.ai && !c.veh ? c.ai.goal?.key : null, gv = gk?.startsWith('ride') ? vehicles.find(v => 'ride' + v.id === gk) : null, f = s.walkChk;
+          if (!gv) s.walkChk = null;
+          else if (!f || f.v !== gv) s.walkChk = { v: gv, d: Math.hypot(gv.x - cx, gv.z - cz), t: O.time };
+          else if (f.t - O.time > 60) { const d = Math.hypot(gv.x - cx, gv.z - cz); if (d > f.d - 15) { s.skipVeh = gv; s.skipT = O.time - 120; } s.walkChk = null; }
+        }
+        if (extractions(A, s).some(e => Math.hypot(cx - e.x, cz - e.z) < e.r)) { if (s.ride) unboard(s, true); complete(s, c); }
       } else if (s.st === 'dropped') {
         s.moving = false;
-        const att = usersAt(s.ix, s.iz, R_USE, A), def = usersAt(s.ix, s.iz, R_USE, D);
+        if (s.ride && !vehOK(s.ride)) unboard(s);
+        let r = R_USE;
+        if (s.ride) {
+          // left in a vehicle with nobody to lead them: a friendly who gets in takes them on; the enemy can take them back
+          // from it, standing next to it or sitting in it
+          const v = s.ride; s.ix = v.x; s.iz = v.z; r = R_USE + Math.max(v.spec.half.f, v.spec.half.b);
+          const nb = leaderAboard(v, A);
+          if (nb) { s.st = 'taken'; s.carrier = nb; s.prog = 0; s.act = null; s.user = null; break; }
+        }
+        const att = usersAt(s.ix, s.iz, r, A), def = usersAt(s.ix, s.iz, r, D);
+        if (s.ride) for (const o of s.ride.seats) if (o && o.team === D && carrierOK(o) && !def.includes(o)) def.push(o);
         if (att.length && !def.length) { if (progress(s, att, T.pick, dt, 'pick')) { s.st = 'taken'; s.carrier = s.lastUser; } if (s.user) s.lastUser = s.user; }
-        else if (def.length) { if (progress(s, def, T.ret, dt, 'return')) { const by = s.lastD; s.st = 'idle'; s.ix = s.x; s.iz = s.z; s.alert = false; foiled(s, by, rescue ? `The ${s.type} was recaptured` : `The ${OTYPES[s.type].n.split(' ').pop()} went back to ${s.n}`); } if (s.user) s.lastD = s.user; }
+        else if (def.length) { if (progress(s, def, T.ret, dt, 'return')) { const by = s.lastD; if (s.ride) unboard(s, true); s.st = 'idle'; s.ix = s.x; s.iz = s.z; s.alert = false; foiled(s, by, rescue ? `The ${s.type} was recaptured` : `The ${OTYPES[s.type].n.split(' ').pop()} went back to ${s.n}`); } if (s.user) s.lastD = s.user; }
         else progress(s, [], 1, dt);
       }
       return;
@@ -808,7 +909,11 @@ export function drawOps(view, dt) {
   for (const s of view.sites) {
     const L = O && !NETF.client ? O.sites.find(x => x.id === s.id) : localSite(s);
     if (!L) continue;
-    if (L.fig) poseFigure(L.fig, s.ix, s.iz, s.yaw ?? L.yaw ?? 0, !!s.mv, dt, s.st === 'done' || s.hid);
+    if (L.fig) {
+      // riding: sat in their seat, following the vehicle every frame (not just when the host's update comes in)
+      const rv = s.st !== 'done' && s.rv ? (O && !NETF.client ? L.ride : vehicleById(s.rv)) : null;
+      if (!(rv?.alive && rv.spec && seatFigure(L.fig, rv, s.rs))) poseFigure(L.fig, s.ix, s.iz, s.yaw ?? L.yaw ?? 0, !!s.mv, dt, s.st === 'done' || s.hid);
+    }
     if (L.charge && s.m === 'retrieve') { L.charge.visible = s.st === 'idle' || s.st === 'dropped'; L.charge.position.set(s.ix, heightAt(s.ix, s.iz), s.iz); }
     if (L.charge && s.m === 'destroy') { L.charge.visible = s.st === 'planted'; L.charge.light.visible = Math.sin(performance.now() / 120) > 0; }
   }
@@ -836,6 +941,9 @@ export function syncClientWorld(view) {
   for (const [id, m] of localSp) if (!seen.has(id)) { rmMesh(m); localSp.delete(id); }
   const ids = new Set((view?.sites || []).map(s => s.id));
   for (const [id, L] of local) if (!ids.has(id)) { rmMesh(L.fig?.g); rmMesh(L.charge); for (const f of L.fires || []) f.life = 0; local.delete(id); }
+  // seats held for people being escorted, so this computer doesn't offer them to you
+  for (const v of vehicles) v.held?.clear();
+  for (const s of view?.sites || []) if (s.rv && s.rs >= 0 && s.st !== 'done') { const v = vehicleById(s.rv); if (v?.seats) (v.held || (v.held = new Set())).add(s.rs); }
   // supply crates
   const cs = new Set();
   for (const c of view?.cr || []) { cs.add(c.id); let k = crates.find(o => o.id === c.id); if (!k) k = spawnCrate(c.team, c.x, c.z, null, c.id, !c.l); }
@@ -855,7 +963,7 @@ export function opsView(team, viewer = null) {
   return {
     att: O.att, def: O.def, hq: O.hq, time: Math.round(O.time), diff: O.diff, lives: Number.isFinite(O.livesCfg) ? O.livesCfg : -1,
     budget: O.budget[team], cmd: O.cmd[team]?.id || 0, off: [...O.off[team]].map(a => a.id), offMax: officerCount(O.size),
-    sites: O.sites.filter(s => !mine || s.target).map(s => ({ id: s.id, type: s.type, m: s.m, x: r1(s.x), z: r1(s.z), n: s.n, st: s.st, ix: r1(s.ix), iz: r1(s.iz), yaw: r1(s.yaw || 0), mv: s.moving ? 1 : 0, hid: s.st === 'taken' && s.carrier?.veh ? 1 : 0,
+    sites: O.sites.filter(s => !mine || s.target).map(s => ({ id: s.id, type: s.type, m: s.m, x: r1(s.x), z: r1(s.z), n: s.n, st: s.st, ix: r1(s.ix), iz: r1(s.iz), yaw: r1(s.yaw || 0), mv: s.moving ? 1 : 0, hid: 0, rv: vehOK(s.ride) ? s.ride.id : 0, rs: s.ride ? s.rseat : 0, nr: s.noRoom ? 1 : 0,
       p: s.dur ? Math.round(s.prog / s.dur * 100) / 100 : 0, act: s.act || null, u: s.user?.id || 0, held: Math.round(s.held || 0), fuse: s.st === 'planted' && (mine || s.alert) ? Math.round(s.fuse) : null,
       car: s.carrier?.id || 0, al: s.alert ? 1 : 0, ex: mine && (s.m === 'retrieve' || s.m === 'rescue') && s.st !== 'done' ? extractions(team, s).map(e => ({ x: r1(e.x), z: r1(e.z), n: e.name })) : null })),
     sp: O.spawns.map(p => ({ id: p.id, team: p.team, x: r1(p.x), z: r1(p.z), n: p.n, hp: p.team === team ? Math.round(p.hp / SP_HP * 100) : 0, dis: p.team === team ? 0 : Math.round((p.dis || 0) / T.dismantle * 100) })),
@@ -886,7 +994,7 @@ export function opsGoal(a) {
     // carrying something (or leading a hostage) home
     const carry = O.sites.find(s => s.carrier === a && s.st === 'taken');
     if (carry) {
-      const v = vehicles.find(v => v.alive && v.team === A && Math.hypot(v.x - a.p.x, v.z - a.p.z) < 160 && v.seats.some(o => !o) && !v.seats.some(o => o && !o.ai));
+      const v = !carry.ride && vehicles.find(v => v.alive && v.team === A && !(v === carry.skipVeh && O.time > carry.skipT) && Math.hypot(v.x - a.p.x, v.z - a.p.z) < 160 && v.seats.some((o, i) => !o && !v.held?.has(i)) && !v.seats.some(o => o && !o.ai) && (carry.m !== 'rescue' || escortPlace(v) !== null));
       if (v && Math.hypot(O.hq[A].x - a.p.x, O.hq[A].z - a.p.z) > 400) return { x: v.x, z: v.z, key: 'ride' + v.id, push: true };
       const e = extractions(A, carry).sort((p, q) => Math.hypot(p.x - a.p.x, p.z - a.p.z) - Math.hypot(q.x - a.p.x, q.z - a.p.z))[0];
       return { x: e.x, z: e.z, key: 'home' + e.name, push: true };
