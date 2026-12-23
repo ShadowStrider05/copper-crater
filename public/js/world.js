@@ -1,8 +1,10 @@
 // Rendering of the world: chunked terrain with LOD, sky, lights, water, chunked vegetation, batched props, targets.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { H, NX, NZ, STEP, X0, Z0, SX, SZ, WATER, heightAt, normalAt, riverDist, inCrater, onLane, fbm, rng, PLAYX, PLAYZ, CRATER, roadDist, MAPID, grassCover } from './terrain.js';
+import { H, NX, NZ, STEP, X0, Z0, SX, SZ, WATER, heightAt, normalAt, riverDist, inCrater, onLane, fbm, rng, PLAYX, PLAYZ, CRATER, roadDist, MAPID, grassCover, HUGE, paved } from './terrain.js';
 import { trees, bushes, rocks, props, targets, signs } from './layout.js';
+import { buildRealVeg, updateRealVeg, disposeRealVeg } from './realveg.js';
+import { buildCityDraw, updateCity, disposeCity } from './citydraw.js';
 
 export const scene = new THREE.Scene();
 const C = h => new THREE.Color(h);
@@ -51,7 +53,9 @@ function groundColor(x, z, h, ny, out) {
   const road = roadDist(x, z); if (road < 2) out.lerp(COL.road, Math.min(1, (2 - road) / 2.5) * 0.85);
   if (onLane(x, z, 3)) out.copy(COL.gravel);
   if (MAPID === 'delta' && h < 5.5 && h > WATER + 0.3) out.lerp(COL.reed, Math.min(1, (5.5 - h) / 3) * 0.55 * (0.6 + 0.4 * n1));
-  const snow = MAPID === 'pass' ? 150 : MAPID === 'delta' ? 999 : 110; if (h > snow) out.lerp(COL.snow, Math.min(1, (h - snow) / 40) * 0.85);
+  const snow = MAPID === 'pass' ? 150 : MAPID === 'delta' ? 999 : HUGE ? 400 : 110; if (h > snow) out.lerp(COL.snow, Math.min(1, (h - snow) / 40) * 0.85);
+  // pavement (Calder Basin): the ground under streets, squares and buildings is grey, not grass
+  const pv = h > WATER + 0.5 ? paved(x, z) : 0; if (pv) out.copy(pv === 1 || pv === 5 ? COL.asph : COL.gravel);
   return out;
 }
 
@@ -66,7 +70,7 @@ function chunkGeo(ci, cj, st) {
   const i0 = ci * CH, j0 = cj * CH, i1 = Math.min(i0 + CH, NX - 1), j1 = Math.min(j0 + CH, NZ - 1);
   const nx = Math.floor((i1 - i0) / st) + 1, nz = Math.floor((j1 - j0) / st) + 1;
   const pos = [], col = [], idx = [];
-  const v = (i, j, drop) => { const k = i + j * NX; pos.push(X0 + i * STEP, H[k] - drop, Z0 + j * STEP); col.push(COLS[k * 3], COLS[k * 3 + 1], COLS[k * 3 + 2]); return pos.length / 3 - 1; };
+  const v = (i, j, drop) => { const k = i + j * NX; pos.push(X0 + i * STEP, H[k] - drop, Z0 + j * STEP); col.push(COLS[k * 3] / 255, COLS[k * 3 + 1] / 255, COLS[k * 3 + 2] / 255); return pos.length / 3 - 1; };
   const gi = (a, b) => Math.min(i0 + a * st, i1), gj = (a, b) => Math.min(j0 + b * st, j1);
   for (let b = 0; b < nz; b++) for (let a = 0; a < nx; a++) v(gi(a, b), gj(a, b), 0);
   for (let b = 0; b < nz - 1; b++) for (let a = 0; a < nx - 1; a++) { const p = a + b * nx, q = p + 1, r = p + nx, s = r + 1; idx.push(p, r, q, q, r, s); }
@@ -82,21 +86,21 @@ function chunkGeo(ci, cj, st) {
   return g;
 }
 export async function buildTerrain(progress, yieldFn) {
-  COLS = new Float32Array(NX * NZ * 3); const c = new THREE.Color();
+  COLS = new Uint8Array(NX * NZ * 3); const c = new THREE.Color(); // a byte per channel (the 20 km map has 4.4 million points)
   let t = performance.now();
   for (let j = 0; j < NZ; j++) {
     for (let i = 0; i < NX; i++) {
       const k = i + j * NX, x = X0 + i * STEP, z = Z0 + j * STEP, h = H[k];
       groundColor(x, z, h, normalAt(x, z).y, c);
       const vv = 0.92 + 0.16 * Math.random();
-      COLS[k * 3] = c.r * vv; COLS[k * 3 + 1] = c.g * vv; COLS[k * 3 + 2] = c.b * vv;
+      COLS[k * 3] = Math.min(255, c.r * vv * 255); COLS[k * 3 + 1] = Math.min(255, c.g * vv * 255); COLS[k * 3 + 2] = Math.min(255, c.b * vv * 255);
     }
     if (yieldFn && performance.now() - t > 30) { progress?.(j / NZ); await yieldFn(); t = performance.now(); }
   }
   const ncx = Math.ceil((NX - 1) / CH), ncz = Math.ceil((NZ - 1) / CH);
   for (let cj = 0; cj < ncz; cj++) for (let ci = 0; ci < ncx; ci++) {
     // the far version of every patch is built now; the close-up one only when you get near it (and freed when you leave)
-    const lo = new THREE.Mesh(chunkGeo(ci, cj, 4), terrainMat);
+    const lo = new THREE.Mesh(chunkGeo(ci, cj, HUGE ? 2 : 4), terrainMat);
     lo.receiveShadow = true; lo.matrixAutoUpdate = false;
     WG.add(lo);
     tchunks.push({ hi: null, lo, ci, cj, x: X0 + (ci + 0.5) * CH * STEP, z: Z0 + (cj + 0.5) * CH * STEP });
@@ -172,6 +176,13 @@ function chunked(list, geo, place, size, range, shadow) {
   for (const b of bucket(list, size)) { b.items.forEach(t => t.place = place); small.push({ x: b.x, z: b.z, size, range, shadow, m: inst(geo, b.items, false, true) }); }
 }
 export function buildVegetation() {
+  // Calder Basin uses the realistic trees and bushes (realveg.js); its dead trees and rocks are drawn as on other maps
+  if (HUGE) {
+    buildRealVeg(WG, trees, bushes);
+    chunked(trees.filter(t => t.kind === 'dead'), GEO.dead(), (t, o, c) => { o.position.set(t.x, t.y - 0.2, t.z); o.rotation.set(0, t.rot, 0); o.scale.setScalar(t.s); c.setRGB(1, 1, 1); }, BIG, 600, true);
+    chunked(rocks, GEO.rock(), (t, o, c) => { o.position.set(t.x, t.y - t.s * 0.25, t.z); o.rotation.set(t.rot * 0.3, t.rot, 0); o.scale.setScalar(t.s); c.setRGB(1, 1, 1); }, BIG, 900, true);
+    return;
+  }
   const tp = (t, o, c) => { o.position.set(t.x, t.y - 0.2, t.z); o.rotation.set((t.tint - 0.5) * 0.06, t.rot, (t.tint - 0.5) * 0.05); o.scale.set(t.s, t.s * (0.9 + t.tint * 0.35), t.s); c.setHSL(0.25, 0.1, 0.8 + t.tint * 0.35); };
   const tb = (t, o, c) => { o.position.set(t.x, t.y - 0.2, t.z); o.rotation.set(0, t.rot, (t.tint - 0.5) * 0.08); o.scale.set(t.s, t.s * (0.85 + t.tint * 0.3), t.s); c.setRGB(0.8 + t.tint * 0.35, 0.85 + t.tint * 0.25, 0.75 + t.tint * 0.1); };
   const KINDS = { pine: [GEO.pine(), tp, 'con'], spruce: [GEO.spruce(), tp, 'con'], broad: [GEO.broad(), tb, 'brd'], birch: [GEO.birch(), tb, 'brd'] };
@@ -202,11 +213,13 @@ export function updateLOD(px, pz) {
   const jump = Math.hypot(px - lodX, pz - lodZ) > 250; lodX = px; lodZ = pz;
   // terrain: close-up patches near you (a couple built per frame, nearest first), simple ones further out
   let build = jump ? 1e9 : 2;
+  // far patches past the fog aren't drawn at all (the 20 km map has over a thousand)
+  const loFar = (scene.fog ? scene.fog.far : 4800) + 1500;
   const near = tchunks.map(t => [t, Math.hypot(t.x - px, t.z - pz)]).sort((a, b) => a[1] - b[1]);
   for (const [t, d] of near) {
     if (d < 650 && !t.hi && build > 0) { build--; t.hi = new THREE.Mesh(chunkGeo(t.ci, t.cj, 1), terrainMat); t.hi.receiveShadow = true; t.hi.matrixAutoUpdate = false; WG.add(t.hi); }
     if (d > 900 && t.hi) { WG.remove(t.hi); t.hi.geometry.dispose(); t.hi = null; }
-    const hiOn = !!t.hi && d < 650; if (t.hi) t.hi.visible = hiOn; t.lo.visible = !hiOn;
+    const hiOn = !!t.hi && d < 650; if (t.hi) t.hi.visible = hiOn; t.lo.visible = !hiOn && d < loFar;
   }
   const HI = 200 * gfx.view, FAR = 1600 * gfx.view; let n = 0, vegBuild = jump ? 1e9 : 3;
   for (const c of cells) {
@@ -223,6 +236,7 @@ export function updateLOD(px, pz) {
     }
   }
   for (const s of small) { const d = Math.max(0, Math.hypot(s.x - px, s.z - pz) - s.size * 0.71); n += show(s.m, d < s.range * gfx.view); s.m.castShadow = s.shadow && d < 60; }
+  if (HUGE) { n += updateRealVeg(px, pz, gfx.view, performance.now() / 1000); updateCity(px, pz, gfx.view); }
   lodStats.veg = n;
   for (const b of pchunks) b.m.visible = Math.hypot(b.x - px, b.z - pz) < 3200;
 }
@@ -317,6 +331,7 @@ export function buildProps() {
     const cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
     add(`${Math.floor(cx / 256)}|${Math.floor(cz / 256)}|${p.color}|${p.mat}`, g.toNonIndexed(), cx, cz);
   }
+  if (HUGE) buildCityDraw(WG);
   for (const [k, g] of groups) {
     const [, , kind] = k.split('|');
     const m = new THREE.Mesh(mergeGeometries(g.geos), kind === 'steel' ? batchSteel : batchMatte);
@@ -375,7 +390,7 @@ export function hitTarget(t, power = 1) { t.swingV += 5 * power; t.hits++; if (!
 
 // free the current map's terrain, trees, buildings and signs (shared materials stay)
 export function disposeWorld() {
-  resetGrass();
+  resetGrass(); disposeRealVeg(); disposeCity();
   WG.traverse(o => { if (o.geometry && !o.geometry.userData?.keep) o.geometry.dispose(); if (o.isInstancedMesh) o.dispose(); if (o.material?.map) { o.material.map.dispose(); o.material.dispose(); } });
   WG.clear();
   tchunks.length = 0; cells.length = 0; small.length = 0; pchunks.length = 0; COLS = null; lodX = lodZ = 1e9;

@@ -1,6 +1,6 @@
 // Copper Crater: boot, input, camera, HUD, menus and the main loop.
 import * as THREE from 'three';
-import { generateAsync, heightAt, MAP, MAPS, MAPID, setMap, rememberMap } from './terrain.js';
+import { generateAsync, heightAt, MAP, MAPS, MAPID, setMap, rememberMap, opsOnly, PLAYX } from './terrain.js';
 import { buildLayout, props, TDM } from './layout.js';
 import { scene, sky, followSun, buildTerrain, buildVegetation, buildProps, updateGrass, resetGrass, updateTargets, updateLOD, wind, gfx, sun, disposeWorld } from './world.js';
 import { resetCollide } from './collide.js';
@@ -1231,10 +1231,10 @@ function spectate(dt) {
   const sp = (K('sprint') ? 120 : 35) * dt, fx = -Math.sin(P.yaw), fz = -Math.cos(P.yaw), cp = Math.cos(P.pitch);
   const f = (K('fwd') ? 1 : 0) - (K('back') ? 1 : 0), r = (K('right') ? 1 : 0) - (K('left') ? 1 : 0);
   SPEC.x += (fx * cp * f - fz * r) * sp; SPEC.z += (fz * cp * f + fx * r) * sp; SPEC.y += (Math.sin(P.pitch) * f + (K('jump') ? 1 : 0) - (K('crouch') ? 1 : 0)) * sp;
-  SPEC.x = Math.max(-PLAYXZ, Math.min(PLAYXZ, SPEC.x)); SPEC.z = Math.max(-PLAYXZ, Math.min(PLAYXZ, SPEC.z));
+  const LIM = Math.max(PLAYXZ, PLAYX + 200); SPEC.x = Math.max(-LIM, Math.min(LIM, SPEC.x)); SPEC.z = Math.max(-LIM, Math.min(LIM, SPEC.z));
   SPEC.y = Math.max(heightAt(SPEC.x, SPEC.z) + 2, Math.min(900, SPEC.y));
 }
-const PLAYXZ = 5200;
+const PLAYXZ = 5200; // (the 20 km map lets the spectator camera go wider: see spectate)
 let opsUseOn = false;
 function frameBody(now) {
   const t0 = performance.now();
@@ -1487,8 +1487,8 @@ function showLobby(st) {
       ${onlineOK ? `<label class="chk" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="lbList" ${listed ? 'checked' : ''}> List this match so others can join</label>` : '<span class="note">Online play works on the game\'s website, not inside Claude.</span>'}
     </div>` : ''}
     <div class="lgrid">
-      <label>Mode<select id="lbMode" ${dis}>${opt('tdm', 'Team Deathmatch', s.mode)}${opt('front', 'Frontline', s.mode)}${opt('ops', 'Operations', s.mode)}</select></label>
-      <label>Map<select id="lbMap" ${dis}>${Object.entries(MAPS).map(([k, m]) => opt(k, m.name, st.map)).join('')}</select></label>
+      <label>Mode<select id="lbMode" ${dis}>${[['tdm', 'Team Deathmatch'], ['front', 'Frontline'], ['ops', 'Operations']].map(([v, t]) => opt(v, t, s.mode).replace('<option', v !== 'ops' && opsOnly(st.map) ? '<option disabled' : '<option')).join('')}</select></label>
+      <label>Map<select id="lbMap" ${dis}>${Object.entries(MAPS).map(([k, m]) => opt(k, m.name + (m.ops ? ' (Operations only)' : ''), st.map).replace('<option', s.mode !== 'ops' && m.ops ? '<option disabled' : '<option')).join('')}</select></label>
       <label>Players<select id="lbSize" ${dis}>${sizes.map(n => opt(n, n + ' v ' + n, s.size)).join('')}</select></label>
       <label>Difficulty<select id="lbSkill" ${dis}>${opt(0.75, 'Recruit', s.skill)}${opt(1, 'Regular', s.skill)}${opt(1.3, 'Veteran', s.skill)}</select></label>
       ${s.mode === 'tdm' ? `<label>Kill limit<select id="lbLimit" ${dis}>${[30, 40, 60, 100, 150].map(n => opt(n, n, s.limit)).join('')}</select></label>` : `<label>Attacking team<select id="lbAtt" ${dis}>${opt('A', TN('A'), s.att)}${opt('B', TN('B'), s.att)}</select></label>`}
@@ -1529,7 +1529,7 @@ function showLobby(st) {
     if (nm) nm.onchange = () => { S.pname = cleanName(nm.value); nm.value = S.pname; saveS(); if ($('pname')) $('pname').value = S.pname; lobbyRename(S.pname, S.mname); };
     if (mn) mn.onchange = () => { S.mname = mn.value.trim().slice(0, 18); saveS(); lobbyRename(S.pname, S.mname); };
     if (li) li.onchange = () => { S.listed = li.checked; saveS(); lobbyListed(li.checked, S.pname || 'Player', S.mname); };
-    $('lbStart').onclick = () => { if (!mapLoading && lobbyMapsReady()) launchFromLobby(); };
+    $('lbStart').onclick = () => { if (opsOnly(MAPID) && lastLobby?.mode !== 'ops') { msg(`${MAP.name} is for Operations only`, 3); return; } if (!mapLoading && lobbyMapsReady()) launchFromLobby(); };
     $('lbClose').onclick = () => { closeLobby(); stopHosting(); showLobby(null); };
   } else $('lbLeave').onclick = () => { leave(); showLobby(null); refreshList(); };
   box.querySelectorAll('[data-team]').forEach(b => b.onclick = () => set({ team: b.dataset.team }));
@@ -1639,6 +1639,7 @@ loadBrain().then(brainLine);
 $('mapSel').innerHTML = Object.entries(MAPS).map(([k, m]) => `<option value="${k}" ${k === MAPID ? 'selected' : ''}>${esc(m.name)}</option>`).join('');
 $('mapBlurb').textContent = MAP.blurb;
 $('mapSel').onchange = () => { const k = $('mapSel').value; if (k === MAPID) return; loadMap(k); };
+setTimeout(() => mapStatus(), 0); // (Operations-only maps: grey out the other modes from the start)
 // ---------- boot
 // make the world for the current map. At boot it shows on the loading screen; later (another map picked in the menu or
 // the lobby) it runs in the background, a slice at a time, while the menu and the lobby connection keep working.
@@ -1687,6 +1688,8 @@ function mapStatus() {
   const e = document.getElementById('lbMapLoad'); if (e) e.textContent = t || 'Map ready';
   const b = document.getElementById('lbStart'); if (b && NET.role !== 'client') b.disabled = !!mapLoading || !lobbyMapsReady();
   document.querySelectorAll('.modes button, #goRange').forEach(x => { x.disabled = !!mapLoading; });
+  // maps made only for Operations (Calder Basin): Frontline and Team Deathmatch can't be started on them
+  for (const id of ['goFront', 'goTdm']) { const b = $(id); if (!b) continue; const no = opsOnly(MAPID); b.disabled ||= no; b.title = no ? `${MAP.name} is for Operations only` : ''; b.textContent = no ? 'Operations only' : 'Deploy'; }
 }
 globalThis.__cc = { loadMap: (id, f) => loadMap(id, f), get loading() { return mapLoading; } };
 async function boot(saved) {

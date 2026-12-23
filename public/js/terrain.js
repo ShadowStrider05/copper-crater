@@ -5,7 +5,10 @@ export const MAPS = {
   pass: { name: 'Highland Pass', blurb: 'A mountain road climbing through pine forest to a dam, with snow on the peaks.' },
   coast: { name: 'Saltmarsh Coast', blurb: 'Flat hedged fields, canals and a marsh running down to the sea and a harbour.' },
   delta: { name: 'Korvan Delta', blurb: '10 x 10 km border region: a port city where the river fans out into the sea, farmland and towns, and hills with an airfield. Built for Operations.' },
+  basin: { name: 'Calder Basin', blurb: '20 x 20 km valley with the city of Calder in the middle: about 3 km of streets and multi-storey buildings on both banks of a river, villages, farms, forest and hills, an airstrip for each side. Operations only.', ops: true },
 };
+// maps that only Operations can be played on
+export const opsOnly = id => !!MAPS[id]?.ops;
 // a map in the address wins (links, joining a match); otherwise the map you last played, saved in this browser; otherwise Kessel Valley
 const LAST_MAP = 'cc-map';
 const pickId = () => {
@@ -16,8 +19,8 @@ const pickId = () => {
 // called once a map has finished building, so a map that fails to load is never the one picked next time
 export function rememberMap() { try { globalThis.localStorage?.setItem(LAST_MAP, MAPID); } catch {} }
 // the map's size and everything else map-specific is set by setMap(); the world can be rebuilt for another map in place
-export let MAPID, MAP, BIG, SX, SZ, X0, Z0, NX, NZ, PLAYX, PLAYZ, PLAY, RIVER_W, CHANNELS, H;
-export const STEP = 5;
+export let MAPID, MAP, BIG, HUGE, SX, SZ, X0, Z0, NX, NZ, PLAYX, PLAYZ, PLAY, RIVER_W, CHANNELS, H;
+export let STEP = 5; // metres between height samples (10 on the 20 km map)
 export const WATER = 0;
 
 export const SITES = {};
@@ -46,6 +49,31 @@ if (MAPID === 'valley') {
     ],
     dspawn: [{ x: -2180, z: 200 }, { x: -1230, z: 380 }, { x: -230, z: 160 }, { x: 760, z: 320 }, { x: 1680, z: 420 }, { x: 2790, z: 40 }],
     tdm: { zone: { x0: -700, x1: -170, z0: -140, z1: 330 }, A: { x: -660, z: 260 }, B: { x: -210, z: -90 } },
+  });
+} else if (MAPID === 'basin') {
+  CRATER.x = 99999; CRATER.r = 0;
+  Object.assign(RANGE, { x0: -8000, x1: -7120, z: -6900 });
+  const points = [
+    { x: -6200, z: -5200, n: 'Millford', r: 200, kind: 'village' },
+    { x: -3600, z: -2400, n: 'Signal Hill', r: 70, kind: 'radio' },
+    { x: -150, z: -250, n: 'Calder Square', r: 220, kind: 'city' },
+    { x: 1250, z: -1050, n: 'Calder Rail Yard', r: 180, kind: 'city' },
+    { x: 4300, z: 3100, n: 'Ashgrove Works', r: 160, kind: 'works' },
+    { x: 6900, z: 6100, n: 'Hollow Ridge', r: 70, kind: 'radio' },
+  ];
+  const dspawn = points.map((q, i) => { const nx = points[Math.min(i + 1, 5)], pv = points[Math.max(i - 1, 0)]; const dx = i < 5 ? nx.x - q.x : q.x - pv.x, dz = i < 5 ? nx.z - q.z : q.z - pv.z, l = Math.hypot(dx, dz); return { x: q.x + dx / l * (q.r + 60), z: q.z + dz / l * (q.r + 60) }; });
+  const ops = [
+    { x: -7000, z: 2500, n: 'Kestrel Battery', r: 90, kind: 'artillery' }, { x: 5500, z: -6500, n: 'Quarry Battery', r: 90, kind: 'artillery' },
+    { x: -2500, z: 6500, n: 'West AA Site', r: 80, kind: 'aa' }, { x: 8300, z: -1900, n: 'East AA Site', r: 80, kind: 'aa' },
+    { x: -8200, z: 7300, n: 'Fenwick Mast', r: 60, kind: 'comms' }, { x: 3000, z: -8000, n: 'Brae Hill Mast', r: 60, kind: 'comms' },
+    { x: -4800, z: 4200, n: 'Crash Site Alpha', r: 70, kind: 'crash' }, { x: 2500, z: 6800, n: 'Crash Site Bravo', r: 70, kind: 'crash' },
+    { x: -1500, z: -6800, n: 'Mayor\'s Villa', r: 80, kind: 'villa' }, { x: 7600, z: 4600, n: 'Lakeside Villa', r: 80, kind: 'villa' },
+    { x: -5800, z: -900, n: 'Motor Pool', r: 90, kind: 'motorpool' }, { x: 4600, z: -4100, n: 'Depot Motor Pool', r: 90, kind: 'motorpool' },
+    { x: -9000, z: -2700, n: 'Ordnance Bunker', r: 70, kind: 'cache' }, { x: 9000, z: -5200, n: 'Hill Bunker', r: 70, kind: 'cache' },
+  ];
+  Object.assign(SITES, {
+    start: { x: -8200, z: -7600 }, points, dspawn, ops, defHQ: { x: 8500, z: 2500 },
+    tdm: { zone: { x0: points[2].x - 260, x1: points[2].x + 260, z0: points[2].z - 230, z1: points[2].z + 230 }, A: { x: points[2].x - 240, z: points[2].z }, B: { x: points[2].x + 240, z: points[2].z } },
   });
 } else if (MAPID === 'delta') {
   CRATER.x = 99999; CRATER.r = 0;
@@ -122,6 +150,7 @@ export function riverZ(x) {
   if (MAPID === 'pass') return 1e6; // no river in the mountains
   if (MAPID === 'coast') return -170 + 140 * Math.sin(x * 0.0012) + 60 * Math.sin(x * 0.0035 + 2);
   if (MAPID === 'delta') return 220 + 260 * Math.sin(x * 0.0006) + 90 * Math.sin(x * 0.0021 + 1);
+  if (MAPID === 'basin') return 600 * Math.sin(x * 0.00021 + 0.9) + 200 * Math.sin(x * 0.0012 + 2) + 60 * Math.sin(x * 0.0041);
   return -300 + 180 * Math.sin(x * 0.0011) + 90 * Math.sin(x * 0.0031 + 1);
 }
 // the delta: west of SPLIT the river fans out into three channels down to the sea
@@ -147,6 +176,7 @@ function baseHeight(x, z) {
   if (MAPID === 'pass') return passHeight(x, z);
   if (MAPID === 'coast') return coastHeight(x, z);
   if (MAPID === 'delta') return deltaHeight(x, z);
+  if (MAPID === 'basin') return basinHeight(x, z);
   let h = 14 + fbm(x * 0.0032, z * 0.0032, 5) * 30 + fbm(x * 0.0009 + 9, z * 0.0009 - 4, 3) * 34;
   h += Math.pow(1 - Math.abs(fbm(x * 0.0018 - 3, z * 0.0018 + 7, 3)), 3) * 20;
   const ex = Math.abs(x) - (PLAYX + 60), ez = Math.abs(z) - (PLAYZ + 60);
@@ -195,6 +225,42 @@ function deltaHeight(x, z) {
   h += edge(x, z) * (90 + fbm(x * 0.005, z * 0.005, 3) * 50) * (ds > 250 ? 1 : 0.15);
   return h;
 }
+// ---------- Calder Basin (20 x 20 km): the city of Calder in the middle, on both banks of the river
+// the city's outline: a wobbly ring about 3 km across. townEdge > 0 inside, in metres from the edge
+export const TOWN = { x: 0, z: 0 };
+export function townEdge(x, z) {
+  const dx = x - TOWN.x, dz = z - TOWN.z, a = Math.atan2(dz, dx);
+  return 1420 + 240 * Math.sin(2 * a + 0.7) + 160 * Math.sin(3 * a + 2.1) + 100 * Math.sin(5 * a + 0.4) - Math.hypot(dx, dz);
+}
+// the city's ground: level, 6 m above the river (quay walls along the banks)
+export const TOWN_H = 6;
+const townW = (x, z) => smooth(-450, 0, townEdge(x, z));
+function basinHeight(x, z) {
+  let h = 34 + fbm(x * 0.00045 + 3, z * 0.00045 - 8, 4) * 55 + fbm(x * 0.0019, z * 0.0019, 4) * 14 + fbm(x * 0.006, z * 0.006, 2) * 3;
+  // highlands to the north, a lower ridge to the south
+  const hi = smooth(2500, 7500, z) + smooth(-4000, -8500, z) * 0.6;
+  const ridge = 1 - Math.abs(fbm(x * 0.00055 - 4, z * 0.00055 + 2, 5));
+  h += hi * (30 + Math.pow(ridge, 2.2) * 190 + fbm(x * 0.0024 + 7, z * 0.0024, 3) * 25);
+  // the basin drains to the river
+  const rd = Math.abs(z - riverZ(x));
+  h = lerp(h, 7 + fbm(x * 0.003, z * 0.003, 2) * 4, (1 - smooth(300, 2600, rd)) * 0.7);
+  // the radio hills
+  for (const k of [1, 5]) { const p = SITES.points[k], d = Math.hypot(x - p.x, z - p.z); h += 30 * Math.exp(-Math.pow(d / 300, 2)); }
+  // Sorrel Lake, south-east of the city
+  const lk = Math.hypot((x - 6100) * 0.8, z + 2600) / (800 + 260 * fbm(x * 0.002, z * 0.002, 2));
+  if (lk < 1.6) h = lerp(h, -5, 1 - smooth(0.7, 1.5, lk));
+  h += edge(x, z) * (200 + fbm(x * 0.004, z * 0.004, 3) * 80);
+  return lk < 1.6 ? h : Math.max(h, 2.5);
+}
+// pavement in towns (roads, pavements, squares, building floors), 1 m cells: no grass or trees grow there
+// (and rects: runways and aprons, code 1)
+export const PAVE = { m: null, x0: 0, z0: 0, w: 0, h: 0, rects: [] };
+export function paved(x, z) {
+  for (const r of PAVE.rects) if (x > r.x0 && x < r.x1 && z > r.z0 && z < r.z1) return 1;
+  const m = PAVE.m; if (!m) return 0;
+  const i = Math.floor(x - PAVE.x0), j = Math.floor(z - PAVE.z0);
+  return i >= 0 && j >= 0 && i < PAVE.w && j < PAVE.h ? m[i + j * PAVE.w] : 0;
+}
 export const nearField = (x, z, pad = 120) => FIELDS.some(f => x > f.x0 - pad && x < f.x1 + pad && Math.abs(z - f.z) < f.half + pad);
 export function inSea(x, z) { return MAPID === 'coast' ? z < seaZ(x) + 20 : MAPID === 'delta' ? x < seaX(z) + 20 : false; }
 const flatTargets = [];
@@ -204,6 +270,11 @@ function flatten() {
   FIELDS.length = 0;
   if (MAPID === 'delta') {
     FIELDS.push(Object.assign(AIRSTRIP, { at: 'def', dir: -1, name: 'Korvan Airfield' }), { x0: -3300, x1: -1600, z: 4300, half: 32, blend: 130, h: 0, at: 'start', dir: 1, name: 'Southfield Strip' });
+  }
+  if (MAPID === 'basin') {
+    FIELDS.push({ x0: -9400, x1: -7700, z: -8550, half: 32, blend: 130, h: 0, at: 'start', dir: 1, name: 'Westbrook Strip' }, { x0: 7700, x1: 9400, z: 1700, half: 32, blend: 130, h: 0, at: 'def', dir: -1, name: 'Calder Airfield' });
+  }
+  if (FIELDS.length) {
     for (const f of FIELDS) { let t = 0; for (let k = 0; k <= 8; k++) t += baseHeight(f.x0 + (f.x1 - f.x0) * k / 8, f.z); f.h = Math.max(2.5, t / 9); }
   }
   RANGE.h = baseHeight(RANGE.x0 + 10, RANGE.z);
@@ -218,10 +289,12 @@ function rawHeight(x, z) {
     const dz = Math.abs(z - f.z), ex = Math.max(f.x0 - x, x - f.x1, 0);
     h = lerp(h, f.h, (1 - smooth(f.half + 60, f.half + 60 + f.blend, dz)) * (1 - smooth(60, 260, ex)));
   }
+  const tw = HUGE ? townW(x, z) : 0;
+  if (tw > 0) h = lerp(h, TOWN_H, tw);
   const rd = riverDist(x, z);
   if (!inSea(x, z)) {
     const w = RIVER_W, bed = 2.2;
-    const valley = 1 - smooth(16 * w, 140 * w, rd);
+    const valley = (1 - smooth(16 * w, 140 * w, rd)) * (1 - tw); // through the city the river runs between quay walls
     h = lerp(h, Math.min(h, bed + rd * 0.1), valley);
     h = lerp(h, bed - 3.9, 1 - smooth(6 * w, 15 * w, rd));
   }
@@ -240,11 +313,13 @@ function rawHeight(x, z) {
 }
 
 export function setMap(id) {
-  MAPID = MAPS[id] ? id : 'valley'; MAP = MAPS[MAPID]; BIG = MAPID === 'delta';
-  SX = BIG ? 10900 : 7900; SZ = SX; X0 = -SX / 2; Z0 = -SZ / 2; NX = SX / STEP + 1; NZ = SZ / STEP + 1;
-  PLAYX = BIG ? 5000 : 3500; PLAYZ = PLAYX; PLAY = PLAYZ;
-  RIVER_W = MAPID === 'pass' ? 0.6 : MAPID === 'delta' ? 1.5 : 1; // the mountain stream is narrower, the delta river wider
-  CHANNELS = MAPID === 'pass' ? [] : MAPID !== 'delta' ? [{ z: riverZ, w: 1 }] : [
+  MAPID = MAPS[id] ? id : 'valley'; MAP = MAPS[MAPID]; HUGE = MAPID === 'basin'; BIG = MAPID === 'delta' || HUGE;
+  STEP = HUGE ? 10 : 5;
+  SX = HUGE ? 21000 : BIG ? 10900 : 7900; SZ = SX; X0 = -SX / 2; Z0 = -SZ / 2; NX = SX / STEP + 1; NZ = SZ / STEP + 1;
+  PLAYX = HUGE ? 10000 : BIG ? 5000 : 3500; PLAYZ = PLAYX; PLAY = PLAYZ;
+  RIVER_W = MAPID === 'pass' ? 0.6 : MAPID === 'delta' ? 1.5 : HUGE ? 1.3 : 1; // the mountain stream is narrower, the delta river wider
+  PAVE.m = null; PAVE.rects.length = 0;
+  CHANNELS = MAPID === 'pass' ? [] : MAPID !== 'delta' ? [{ z: riverZ, w: RIVER_W }] : [
   { z: riverZ, w: 1.5 },
   { z: x => riverZ(x) - brOff(x) + 70 * Math.sin(x * 0.003) * smooth(SPLIT, SPLIT - 600, x), w: 1.0, x1: SPLIT },
   { z: x => riverZ(x) + brOff(x) * 0.9 + 60 * Math.sin(x * 0.0037 + 2) * smooth(SPLIT, SPLIT - 600, x), w: 1.0, x1: SPLIT },
@@ -330,6 +405,7 @@ export function surfaceAt(x, z) {
   const h = heightAt(x, z);
   if (h < WATER + 0.05) return 'water';
   if (onLane(x, z, 2) || roadDist(x, z) < 0) return 'gravel';
+  if (paved(x, z)) return 'concrete';
   if (inCrater(x, z)) return 'rock';
   if (normalAt(x, z).y < 0.8) return 'rock';
   if (riverDist(x, z) < 22) return 'dirt';
@@ -338,7 +414,7 @@ export function surfaceAt(x, z) {
 // how thick the grass is here (0..1); used both to draw it and to hide people lying in it
 export function grassCover(x, z) {
   const h = heightAt(x, z);
-  if (h < WATER + 0.25 || inCrater(x, z) || onLane(x, z, 1) || roadDist(x, z) < 0.5) return 0;
+  if (h < WATER + 0.25 || inCrater(x, z) || onLane(x, z, 1) || roadDist(x, z) < 0.5 || paved(x, z)) return 0;
   if (normalAt(x, z).y < 0.84 || (MAPID === 'pass' && h > 160)) return 0;
   return Math.max(0, Math.min(1, 0.7 + fbm(x * 0.008 - 5, z * 0.008 + 3, 2) * 1.2));
 }

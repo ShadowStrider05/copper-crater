@@ -5,7 +5,7 @@ export const boxes = [];   // {x0,x1,y0,y1,z0,z1,mat, target?}
 export const cyls = [];    // {x,z,r,y0,y1,mat}
 const GC = 8, grid = new Map();
 let stamp = 1;
-const key = (i, j) => (i + 512) * 4096 + (j + 512);
+const key = (i, j) => (i + 2048) * 8192 + (j + 2048); // room for the 20 km map (8 m cells, ±16 km)
 
 function insert(o, x0, x1, z0, z1) {
   for (let i = Math.floor(x0 / GC); i <= Math.floor(x1 / GC); i++)

@@ -1,6 +1,7 @@
 // The map (M): the whole valley, you, your teammates, your vehicle, the objectives,
 // and enemies only while someone on your side can see them.
-import { heightAt, roadDist, PLAYX, PLAYZ, WATER, MAP } from './terrain.js';
+import { heightAt, roadDist, PLAYX, PLAYZ, WATER, MAP, paved } from './terrain.js';
+import { BUILDINGS } from './basin.js';
 import { trees, FRONT, TDM } from './layout.js';
 import { boxes, segment } from './collide.js';
 import { actors } from './actors.js';
@@ -12,14 +13,14 @@ import { TEAMS } from './data.js';
 import { OTYPES } from './ops.js';
 import { crates, TRUCK_FULL } from './vehicles.js';
 
-const PX = 5; // metres per pixel of the background
+let PX = PLAYX > 6000 ? 10 : 5; // metres per pixel of the background (10 on the 20 km map, so the picture stays 2000 px)
 let bg = null, wrap = null, cv = null, open = false, drawT = 0;
 let W = Math.round(PLAYX * 2 / PX), H = Math.round(PLAYZ * 2 / PX);
 export const toC = (x, z) => [(x + PLAYX) / PX, (z + PLAYZ) / PX];
 export const fromC = (cx, cz) => [cx * PX - PLAYX, cz * PX - PLAYZ];
 export let MAPW = W, MAPH = H;
 // a new map: a new background, at the new size
-export function resetMap() { W = MAPW = Math.round(PLAYX * 2 / PX); H = MAPH = Math.round(PLAYZ * 2 / PX); bg = null; if (cv) { cv.width = W; cv.height = H; } if (mv) mv.mpp = 0; }
+export function resetMap() { PX = PLAYX > 6000 ? 10 : 5; W = MAPW = Math.round(PLAYX * 2 / PX); H = MAPH = Math.round(PLAYZ * 2 / PX); bg = null; if (cv) { cv.width = W; cv.height = H; } if (mv) mv.mpp = 0; }
 
 function buildBackground() {
   bg = document.createElement('canvas'); bg.width = W; bg.height = H;
@@ -30,6 +31,7 @@ function buildBackground() {
     const sh = Math.max(-1, Math.min(1, ((heightAt(x - PX, z - PX) - h) * 0.35)));
     let r, gg, b;
     if (h < WATER) { r = 58; gg = 92; b = 112; }
+    else if (paved(x, z)) { r = 150; gg = 146; b = 136; }
     else if (roadDist(x, z) < 3.5) { r = 170; gg = 150; b = 112; }
     else { const t = Math.min(1, Math.max(0, h / 160)); r = 92 + t * 60; gg = 104 + t * 40; b = 64 + t * 50; }
     const l = 1 + sh * 0.35; D[k] = r * l; D[k + 1] = gg * l; D[k + 2] = b * l; D[k + 3] = 255;
@@ -38,7 +40,9 @@ function buildBackground() {
   g.fillStyle = 'rgba(30,52,30,0.55)';
   for (let n = 0; n < trees.length; n += 2) { const t = trees[n]; const [cx, cz] = toC(t.x, t.z); g.fillRect(cx, cz, 1, 1); }
   g.fillStyle = 'rgba(40,34,30,0.9)';
-  for (const o of boxes) if (o.y1 - o.y0 > 2 && (o.x1 - o.x0) * (o.z1 - o.z0) > 6) { const [a, c] = toC(o.x0, o.z0); g.fillRect(a, c, Math.max(1, (o.x1 - o.x0) / PX), Math.max(1, (o.z1 - o.z0) / PX)); }
+  for (const o of boxes) if (!o.city && o.y1 - o.y0 > 2 && (o.x1 - o.x0) * (o.z1 - o.z0) > 6) { const [a, c] = toC(o.x0, o.z0); g.fillRect(a, c, Math.max(1, (o.x1 - o.x0) / PX), Math.max(1, (o.z1 - o.z0) / PX)); }
+  // the city's buildings (Calder Basin), darker the taller they are
+  for (const b of BUILDINGS) { g.fillStyle = `rgba(${60 - b.floors * 4},${52 - b.floors * 3},${46 - b.floors * 3},0.92)`; const [a, c] = toC(b.x0, b.z0); g.fillRect(a, c, Math.max(1, (b.x1 - b.x0) / PX), Math.max(1, (b.z1 - b.z0) / PX)); }
 }
 // ---------- marks on the map
 export const MARKS = {

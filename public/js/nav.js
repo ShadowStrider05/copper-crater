@@ -4,8 +4,8 @@ import { heightAt, normalAt, WATER, PLAYX, PLAYZ } from './terrain.js';
 import { boxes, cyls } from './collide.js';
 
 function makeGrid(x0, z0, w, h, cs) { return { x0, z0, w, h, cs, cost: new Uint8Array(w * h) }; }
-// the 10 km map uses 6 m cells to keep the grid (and the search buffers) the same size
-const coarseFor = () => { const CS = PLAYX > 4000 ? 6 : 4; return makeGrid(-PLAYX - 40, -PLAYZ - 40, Math.ceil((PLAYX + 40) * 2 / CS), Math.ceil((PLAYZ + 40) * 2 / CS), CS); };
+// the 10 km map uses 6 m cells to keep the grid (and the search buffers) the same size, the 20 km map 12 m cells
+const coarseFor = () => { const CS = PLAYX > 6000 ? 12 : PLAYX > 4000 ? 6 : 4; return makeGrid(-PLAYX - 40, -PLAYZ - 40, Math.ceil((PLAYX + 40) * 2 / CS), Math.ceil((PLAYZ + 40) * 2 / CS), CS); };
 export let COARSE = coarseFor();
 export let FINE = null;
 let MAXN = Math.max(COARSE.w * COARSE.h, 900 * 900);
@@ -40,7 +40,7 @@ function rasterBox(G, b, ag) {
   for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
     const x = G.x0 + (i + 0.5) * G.cs, z = G.z0 + (j + 0.5) * G.cs;
     const g = heightAt(x, z), top = b.y1 - g, k = i + j * G.w;
-    if (b.y1 - b.y0 <= 0.5 && !b.noClimb && top > -0.5 && top < 6) { if (x >= b.x0 && x <= b.x1 && z >= b.z0 && z <= b.z1) G.cost[k] = Math.max(1, G.cost[k] === 0 ? 1 : G.cost[k]); continue; } // decks and floors you walk on
+    if (b.y1 - b.y0 <= 0.5 && !b.noClimb && top > -0.5 && (top < 6 || b.deck)) { if (x >= b.x0 && x <= b.x1 && z >= b.z0 && z <= b.z1) G.cost[k] = Math.max(1, G.cost[k] === 0 ? 1 : G.cost[k]); continue; } // decks and floors you walk on
     const low = G.cs === 1 && top <= 1.3 && !b.noClimb;
     // low things (fences, sills, sandbags) count if they touch the cell at all; walls only if they cover its centre
     const h = low ? 0.5 : 0;
