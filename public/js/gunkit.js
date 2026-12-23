@@ -244,3 +244,26 @@ export function arMag(b, att, part = 'mag', mat = 'poly', bendK = 1.55, len0 = 0
     if (att.mag === 'fast') b.add(part, 'tan', box(0.011, 0.026, 0.024, 0, -0.012, 0.012, 0.003).rotateX(sl).translate(0, y - bend(y) * 0.08 - 0.004, -bend(y))); }
   for (const [x, y] of [[0.0035, 0.0215], [-0.0035, 0.0165]]) { b.add(part, 'brass', cyl(0.0047, 0.034, x, y, 0.0085, 12), cyl(0.0032, 0.007, x, y, -0.0115, 12)); b.add(part, 'copper', cyl(0.0028, 0.013, x, y, -0.0205, 12, 0.0006)); }
 }
+// folding iron sights on the rail (front at fF, rear at fR), folded flat when an optic is fitted. H: sight height above the rail
+export function foldIrons(b, H, irons, fF, fR, rail) {
+  const up = (g, f) => { if (!irons) g.rotateX(-Math.PI / 2 + 0.05); return g.translate(0, rail + (irons ? 0 : 0.0055), -f); };
+  if (fF !== null) {
+    b.add('root', 'black', box(0.024, 0.008, 0.02, 0, rail + 0.0025, -fF, 0.0012));
+    b.add('root', 'black', up(box(0.018, 0.0075, 0.006, 0, 0.0085, 0, 0.001), fF), up(box(0.0028, H - 0.008, 0.0028, 0, (H + 0.008) / 2, 0, 0.0003), fF));
+    for (const s of [-1, 1]) b.add('root', 'black', up(box(0.0024, H - 0.003, 0.006, s * 0.0095, (H + 0.009) / 2, 0, 0.0007).rotateZ(-s * 0.05), fF));
+  }
+  b.add('root', 'black', box(0.025, 0.008, 0.02, 0, rail + 0.0025, -fR, 0.0012));
+  b.add('root', 'black', up(box(0.014, 0.011, 0.005, 0, 0.0095, 0, 0.001), fR), up(new THREE.TorusGeometry(0.0062, 0.002, 10, 28).translate(0, H, 0), fR));
+}
+// a pistol grip like the M4's, its top at y -0.015 round f 0 (pass dx to shift it forward)
+export function arGrip(b, mat, df = 0) {
+  b.add('root', mat, side([[-0.026, -0.015], [-0.034, -0.026], [-0.0325, -0.036], [-0.054, -0.106], [-0.051, -0.113], [-0.017, -0.116], [-0.0125, -0.108], [-0.004, -0.083], [0.003, -0.075], [0.002, -0.062], [0.0095, -0.052], [0.009, -0.04], [0.02, -0.031], [0.0215, -0.017]].map(([f, y]) => [f + df, y]), 0.031, 0.0065, [], 3));
+  for (let i = 0; i < 9; i++) b.add('root', mat, box(0.0322, 0.0016, 0.021 - Math.abs(i - 4) * 0.0012, 0, 0, 0, 0.0004).rotateX(-0.3).translate(0, -0.05 - i * 0.006, 0.0155 + i * 0.00185 - df));
+}
+// trigger guard and trigger, the guard's front at f1
+export function trigGroup(b, f0, f1, y = -0.02, mat = 'black') {
+  const d = f1 - f0;
+  b.add('root', mat, side([[f0, y], [f0 + 0.004, y - 0.023], [f0 + 0.012, y - 0.031], [f1 - 0.008, y - 0.0315], [f1, y - 0.026], [f1, y]], 0.013, 0.0012, [P([[f0 + 0.0045, y - 0.002], [f0 + 0.0075, y - 0.021], [f0 + 0.014, y - 0.0278], [f1 - 0.0095, y - 0.0283], [f1 - 0.0033, y - 0.024], [f1 - 0.0033, y - 0.002]])]));
+  const t = f0 + d * 0.4;
+  b.add('root', 'steel', side([[t, y], [t - 0.0025, y - 0.01], [t + 0.0005, y - 0.0225], [t + 0.0035, y - 0.0225], [t + 0.0015, y - 0.011], [t + 0.0065, y]], 0.0065, 0.001));
+}
