@@ -36,3 +36,5 @@ A-10C sounds (cut into seamless loops and burst endings as `public/sfx/a10_*.mp3
 - GAU-8 cannon (`a10_gun`, `a10_gun_end`): "A-10 Warthog Cannon", edit by SoundEffectsFactory of a recording by nicStage (Freesound, live fire at Hardwood Range, Volk Field ANG base, 2011), licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Credited on the loading screen.
 - TF34 engines (`a10_engine`): "A-10 Thunderbolt maximum RPM" by soundfxstudio (Freesound sound 456267).
 - Strafing run heard from outside (`a10_strafe`, `a10_strafe_end`): "A-10 Warthog Strafe", supplied by the studio; source not recorded.
+
+MV-22B Osprey sounds are made in the game itself (no recording): two three-bladed rotors slapping at 397 rpm in helicopter mode and 333 rpm in aeroplane mode, the T406 turbines' whine, the gearbox and the rumble, all from Web Audio oscillators and noise in `audio.js` (`ospreyVoice`). No free-to-use Osprey recording with a licence that allows use in a game could be found.

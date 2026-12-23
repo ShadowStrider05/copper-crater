@@ -476,6 +476,7 @@ export function sfx(name, opt = {}) {
     }
     case 'jump': noise(t, 0.1, 900, 1, 0.12, 'bandpass', out); break;
     case 'land': noise(t, 0.16, 500, 0.8, Math.min(0.45, 0.1 + (opt.speed || 6) * 0.03), 'bandpass', out); tone(t, 0.12, 90, 50, 0.2, 'sine', out); break;
+    case 'chute': noise(t, 0.7, 1100, 0.6, 0.3, 'bandpass', out, 0.05, 400); noise(t + 0.55, 0.45, 160, 0.9, 0.55, 'lowpass', out, 0.01); noise(t + 0.6, 1.2, 2200, 0.5, 0.08, 'bandpass', out, 0.2); break;
     case 'slide': noise(t, 0.7, 1100, 0.6, 0.18, 'bandpass', out, 0.05); break;
     case 'vault': noise(t, 0.12, 700, 1, 0.16, 'bandpass', out); noise(t + 0.25, 0.12, 600, 1, 0.14, 'bandpass', out); break;
     case 'inhale': noise(t, 0.45, 1500, 0.7, 0.08, 'bandpass', out, 0.2); break;
@@ -652,6 +653,76 @@ export function jetVoice(kind = 'f35', cold = false) {
       }
       g.gain.setTargetAtTime(0, t, 0.3); setTimeout(() => { for (const o of [wh, rs, lo, cs, as, ...rec.map(r => r.src)]) try { o.stop(); } catch {} }, 1500);
     },
+  };
+}
+// ---------- the MV-22B Osprey, made up from what makes its sound (no recording we could use; see README):
+// two 11.6 m three-bladed proprotors at 397 rpm in a hover (a deep beat of about 20 blade passes a second, each one
+// a low thump with a slap of air on top; the two rotors drift in and out of step), 333 rpm with the nacelles
+// forward (a lower, buzzier prop note); the broadband hiss of the blades ("a pit of hissing snakes"), pulsing
+// with the beat; and the two Rolls-Royce AE 1107C turboshafts' whine and the gearboxes' tone, which is most of
+// what you hear inside. Far away only the beat is left.
+let rotorBufs = null;
+function rotorBuffers() {
+  if (rotorBufs) return rotorBufs;
+  const sr = ctx.sampleRate, bpf = 3 * 397 / 60, N = 20, len = Math.round(sr * N / bpf), mk = (seed, slapF) => {
+    const b = ctx.createBuffer(1, len, sr), d = b.getChannelData(0); let r = seed; const rnd = () => ((r = (r * 16807) % 2147483647) / 2147483647) * 2 - 1;
+    let lp = 0, bp1 = 0, bp2 = 0;
+    for (let k = 0; k < N; k++) { const t0 = Math.round(k * len / N), amp = 0.85 + 0.15 * rnd(), slap = 0.75 + 0.25 * rnd();
+      for (let i = 0; i < len; i++) { const n = (i - t0 + len) % len, t = n / sr; if (t > 0.045) continue; const e = Math.exp(-t * 95), e2 = Math.exp(-t * 260);
+        d[i] += amp * (Math.sin(2 * Math.PI * 62 * t) * e * 0.9 + Math.sin(2 * Math.PI * 124 * t) * e * 0.25) + slap * rnd() * e2 * 0.5; } }
+    // soften the slap into a band (a two-pole resonator) and keep the thump
+    const w = 2 * Math.PI * slapF / sr, q = 0.6, a = Math.exp(-w / (2 * q));
+    for (let pass = 0; pass < 2; pass++) for (let i = 0; i < len; i++) { lp += (d[i] - lp) * 0.35; bp1 = a * bp1 + (1 - a) * (d[i] - lp); bp2 = a * bp2 + (1 - a) * bp1; if (pass) d[i] = lp * 0.9 + bp2 * 1.6; }
+    let m = 0; for (let i = 0; i < len; i++) m = Math.max(m, Math.abs(d[i])); for (let i = 0; i < len; i++) d[i] /= m || 1;
+    return b; };
+  return (rotorBufs = { a: mk(7, 700), b: mk(19, 640), bpf });
+}
+export function ospreyVoice() {
+  if (!ctx) return null;
+  const R = rotorBuffers();
+  const g = ctx.createGain(); g.gain.value = 0;
+  const air = ctx.createBiquadFilter(); air.type = 'lowpass'; air.frequency.value = 18000; air.Q.value = 0.5; g.connect(air);
+  // the two rotors
+  const rot = [R.a, R.b].map((b, i) => { const src = ctx.createBufferSource(); src.buffer = b; src.loop = true; const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 2500; const gg = ctx.createGain(); gg.gain.value = 0.5; src.connect(f); f.connect(gg); gg.connect(g); src.start(ctx.currentTime, Math.random() * b.duration + i * 0.013); return { src, f, g: gg }; });
+  // the hiss, beating with the blades
+  const hs = ctx.createBufferSource(); hs.buffer = noiseBuf; hs.loop = true; const hf = ctx.createBiquadFilter(); hf.type = 'bandpass'; hf.frequency.value = 3600; hf.Q.value = 0.8; const hg = ctx.createGain(); hg.gain.value = 0;
+  const am = ctx.createOscillator(); am.type = 'sine'; const amg = ctx.createGain(); amg.gain.value = 0; am.connect(amg); amg.connect(hg.gain);
+  hs.connect(hf); hf.connect(hg); hg.connect(g);
+  // turbines and gearboxes
+  const t1 = ctx.createOscillator(); t1.type = 'sawtooth'; const t2 = ctx.createOscillator(); t2.type = 'triangle'; const tf = ctx.createBiquadFilter(); tf.type = 'bandpass'; tf.Q.value = 5; const tg = ctx.createGain(); tg.gain.value = 0;
+  t1.connect(tf); t2.connect(tf); tf.connect(tg); tg.connect(g);
+  const gb = ctx.createOscillator(); gb.type = 'square'; const gbf = ctx.createBiquadFilter(); gbf.type = 'lowpass'; gbf.frequency.value = 1200; const gbg = ctx.createGain(); gbg.gain.value = 0; gb.connect(gbf); gbf.connect(gbg); gbg.connect(g);
+  // the low rumble you feel
+  const rs = ctx.createBufferSource(); rs.buffer = noiseBuf; rs.loop = true; const rf = ctx.createBiquadFilter(); rf.type = 'lowpass'; rf.frequency.value = 160; const rg = ctx.createGain(); rg.gain.value = 0; rs.connect(rf); rf.connect(rg); rg.connect(g);
+  const pan = panned(air); const send = ctx.createGain(); send.gain.value = 0.25; air.connect(send); send.connect(echoIn);
+  for (const o of [hs, am, t1, t2, gb, rs]) o.start(ctx.currentTime, o.buffer ? Math.random() : 0);
+  let dead = false, last = ctx.currentTime, spool = 0, wasIn = null;
+  return {
+    real: true,
+    // rpm 0..1, coll 0..1 (power), nac (degrees, 90 up), at = where it is, inside = you're in it,
+    // info = { vx, vy, vz (velocity), fx, fy, fz (nose), sp, me }
+    update(rpm, coll, nac, at, inside, info) {
+      if (dead) return; const t = ctx.currentTime, dt = Math.min(0.25, Math.max(0, t - last)); last = t;
+      spool = wasIn === null ? rpm : spool + (rpm - spool) * Math.min(1, dt * 1.5);
+      const tc = inside === wasIn ? 0.08 : 0.01; wasIn = inside;
+      let dist = 0, dop = 1;
+      if (at) { dist = Math.hypot(at.x - LIS.x, at.y - LIS.y, at.z - LIS.z) || 1; if (info && !inside) { const ux = (LIS.x - at.x) / dist, uy = (LIS.y - at.y) / dist, uz = (LIS.z - at.z) / dist, vs = info.vx * ux + info.vy * uy + info.vz * uz, vl = LIS.vx * ux + LIS.vy * uy + LIS.vz * uz; dop = Math.max(0.7, Math.min(1.4, (C_AIR - vl) / Math.max(60, C_AIR - vs))); } }
+      const prop = Math.max(0, Math.min(1, (60 - nac) / 40)); // nacelles forward: the rotors slow to 333 rpm and buzz like propellers
+      const rate = spool * (1 - prop * 0.16) * dop, load = 0.45 + 0.55 * Math.min(1, coll * 1.4);
+      rot.forEach((r, i) => { r.src.playbackRate.setTargetAtTime(Math.max(0.05, rate * (1 + i * 0.004)), t, tc); r.g.gain.setTargetAtTime(spool * spool * load * (inside ? 0.45 : 0.75), t, 0.15); r.f.frequency.setTargetAtTime(inside ? 500 : 900 + prop * 2400 + load * 1200, t, 0.2); });
+      am.frequency.setTargetAtTime(R.bpf * rate, t, tc);
+      hf.frequency.setTargetAtTime((2600 + prop * 1800) * dop, t, tc);
+      const hiss = spool * spool * load * (inside ? 0.02 : 0.11 + prop * 0.05); hg.gain.setTargetAtTime(hiss * 0.6, t, 0.2); amg.gain.setTargetAtTime(hiss * 0.5, t, 0.2);
+      t1.frequency.setTargetAtTime((380 + spool * 820) * dop, t, tc); t2.frequency.setTargetAtTime((1100 + spool * 2300) * dop, t, tc); tf.frequency.setTargetAtTime((1100 + spool * 2300) * dop, t, tc);
+      tg.gain.setTargetAtTime((0.02 + spool * 0.05) * (inside ? 1.4 : 0.6), t, 0.2);
+      gb.frequency.setTargetAtTime(spool * 418 * dop, t, tc); gbg.gain.setTargetAtTime(inside ? spool * 0.05 : 0.004 * spool, t, 0.2);
+      rg.gain.setTargetAtTime(spool * load * (inside ? 0.9 : 0.5), t, 0.2);
+      const near = inside ? 1 : Math.min(1, 700 / (140 + dist));
+      g.gain.setTargetAtTime(near * (inside ? 0.32 : 0.6) * Math.min(1, spool * 1.5), t, 0.2);
+      air.frequency.setTargetAtTime(inside ? 4500 : Math.max(500, 18000 * 200 / (200 + dist)), t, 0.15);
+      if (inside) placePan(pan, { x: LIS.x + Math.sin(LIS.yaw) * -1, y: LIS.y, z: LIS.z - Math.cos(LIS.yaw) }, t); else placePan(pan, at, t);
+    },
+    stop() { if (dead) return; dead = true; const t = ctx.currentTime; g.gain.setTargetAtTime(0, t, 0.5); setTimeout(() => { for (const o of [hs, am, t1, t2, gb, rs, ...rot.map(r => r.src)]) try { o.stop(); } catch {} }, 3000); },
   };
 }
 // the A-10's GAU-8: a recorded burst, looped while the trigger is held, then the burst's own end.

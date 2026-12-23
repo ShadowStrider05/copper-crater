@@ -6,6 +6,7 @@
 // strafe, come home to land and rearm. The host decides hits; the pilot's own computer flies the jet.
 // The A-10C (a10model.js) is low and slow: a 30 mm GAU-8, AGM-65 Mavericks, Hydra 70 rocket pods, GBU-12s, a pair of
 // AIM-9s for self-defence and an ECM pod; it lands short, turns tight, takes a beating and has no afterburner.
+// The MV-22B Osprey (v22model.js, flown by osprey.js) carries no weapons: it lifts 24 soldiers from anywhere to anywhere.
 import * as THREE from 'three';
 import { scene } from './world.js';
 import { heightAt, FIELDS, PLAYX, PLAYZ, WATER } from './terrain.js';
@@ -15,18 +16,20 @@ import { TEAMS } from './data.js';
 import { VEH } from './hitreg.js';
 import { explosionFx, burn, puff, bombFx } from './fx.js';
 import { fireBullet, bhooks } from './bullets.js';
-import { sfx, jetVoice, cannonVoice, listenerPos, jetEars, hasSound } from './audio.js';
+import { sfx, jetVoice, cannonVoice, listenerPos, jetEars, hasSound, ospreyVoice } from './audio.js';
 import { warheadBlast, thooks } from './throwables.js';
 import { makeJet, storeMesh, STATIONS } from './jetmodel.js';
 import { makeA10, a10Store, STATIONS as ST10 } from './a10model.js';
 import { vehicles } from './vehicles.js';
+import { makeV22 } from './v22model.js';
+import { initTilt, tiltFly, poseTilt, packTilt, applyTilt, tiltState, applyTiltState, syncEuler, aboard, board, unboard } from './osprey.js';
 
 export const jets = [];
 export const shots = []; // missiles, bombs and flares in flight: { k: 'm'|'b'|'f', id, x,y,z, vx,vy,vz, ... }
 // set by the game: me(), client(), known(team) -> [{x,z,veh}], feed(team, text), fx(kind, x, y, z), send(msg), aa() -> [{x,z,team}]
 export const jcfg = { me: () => null, known: () => [], feed: () => {}, fx: () => {}, send: null, aa: () => [], onKill: null, msg: () => {} };
 let nextJid = 1, nextSid = 1;
-const G = 9.81, GEAR_H = 1.9;
+const G = 9.81; export const GEAR_H = 1.9;
 export const LOADOUTS = {
   strike: { name: 'Strike', st: ['aim', 'gbu', 'gbu', 'gbu', 'gbu', 'aim'], d: '4 GBU-12, 2 AIM-120' },
   air: { name: 'Air superiority', st: ['aim', 'aim', 'aim', 'aim', 'aim', 'aim'], d: '6 AIM-120' },
@@ -68,17 +71,21 @@ export const TYPES = {
   a10: { id: 'a10', name: 'A-10C', hp: 1700, gun: 1150, flares: 240, chaff: 240, gunDef: GAU8, gunAt: [-0.06, -0.13, 7.9], st: ST10, LO: LOADOUTS10, lo: 'cas', weps: ['gun', 'agm', ...BOMBS, ...ROCKETS, 'aim9'],
     thr: 5.4, ab: 0, drag: 1.3e-4, sdrag: 0.022, rot: 52, lift: 57, l0: 28, l1: 58, e0: 18, e1: 68, eHi: 235, g: 7.3, pr: 1.95, rr: 3.1, yr: 0.95, stall: 42, land: 95, auto: 85, slow: 42, cush: 40, align: [25, 70],
     app: [115, 88, 64, 50], bombAlt: 750, patrol: 900, bound: 11, cockpit: 'model' },
+  v22: { id: 'v22', name: 'MV-22B Osprey', hp: 2600, gun: 0, flares: 60, chaff: 60, gunDef: GUN, gunAt: [0, 0, 0], st: [], LO: { troops: { name: 'Troops', st: [] } }, lo: 'troops', weps: [],
+    thr: 0, ab: 0, drag: 1e-4, sdrag: 0, rot: 999, lift: 999, l0: 30, l1: 60, e0: 10, e1: 60, eHi: 200, g: 3, pr: 0.6, rr: 1.3, yr: 0.4, stall: 45, land: 30, auto: 70, slow: 40, cush: 10, align: [30, 70],
+    app: [60, 40, 20, 10], bombAlt: 300, patrol: 300, bound: 14, cockpit: 'model', tilt: true },
 };
 export const JET = TYPES.f35;
 export const WNAME = { gun: 'GUN', aim: 'AIM-120', gbu: 'GBU-12', gbu38: 'GBU-38', mk82: 'MK-82 AB', cbu87: 'CBU-87', cbu103: 'CBU-103', agm: 'AGM-65', lau: 'HYDRA HE', lauf: 'HYDRA FL', apk: 'APKWS', aim9: 'AIM-9X' };
 
 // the models are in jetmodel.js (F-35A) and a10model.js (A-10C)
-function makeJetMesh(team, type) { const m = type === 'a10' ? makeA10(team) : makeJet(team); scene.add(m.root); return m; }
+function makeJetMesh(team, type) { const m = type === 'v22' ? makeV22(team) : type === 'a10' ? makeA10(team) : makeJet(team); scene.add(m.root); return m; }
 
 // ------------------------------------------------------------------ airfields
 // each airfield belongs to the side whose HQ it serves; jets park at the end take-offs start from
 export function fieldOf(team) { return FIELDS.find(f => f.team === team); }
-function parkSpot(f, slot) { const x = f.dir > 0 ? f.x0 + 70 + slot * 45 : f.x1 - 70 - slot * 45; return { x, z: f.z + (slot % 2 ? 11 : -11), yaw: f.dir > 0 ? -Math.PI / 2 : Math.PI / 2 }; }
+// the Osprey parks on the apron beside the runway (its rotors are 26 m across), the others along the runway
+function parkSpot(f, slot, type) { if (type === 'v22') { const k = Math.max(0, slot - 3); return { x: f.dir > 0 ? f.x0 + 260 + k * 40 : f.x1 - 420 + k * 40, z: f.z + (f.at === 'start' ? -68 : 56), yaw: f.dir > 0 ? -Math.PI / 2 : Math.PI / 2 }; } const x = f.dir > 0 ? f.x0 + 70 + slot * 45 : f.x1 - 70 - slot * 45; return { x, z: f.z + (slot % 2 ? 11 : -11), yaw: f.dir > 0 ? -Math.PI / 2 : Math.PI / 2 }; }
 export function onOwnField(j) { const f = fieldOf(j.team); return f && j.x > f.x0 - 40 && j.x < f.x1 + 40 && Math.abs(j.z - f.z) < 140; }
 
 // ------------------------------------------------------------------ jets
@@ -89,6 +96,7 @@ export function spawnJet(team, x, z, yaw, id, type = 'f35') {
     hp: T.hp, alive: true, pilot: null, gun: T.gun, flares: T.flares, chaff: T.chaff, lo: T.lo, st: [], n: [], rearmT: 0, spi: null, lock: null, lockT: 0, sel: 'gun', glock: null, side: 1,
     ctl: { pitch: 0, roll: 0, yaw: 0, brake: false }, aim: new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)), gunT: 0, gunN: 0, firing: false, deadT: 0, slot: 0, last: null, isJet: true, net: null, voice: null, cvoice: null, warn: 0, oob: 0 };
   if (id) nextJid = Math.max(nextJid, id + 1);
+  if (T.tilt) initTilt(j, yaw);
   loadOut(j, T.lo); place(j); jets.push(j); return j;
 }
 function loadOut(j, lo) { const L = j.spec.LO[lo] || j.spec.LO[j.spec.lo]; j.lo = lo in j.spec.LO ? lo : j.spec.lo; j.st = [...L.st]; j.n = j.st.map(k => k ? PER[k] || 1 : 0); showStores(j); }
@@ -115,10 +123,10 @@ export function removeJet(j) {
 export function clearJets() { ferry.length = 0; bomblets.length = 0; respawnT.clear(); for (const j of [...jets]) removeJet(j); for (const s of [...shots]) killShot(s); TEAMFIELDS.length = 0; nextJid = 1; }
 const TEAMFIELDS = [];
 // Operations: the attackers fly from the field by their HQ, the defenders from Korvan Airfield; two F-35As and an A-10C each
-const SLOT_TYPE = ['f35', 'f35', 'a10'], HOME_SLOTS = SLOT_TYPE.length;
+const SLOT_TYPE = ['f35', 'f35', 'a10', 'v22'], HOME_SLOTS = SLOT_TYPE.length;
 export function setupJets(att, def) {
   clearJets(); if (NETF.client) return;
-  for (const f of FIELDS) { f.team = f.at === 'start' ? att : def; TEAMFIELDS.push(f); for (let k = 0; k < HOME_SLOTS; k++) { const p = parkSpot(f, k), j = spawnJet(f.team, p.x, p.z, p.yaw, 0, SLOT_TYPE[k]); j.slot = k; } }
+  for (const f of FIELDS) { f.team = f.at === 'start' ? att : def; TEAMFIELDS.push(f); for (let k = 0; k < HOME_SLOTS; k++) { const p = parkSpot(f, k, SLOT_TYPE[k]), j = spawnJet(f.team, p.x, p.z, p.yaw, 0, SLOT_TYPE[k]); j.slot = k; } }
 }
 export function setFieldTeams(att, def) { for (const f of FIELDS) f.team = f.at === 'start' ? att : def; }
 const fwdOf = (j, o = _f) => o.set(0, 0, -1).applyQuaternion(j.q), upOf = (j, o = _u) => o.set(0, 1, 0).applyQuaternion(j.q), rightOf = (j, o = _r) => o.set(1, 0, 0).applyQuaternion(j.q);
@@ -154,6 +162,7 @@ export const thrustOf = j => { const T = j.spec; return j.throttle * T.thr + (T.
 const dragOf = j => j.spec.drag * (1 + j.spec.sdrag * j.st.filter(Boolean).length);
 // one step of flight; returns 'crash' if it hit the ground or a building
 export function fly(j, dt) {
+  if (j.spec.tilt) return tiltFly(j, dt);
   const c = j.ctl, sp = j.vel.length(), T = j.spec;
   if (j.onGround) return roll(j, dt);
   // landing assist: gear down and close over the ground, the nose comes up to level and the wings roll flat
@@ -227,7 +236,9 @@ export function nearestJet(a, range = 7) {
 export function enterJet(a, j) {
   if (!j.alive || j.pilot || a.veh) return false;
   if (a.jet) leaveJet(a, 'quiet');
+  if (a.p.ob) a.p.ob = null; // from the cabin into the seat
   j.pilot = a; a.jet = j; j.lock = null; j.lockT = 0;
+  if (j.spec.tilt) { a.body.root.visible = false; return true; }
   if (j.onGround && j.throttle < 0.05) { if (j.type === 'a10') { j.voice?.stop(); j.voice = null; j.coldStart = true; } else sfx('jetstart', { at: { x: j.x, y: j.y, z: j.z } }); } // the A-10's start is its own engine recording winding up
   a.body.root.visible = false;
   if (!j.onGround) j.throttle = Math.max(j.throttle, 0.7);
@@ -240,6 +251,8 @@ export function leaveJet(a, how = 'out') {
   a.body.root.visible = !a.isPlayer;
   const p = a.p;
   if (how === 'quiet') return true;
+  // the Osprey: out of the seat and stand up behind it; in the air the autopilot takes over and holds a hover
+  if (j.spec.tilt) { if (!j.onGround && !j.hold) { j.hold = true; j.holdY = j.y; if (a.isPlayer) jcfg.msg?.('Hover hold on: it slows to a hover and waits', 2.4); } p.stance = 'stand'; p.h = 1.8; p.eye = 1.64; board(a, j, 0, -5.62); return true; }
   if (how === 'eject') { const u = upOf(j); p.x = j.x + u.x * 4; p.z = j.z + u.z * 4; p.y = j.y + Math.max(2, u.y * 6); p.vx = j.vel.x * 0.15; p.vz = j.vel.z * 0.15; p.vy = 8; p.chute = true; p.onGround = false; if (!j.onGround) j.throttle = 0.3; }
   else { if (j.type !== 'a10') sfx('jetdown', { at: { x: j.x, y: j.y, z: j.z } }); const r = rightOf(j); p.x = j.x - r.x * 4; p.z = j.z - r.z * 4; p.y = heightAt(p.x, p.z); p.vx = p.vz = p.vy = 0; p.onGround = true; j.throttle = 0; }
   p.stance = 'stand'; p.h = 1.8; p.eye = 1.64;
@@ -260,6 +273,7 @@ export function destroyJet(j, why) {
   explosionFx(j.x, j.y, j.z, 4); sfx('boom', { x: j.x, y: j.y, z: j.z, big: 4, kind: 'vehicle' }); jcfg.fx('jet', j.x, j.y, j.z);
   const a = j.pilot;
   if (a) { leaveJet(a, 'quiet'); if (!NETF.client) damage(a, { zone: 'chest', dmg: 900, explosive: true, jet: true, attacker: why === 'crash' ? null : j.last, weapon: why === 'crash' ? 'Crashed' : 'Jet shot down', dist: 0, x: j.x, y: j.y, z: j.z }); }
+  if (j.spec.tilt) { for (const o of aboard(j)) { unboard(o); o.p.para = 0; if (!NETF.client) damage(o, { zone: 'chest', dmg: 900, explosive: true, jet: true, attacker: why === 'crash' ? null : j.last, weapon: why === 'crash' ? 'Osprey crashed' : 'Osprey shot down', dist: 0, x: j.x, y: j.y, z: j.z }); } j.rpm = 0; for (const o of [...j.nacG, j.rampG, j.doorG]) o.traverse(q => { if (q.isMesh) q.material = wreckMat; }); for (const b of j.blurG) b.visible = false; }
   if (j.last && !NETF.client) jcfg.onKill?.(j, j.last);
   j.body.traverse(o => { if (o.isMesh) o.material = wreckMat; }); j.flame.visible = false; for (const s of j.stores) s.clear();
   if (j.onGround || agl(j) < 3) j.fire = burn(j.x, j.y - 1, j.z, 2.2, 45);
@@ -270,10 +284,14 @@ const wreckMat = new THREE.MeshStandardMaterial({ color: 0x2a2622, roughness: 1 
 TYPES.f35.sph = [[0, 0.45, -6.2, 0.8], [0, 0.5, -3.6, 1.2], [0, 0.4, -0.5, 1.7], [0, 0.4, 3, 1.7], [0, 0.4, 6.2, 1.1], [3.3, 0.25, 2.2, 1.6], [-3.3, 0.25, 2.2, 1.6], [0, 1.9, 5.6, 1.1]];
 TYPES.a10.sph = [[0, 0.2, -7.2, 0.7], [0, 0.4, -5.2, 1.0], [0, 0.3, -3.2, 1.0], [0, 0.3, -1.0, 1.0], [0, 0.3, 1.4, 0.9], [0, 0.4, 3.8, 0.8], [0, 0.4, 6.6, 0.7], [1.38, 1.32, 3.4, 0.9], [-1.38, 1.32, 3.4, 0.9],
   [2.2, -0.1, -0.3, 1.3], [-2.2, -0.1, -0.3, 1.3], [4.6, 0.05, -0.2, 1.1], [-4.6, 0.05, -0.2, 1.1], [7.0, 0.25, -0.2, 0.9], [-7.0, 0.25, -0.2, 0.9], [2.95, 1.0, 7.4, 0.9], [-2.95, 1.0, 7.4, 0.9]];
+// the Osprey: fuselage, sponsons, the wing, both nacelles (rotor hubs) and the two fins
+TYPES.v22.sph = [[0, -0.2, -8.2, 0.8], [0, 0.0, -6.6, 1.15], [0, 0.05, -4.6, 1.35], [0, 0.05, -2.4, 1.4], [0, 0.05, -0.2, 1.4], [0, 0.1, 2.0, 1.35], [0, 0.3, 4.2, 1.15], [0, 0.6, 6.2, 0.9], [0, 0.9, 7.8, 0.7],
+  [1.45, -0.55, -1.8, 0.75], [-1.45, -0.55, -1.8, 0.75], [0, 2.0, -1.2, 1.0], [2.6, 2.05, -1.25, 0.8], [-2.6, 2.05, -1.25, 0.8], [4.8, 2.1, -1.25, 0.75], [-4.8, 2.1, -1.25, 0.75],
+  [7.0, 2.2, -1.35, 1.0], [-7.0, 2.2, -1.35, 1.0], [2.92, 1.4, 7.6, 0.9], [-2.92, 1.4, 7.6, 0.9]];
 function rayJets(ax, ay, az, bx, by, bz, shooter) {
   let best = null; const dx = bx - ax, dy = by - ay, dz = bz - az, L2 = dx * dx + dy * dy + dz * dz; if (L2 < 1e-9) return null;
   for (const j of jets) {
-    if (!j.alive || (shooter && j.pilot === shooter)) continue;
+    if (!j.alive || (shooter && (j.pilot === shooter || shooter.p?.ob?.j === j))) continue;
     const mx = (ax + bx) / 2 - j.x, my = (ay + by) / 2 - j.y, mz = (az + bz) / 2 - j.z, half = Math.sqrt(L2) / 2 + j.spec.bound;
     if (mx * mx + my * my + mz * mz > half * half) continue;
     for (const [sx, sy, sz, r] of j.spec.sph) {
@@ -645,30 +663,31 @@ export function updateJets(dt) {
     const mine = j.pilot === me && me;
     const sim = mine || (!client && !(j.pilot && j.pilot.remote));
     if (sim) {
-      if (j.pilot?.ai && !client) pilotAI(j, dt);
-      if (!j.pilot) { j.ctl.pitch = j.ctl.roll = j.ctl.yaw = 0; j.ctl.brake = true; j.throttle = j.onGround ? 0 : j.throttle; if (!j.onGround) instructor(j, _v.set(fwdOf(j).x, 0, fwdOf(j).z).normalize()); }
+      if (j.pilot?.ai && !client && !j.spec.tilt) pilotAI(j, dt);
+      if (!j.pilot && !j.spec.tilt) { j.ctl.pitch = j.ctl.roll = j.ctl.yaw = 0; j.ctl.brake = true; j.throttle = j.onGround ? 0 : j.throttle; if (!j.onGround) instructor(j, _v.set(fwdOf(j).x, 0, fwdOf(j).z).normalize()); }
       const r = fly(j, dt);
       if (r === 'crash') { if (!client) destroyJet(j, 'crash'); else jcfg.send?.({ t: 'jet', a: 'crash' }); }
       else if (r === 'land' && j.pilot?.isPlayer) jcfg.msg?.('Touchdown', 1.2);
       // the map's edge: turn back
       const out = Math.max(Math.abs(j.x) - PLAYX, Math.abs(j.z) - PLAYZ);
       j.oob = out > 600 ? j.oob + dt : 0; if (out > 1800 || j.oob > 12) { if (!client) destroyJet(j, 'crash'); }
-    } else if (j.net) follow(j, dt);
+    } else if (j.net) { follow(j, dt); if (j.spec.tilt) { syncEuler(j); j.nac += Math.max(-8 * dt, Math.min(8 * dt, (j.nacNet ?? j.nac) - j.nac)); } }
     else if (!j.onGround) { j.x += j.vel.x * dt; j.y += j.vel.y * dt; j.z += j.vel.z * dt; }
     j.idleT = j.pilot ? 0 : (j.idleT || 0) + dt;
-    if (!client) { lockStep(j, dt); if (j.rearmT > 0 && (j.rearmT -= dt) <= 0) finishRearm(j); }
-    else if (mine) lockStep(j, dt);
-    place(j); poseCrew(j);
+    if (!client) { if (!j.spec.tilt) lockStep(j, dt); if (j.rearmT > 0 && (j.rearmT -= dt) <= 0) finishRearm(j); }
+    else if (mine && !j.spec.tilt) lockStep(j, dt);
+    place(j); poseCrew(j); if (j.spec.tilt) { if (!sim) j.turn += j.rpm * (j.nac > 45 ? 41.6 : 34.9) * dt; poseTilt(j, dt); }
     // engine and cannon sound
     const d = Math.hypot(L.x - j.x, L.y - j.y, L.z - j.z);
     if (j.voice && !j.voice.real && hasSound('a10_engine')) { j.voice.stop(); j.voice = null; } // its recordings have just loaded
-    if (j.pilot || j.throttle > 0.05) { if (!j.voice) { j.voice = jetVoice(j.type, !!j.coldStart); j.coldStart = false; } const f = fwdOf(j); j.voice?.update(Math.max(0.15, j.throttle), j.spec.ab && j.throttle > 0.95 ? 1 : 0, mine ? 0.55 : 1, { x: j.x, y: j.y, z: j.z }, !!mine && jetEars.cockpit, { vx: j.vel.x, vy: j.vel.y, vz: j.vel.z, fx: f.x, fy: f.y, fz: f.z, sp: j.vel.length(), me: !!mine }); }
+    if (j.spec.tilt) { const on = j.rpm > 0.02 && j.alive; if (on && !j.voice) j.voice = ospreyVoice(); if (j.voice) { if (on) { const f = fwdOf(j); j.voice.update(j.rpm, j.coll || 0, j.nac, { x: j.x, y: j.y, z: j.z }, (!!mine && jetEars.cockpit) || me?.p?.ob?.j === j, { vx: j.vel.x, vy: j.vel.y, vz: j.vel.z, fx: f.x, fy: f.y, fz: f.z, sp: j.vel.length(), me: !!mine }); } else { j.voice.stop(); j.voice = null; } } }
+    else if (j.pilot || j.throttle > 0.05) { if (!j.voice) { j.voice = jetVoice(j.type, !!j.coldStart); j.coldStart = false; } const f = fwdOf(j); j.voice?.update(Math.max(0.15, j.throttle), j.spec.ab && j.throttle > 0.95 ? 1 : 0, mine ? 0.55 : 1, { x: j.x, y: j.y, z: j.z }, !!mine && jetEars.cockpit, { vx: j.vel.x, vy: j.vel.y, vz: j.vel.z, fx: f.x, fy: f.y, fz: f.z, sp: j.vel.length(), me: !!mine }); }
     else if (j.voice) { j.voice.stop(j.alive && j.onGround); j.voice = null; }
     if (j.firing || j.cvoice) { if (!j.cvoice) j.cvoice = cannonVoice(j.type); j.cvoice?.set(j.firing, Math.min(1, 900 / (200 + d)), { x: j.x, y: j.y, z: j.z }, !!mine); }
-    if (j.hp < 450 && Math.random() < dt * 12) puff(j.x, j.y, j.z + 0, j.hp < 200 ? 0x1e1c1a : 0x55504a, 1.4, 3, 0, 0.5, 0);
+    if (j.hp < (j.spec.tilt ? 700 : 450) && Math.random() < dt * 12) puff(j.x, j.y, j.z + 0, j.hp < 200 ? 0x1e1c1a : 0x55504a, 1.4, 3, 0, 0.5, 0);
   }
   if (!client) {
-    for (const [k, t] of respawnT) { const tt = t - dt; if (tt > 0) { respawnT.set(k, tt); continue; } respawnT.delete(k); const f = TEAMFIELDS.find(q => q.team === k[0]); if (!f) continue; const slot = +k.slice(1), p = parkSpot(f, slot); if (jets.some(q => q.alive && Math.hypot(q.x - p.x, q.z - p.z) < 25)) { respawnT.set(k, 10); continue; } const j = spawnJet(f.team, p.x, p.z, p.yaw, 0, SLOT_TYPE[slot]); j.slot = slot; jcfg.feed?.(f.team, `A new ${j.spec.name} is ready at ${f.name}`); }
+    for (const [k, t] of respawnT) { const tt = t - dt; if (tt > 0) { respawnT.set(k, tt); continue; } respawnT.delete(k); const f = TEAMFIELDS.find(q => q.team === k[0]); if (!f) continue; const slot = +k.slice(1), p = parkSpot(f, slot, SLOT_TYPE[slot]); if (jets.some(q => q.alive && Math.hypot(q.x - p.x, q.z - p.z) < 25)) { respawnT.set(k, 10); continue; } const j = spawnJet(f.team, p.x, p.z, p.yaw, 0, SLOT_TYPE[slot]); j.slot = slot; jcfg.feed?.(f.team, `A new ${j.spec.name} is ready at ${f.name}`); }
     samSites(dt); updateFerry(dt);
   }
   updateShots(dt); if (!client) updateBomblets(dt);
@@ -863,7 +882,7 @@ function land(j, b, aim) {
 }
 // Operations: a bot respawning may go straight into a free jet of its side (one bot per jet)
 export function botPilot(a) {
-  const j = jets.find(q => q.alive && !q.pilot && q.team === a.team && q.onGround && q.rearmT <= 0 && q.vel.length() < 1 && !q.claimed);
+  const j = jets.find(q => q.alive && !q.pilot && !q.spec.tilt && q.team === a.team && q.onGround && q.rearmT <= 0 && q.vel.length() < 1 && !q.claimed);
   if (!j) return false;
   if (actors.some(o => o.isPlayer && o.team === a.team && o.alive && Math.hypot(o.p.x - j.x, o.p.z - j.z) < 150)) return false; // a human walking over to it gets it
   if ((j.idleT || 0) < 20) return false;
@@ -883,10 +902,10 @@ function updateFerry(dt) {
   for (const q of [...ferry]) {
     if ((q.t -= dt) > 0) continue;
     const f = fieldOf(q.team); if (!f) { ferry.splice(ferry.indexOf(q), 1); continue; }
-    let slot = -1; for (let k = HOME_SLOTS; k < 9; k++) { const p = parkSpot(f, k); if (!jets.some(j => j.alive && j.team === q.team && j.slot === k) && !jets.some(j => j.alive && Math.hypot(j.x - p.x, j.z - p.z) < 25)) { slot = k; break; } }
+    let slot = -1; for (let k = HOME_SLOTS; k < 9; k++) { const p = parkSpot(f, k, q.type); if (!jets.some(j => j.alive && j.team === q.team && j.slot === k) && !jets.some(j => j.alive && Math.hypot(j.x - p.x, j.z - p.z) < 25)) { slot = k; break; } }
     if (slot < 0) { q.t = 10; continue; }
     ferry.splice(ferry.indexOf(q), 1);
-    const p = parkSpot(f, slot), j = spawnJet(q.team, p.x, p.z, p.yaw, 0, q.type); j.slot = slot;
+    const p = parkSpot(f, slot, q.type), j = spawnJet(q.team, p.x, p.z, p.yaw, 0, q.type); j.slot = slot;
     jcfg.feed?.(q.team, `The ${j.spec.name} the commander ordered is on the runway at ${f.name}`);
   }
 }
@@ -899,7 +918,7 @@ export function jetFor(team, type) { return jets.find(j => isFree(j, team, type)
 const r2 = x => Math.round(x * 100) / 100, r4 = x => Math.round(x * 10000) / 10000;
 const SCODE = [null, 'aim', 'gbu', 'agm', 'lau', 'aim9', 'ecm', 'tgp', 'lauf', 'apk', 'mk82', 'gbu38', 'cbu87', 'cbu103'];
 export const packJets = () => jets.map(j => [j.id, j.team, r2(j.x), r2(j.y), r2(j.z), r4(j.q.x), r4(j.q.y), r4(j.q.z), r4(j.q.w), r2(j.vel.x), r2(j.vel.y), r2(j.vel.z), Math.round(j.hp), j.pilot ? j.pilot.id : 0,
-  (j.gear ? 1 : 0) | (j.onGround ? 4 : 0) | (j.alive ? 8 : 0), Math.round(j.throttle * 100), j.st.map(s => Math.max(0, SCODE.indexOf(s)).toString(36)).join(''), j.gun, j.flares, Math.ceil(j.rearmT), j.chaff, j.type, j.n.join('')]);
+  (j.gear ? 1 : 0) | (j.onGround ? 4 : 0) | (j.alive ? 8 : 0), Math.round(j.throttle * 100), j.st.map(s => Math.max(0, SCODE.indexOf(s)).toString(36)).join(''), j.gun, j.flares, Math.ceil(j.rearmT), j.chaff, j.type, j.n.join(''), j.spec.tilt ? packTilt(j) : 0]);
 export const packShots = () => shots.map(s => [s.id, s.k, r2(s.x), r2(s.y), r2(s.z), r2(s.vx), r2(s.vy), r2(s.vz), s.tgt?.id || 0, (s.sam ? 1 : 0) | (s.heat ? 2 : 0), s.decoy ? 1 : 0, s.bk || s.rk || 0]);
 // joiner: mirror the host's jets; the one we fly is ours
 export function applyJets(list, shotList, myActor, actorOf) {
@@ -917,6 +936,7 @@ export function applyJets(list, shotList, myActor, actorOf) {
     if (want.join() !== j.st.join() || (cnt.length && cnt.join() !== j.n.join())) { j.st = want; j.n = cnt.length === want.length ? cnt : want.map(k => k ? PER[k] || 1 : 0); showStores(j); }
     const pid = n[13], pilot = pid ? actorOf(pid) : null;
     if (pilot !== j.pilot) { if (j.pilot) leaveJet(j.pilot, j.pilot !== myActor ? 'quiet' : j.onGround ? 'out' : 'eject'); if (pilot && pilot.alive) enterJet(pilot, j); }
+    if (j.spec.tilt) { applyTilt(j, e[23], j.pilot === myActor); j.nacNet = j.nac; }
     if (j.pilot !== myActor) {
       j.net ||= { q: new THREE.Quaternion() }; Object.assign(j.net, { x: n[2], y: n[3], z: n[4], vx: n[9], vy: n[10], vz: n[11] }); j.net.q.set(n[5], n[6], n[7], n[8]);
       j.gear = !!(flags & 1); j.onGround = !!(flags & 4); j.throttle = n[15] / 100;
@@ -933,10 +953,11 @@ export function applyJets(list, shotList, myActor, actorOf) {
   for (const s of [...shots]) if (!ss.has(s.id)) killShot(s);
 }
 // the pilot's computer says where the jet is
-export const jetState = j => [r2(j.x), r2(j.y), r2(j.z), r4(j.q.x), r4(j.q.y), r4(j.q.z), r4(j.q.w), r2(j.vel.x), r2(j.vel.y), r2(j.vel.z), r2(j.throttle), j.gear ? 1 : 0, j.onGround ? 1 : 0];
+export const jetState = j => [r2(j.x), r2(j.y), r2(j.z), r4(j.q.x), r4(j.q.y), r4(j.q.z), r4(j.q.w), r2(j.vel.x), r2(j.vel.y), r2(j.vel.z), r2(j.throttle), j.gear ? 1 : 0, j.onGround ? 1 : 0, j.spec.tilt ? tiltState(j) : 0];
 export function applyJetState(j, s) {
   if (!Array.isArray(s) || s.length < 13) return; const n = s.map(x => +x || 0);
   j.x = n[0]; j.y = n[1]; j.z = n[2]; j.q.set(n[3], n[4], n[5], n[6]).normalize(); j.vel.set(n[7], n[8], n[9]); j.throttle = Math.max(0, Math.min(1, n[10])); j.gear = !!n[11]; j.onGround = !!n[12];
+  if (j.spec.tilt) { applyTiltState(j, s[13]); return; }
   if (j.onGround) { const f = fwdOf(j); j.yaw = Math.atan2(-f.x, -f.z); j.pitch = Math.max(0, Math.asin(Math.max(-1, Math.min(1, f.y)))); }
 }
 // host: what a joiner in a jet asks for
@@ -944,7 +965,9 @@ export function jetMsg(a, m) {
   const j = a.jet;
   switch (m.a) {
     case 'in': { const t = jets.find(q => q.id === m.id); if (t && t.alive && !t.pilot && t.team === a.team && t.onGround && a.alive && a.downed <= 0 && Math.hypot(t.x - a.p.x, t.z - a.p.z) < 9) enterJet(a, t); return; }
-    case 'out': if (j && j.onGround && j.vel.length() < 3) leaveJet(a, 'out'); return;
+    case 'out': if (j && (j.spec.tilt || (j.onGround && j.vel.length() < 3))) leaveJet(a, 'out'); return;
+    case 'ramp': { const t = j && j.spec.tilt ? j : jets.find(q => q.id === m.id && q.spec.tilt && a.p.ob?.j === q); if (t && t.alive) t.rampOpen = !t.rampOpen; return; }
+    case 'seat': { const t = jets.find(q => q.id === m.id); if (t && t.spec.tilt && t.alive && !t.pilot && a.p.ob?.j === t && a.alive && a.downed <= 0) enterJet(a, t); return; }
     case 'eject': if (j) leaveJet(a, 'eject'); return;
     case 'crash': if (j) destroyJet(j, 'crash'); return;
     case 'rearm': if (j) return startRearm(j, m.lo) ? 'Rearming: 10 s' : 'Stop on your own airfield to rearm';

@@ -360,7 +360,7 @@ export function respawnPlayer(opt) {
   if (GAME.mode === 'tdm') { const s = freeSpot(TDM.spawn[player.team]), c = zoneCenter(); respawnAt(s.x, s.z, yawTo(s.x, s.z, c.x, c.z)); return true; }
   if (isOps()) {
     if (player.lives <= 0) return false;
-    if (opt === 99 || opt === 98) { const j = jetFor(player.team, opt === 98 ? 'a10' : 'f35'); if (!j) { GAME.msg = 'No free jet of that kind at your airfield'; return false; } respawnAt(j.x + 4, j.z, 0); enterJet(player, j); player.lives--; return true; }
+    if (opt === 99 || opt === 98 || opt === 97) { const j = jetFor(player.team, opt === 97 ? 'v22' : opt === 98 ? 'a10' : 'f35'); if (!j) { GAME.msg = 'No free aircraft of that kind at your airfield'; return false; } respawnAt(j.x + 4, j.z, 0); enterJet(player, j); player.lives--; return true; }
     const o = spawnOptions(player)[opt || 0]; if (!o) return false;
     if (o.blocked) { GAME.msg = 'Enemies are at that spawn point'; return false; }
     const s = freeSpot(o, 10), O = GAME.ops, t = O.hq[player.team === O.att ? O.def : O.att];
@@ -443,7 +443,7 @@ export function spawnRemote(a, opt, joining = false) {
   }
   if (isOps()) {
     if (a.lives <= 0 && !joining) return false;
-    if (opt === 99 || opt === 98) { const j = jetFor(a.team, opt === 98 ? 'a10' : 'f35'); if (!j) return false; if (a.remote.lo !== a.loadout) setLoadout(a, a.remote.lo); spawnActor(a, j.x + 4, j.z, 0); enterJet(a, j); if (!joining) a.lives--; return true; }
+    if (opt === 99 || opt === 98 || opt === 97) { const j = jetFor(a.team, opt === 97 ? 'v22' : opt === 98 ? 'a10' : 'f35'); if (!j) return false; if (a.remote.lo !== a.loadout) setLoadout(a, a.remote.lo); spawnActor(a, j.x + 4, j.z, 0); enterJet(a, j); if (!joining) a.lives--; return true; }
     const o = spawnOptions(a)[opt || 0]; if (!o || o.blocked) return false;
     const s = freeSpot(o, 10), O = GAME.ops, t = O.hq[a.team === O.att ? O.def : O.att];
     if (a.remote.lo !== a.loadout) setLoadout(a, a.remote.lo);

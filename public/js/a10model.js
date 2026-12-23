@@ -412,6 +412,8 @@ export function makeA10(team) {
   root.add(body, gearMesh, ...stores, flame);
   return { root, body, gearMesh, stowed, stores, flame, crew };
 }
+// the surface tools, shared with the V-22 (v22model.js)
+export const SKIN = { skin, foil, cap };
 // where the pilot's eyes are (cockpit view)
 export const A10_EYE = new THREE.Vector3(0, 1.32, Z(3.72));
 export const A10_GUN = new THREE.Vector3(-0.06, -0.13, Z(-0.05));

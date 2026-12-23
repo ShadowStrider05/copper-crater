@@ -4,6 +4,8 @@ import { scene } from './world.js';
 import { heightAt, WATER } from './terrain.js';
 import { dropChaff, jets, shots, count, locked, lockNeed, gLocked, gunLead, instructor, leaveJet, dropFlares, startRearm, canRearm, bombSolution, groundHit, agl, fireMissile, dropBomb, jcfg, pilotGun, onOwnField, fieldOf, fireAGM, fireRocket, rocketStep, rocketImpact, WNAME, isBomb, isRocket, BOMBS, ROCKETS, firstOf } from './aircraft.js';
 import { A10_EYE } from './a10model.js';
+import { V22_EYE } from './v22model.js';
+import { hoverish, fwdSpeed, aboard, agl as tiltAgl, ospreySteer } from './osprey.js';
 import { sfx, jetEars } from './audio.js';
 import { actors } from './actors.js';
 import { vehicles } from './vehicles.js';
@@ -28,6 +30,7 @@ function pick(j, k, again) { if (k === 'gun' || count(j, k)) { j.sel = k; return
 // the next kind of a group the jet still carries (pressing the key again steps through them)
 function cycle(j, list, none) { const have = list.filter(k => count(j, k)); if (!have.length) { jcfg.msg(none, 1); return; } const i = have.indexOf(j.sel); j.sel = have[(i + 1) % have.length]; jcfg.msg(WNAME[j.sel], 0.8); }
 export function jetControls(j, dt, io) {
+  if (j.spec.tilt) return ospreyControls(j, dt, io);
   const { kd, kp, P } = io, c = j.ctl;
   if (VIEW.rearmT > 0) {
     VIEW.rearmT -= dt;
@@ -162,6 +165,41 @@ function podLook(j, P, wheel, dt, client) {
   const f = new THREE.Vector3(0, 0, -1).applyQuaternion(j.q); VIEW.aim.set(f.x, Math.max(-0.2, Math.min(0.2, f.y * 0.5)), f.z).normalize();
 }
 const podEye = j => new THREE.Vector3(0, -1.4, -3).applyQuaternion(j.q).add(new THREE.Vector3(j.x, j.y, j.z));
+// the Osprey: its own keys (Settings: MV-22B Osprey). Rotors up it flies like a helicopter, down like a jet; see osprey.js
+const wrapA = a => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
+function ospreyControls(j, dt, io) {
+  const { kd, kp, P } = io, c = j.ctl, h = hoverish(j);
+  // nacelles: hold a key (or turn the wheel) to tilt them; they stop where you let go
+  const nf = kd('oNacF'), nb = kd('oNacB');
+  if (nf) j.nacT = Math.max(0, j.nac - 6); else if (nb) j.nacT = Math.min(90, j.nac + 6); else if (VIEW.nacKey) j.nacT = j.nac;
+  VIEW.nacKey = nf || nb;
+  if (io.wheel && !VIEW.free) j.nacT = Math.max(0, Math.min(90, (VIEW.nacKey ? j.nac : j.nacT) + (io.wheel > 0 ? -15 : 15)));
+  if (j.onGround && j.nacT < 60) { j.nacT = 60; if (nf || io.wheel > 0) jcfg.msg('On the ground the nacelles stay above 60°: the rotors would hit it', 1.4); }
+  if (kp('oHover')) { j.hold = !j.hold; if (j.hold) j.holdY = j.y; jcfg.msg(j.hold ? `Hover hold: slowing to a hover · ${key('oOut')} to leave the seat` : 'Hover hold off', 1.6); sfx('ui'); }
+  if (kp('oRamp')) { const opening = !j.rampOpen; if (io.client) jcfg.send?.({ t: 'jet', a: 'ramp' }); else j.rampOpen = opening; jcfg.msg(opening ? 'Ramp going down' : 'Ramp going up', 1.2); sfx('ui'); }
+  if (kp('oView')) VIEW.cockpit = !VIEW.cockpit;
+  for (const [code, kind, left] of [['oFlare', 'flare', 'flares']]) if (kd(code) && ((VIEW[kind + 'T'] = (VIEW[kind + 'T'] ?? 0) - dt) <= 0 || kp(code))) { VIEW[kind + 'T'] = 0.4; if (j[left] <= 0) { if (kp(code)) jcfg.msg(`No ${left} left`, 1); } else if (io.client) jcfg.send?.({ t: 'jet', a: kind }); else dropFlares(j); }
+  if (io.mouseR && !VIEW.lastR) VIEW.zoomed = !VIEW.zoomed; VIEW.lastR = io.mouseR;
+  // hold C: look around without steering
+  const free = kd('oLook');
+  if (free && !VIEW.free) VIEW.free = { yaw: P.yaw, pitch: P.pitch };
+  if (!free && VIEW.free) { P.yaw = VIEW.free.yaw; P.pitch = VIEW.free.pitch; VIEW.free = null; }
+  dirOf(VIEW.free ? VIEW.free.yaw : P.yaw, VIEW.free ? VIEW.free.pitch : P.pitch, VIEW.aim);
+  const kf = (kd('oFwd') ? 1 : 0) - (kd('oBack') ? 1 : 0), ks = (kd('oRight') ? 1 : 0) - (kd('oLeft') ? 1 : 0), ky = (kd('oYawR') ? 1 : 0) - (kd('oYawL') ? 1 : 0), ku = (kd('oUp') ? 1 : 0) - (kd('oDown') ? 1 : 0);
+  if (j.hold && (kf || ks || ku || ky)) { j.hold = false; jcfg.msg('Hover hold off', 1); }
+  if (!j.hold) {
+    const lookYaw = VIEW.free ? VIEW.free.yaw : P.yaw, err = wrapA(lookYaw - j.yawA);
+    const m = ospreySteer(j, VIEW.aim, {});
+    const want = { fwd: kf, side: ks, up: ku, yaw: ky ? ky : h > 0.5 ? Math.max(-1, Math.min(1, -err * 2.4)) : m.yaw, pitch: kf ? -kf : m.pitch, roll: ks ? ks : m.roll };
+    const ease = Math.min(1, dt * 10); for (const k of ['fwd', 'side', 'up', 'yaw', 'pitch', 'roll']) c[k] = (c[k] || 0) + (want[k] - (c[k] || 0)) * ease;
+  }
+  // keys turning it drag the view along with the nose, so letting go doesn't turn it back
+  if ((ky || (h < 0.5 && (kf || ks))) && !VIEW.free) { const d = wrapA(j.yawA - (VIEW.lastYaw ?? j.yawA)); P.yaw += d; }
+  VIEW.lastYaw = j.yawA;
+  // out of the seat (stand up behind it; in the air the autopilot holds a hover)
+  if (kp('oOut') && !io.noUse) { if (io.client) jcfg.send?.({ t: 'jet', a: 'out' }); else leaveJet(io.me, 'out'); return 'out'; }
+  return null;
+}
 
 // ---------- cameras
 const cam = new THREE.Vector3(); let camInit = false, shake = 0;
@@ -178,14 +216,14 @@ export function jetCamera(j, camera, P, dt, baseFov, late = false) {
   if (VIEW.pod) {
     camera.position.copy(podEye(j)); camera.rotation.set(VIEW.podPitch, VIEW.podYaw, 0); fov = baseFov / ZOOMS[VIEW.zoom];
   } else if (VIEW.cockpit) {
-    const model = j.spec.cockpit === 'model'; // the A-10's cockpit is modelled; the F-35A's is a photo
-    (model ? camera.position.copy(A10_EYE) : camera.position.set(0, 1.28, -4.85)).applyQuaternion(j.q).add(new THREE.Vector3(j.x, j.y, j.z));
+    const model = j.spec.cockpit === 'model'; // the A-10's and the Osprey's cockpits are modelled; the F-35A's is a photo
+    (j.spec.tilt ? camera.position.copy(V22_EYE) : model ? camera.position.copy(A10_EYE) : camera.position.set(0, 1.28, -4.85)).applyQuaternion(j.q).add(new THREE.Vector3(j.x, j.y, j.z));
     camera.quaternion.copy(j.q);
     if (VIEW.free) { let dy = P.yaw - VIEW.free.yaw; while (dy > Math.PI) dy -= 2 * Math.PI; while (dy < -Math.PI) dy += 2 * Math.PI; camera.rotateY(Math.max(-2.6, Math.min(2.6, dy))); camera.rotateX(Math.max(-0.9, Math.min(1.2, P.pitch - VIEW.free.pitch))); }
-    camera.rotateX((model ? -0.02 : 0.1) + rx); camera.rotateY(ry);
+    camera.rotateX((j.spec.tilt ? -0.13 : model ? -0.02 : 0.1) + rx); camera.rotateY(ry);
     fov = baseFov + 10;
   } else {
-    const a = dirOf(P.yaw, P.pitch), want = new THREE.Vector3(j.x, j.y, j.z).addScaledVector(a, -26).add(new THREE.Vector3(0, 5.5, 0));
+    const a = dirOf(P.yaw, P.pitch), far = j.spec.tilt ? 36 : 26, want = new THREE.Vector3(j.x, j.y, j.z).addScaledVector(a, -far).add(new THREE.Vector3(0, j.spec.tilt ? 8 : 5.5, 0));
     want.y = Math.max(want.y, heightAt(want.x, want.z) + 2);
     if (!camInit) { cam.copy(want); camInit = true; } else if (late && VIEW.camJ) cam.add(new THREE.Vector3(j.x - VIEW.camJ.x, j.y - VIEW.camJ.y, j.z - VIEW.camJ.z)); else cam.lerp(want, Math.min(1, dt * 12));
     camera.position.copy(cam); camera.rotation.set(P.pitch - 0.08 + rx, P.yaw + ry, 0);
@@ -261,6 +299,7 @@ function hudCanvas() {
 const _s = new THREE.Vector3();
 function scr(camera, x, y, z, W, H) { _s.set(x, y, z).project(camera); if (_s.z > 1 || _s.z < -1) return null; return { x: (_s.x + 1) / 2 * W, y: (1 - _s.y) / 2 * H }; }
 export function drawJetHud(j, camera, dt, me) {
+  if (j.spec.tilt) return drawOspreyHud(j, camera, dt, me);
   const c = hudCanvas(); c.style.display = 'block'; camera.updateMatrixWorld(true);
   const W = innerWidth, H = innerHeight, dpr = Math.min(2, devicePixelRatio || 1);
   if (c.width !== W * dpr || c.height !== H * dpr) { c.width = W * dpr; c.height = H * dpr; }
@@ -402,3 +441,52 @@ export function drawJetHud(j, camera, dt, me) {
 }
 export function hideJetHud() { if (hud) hud.style.display = 'none'; }
 void fieldOf;
+
+// ---------- the Osprey's HUD: speed, height and climb, the nacelles' angle, hover hold, the ramp, who's aboard
+function drawOspreyHud(j, camera, dt, me) {
+  const c = hudCanvas(); c.style.display = 'block'; camera.updateMatrixWorld(true);
+  const W = innerWidth, H = innerHeight, dpr = Math.min(2, devicePixelRatio || 1);
+  if (c.width !== W * dpr || c.height !== H * dpr) { c.width = W * dpr; c.height = H * dpr; }
+  const x = hx; x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, W, H);
+  const G = '#7dff9a', AMB = '#ffd040', RED = '#ff3b30';
+  x.strokeStyle = G; x.fillStyle = G; x.lineWidth = 1.6; x.font = '600 15px ui-monospace, Menlo, Consolas, monospace'; x.textBaseline = 'middle'; x.shadowColor = 'rgba(0,0,0,0.6)'; x.shadowBlur = 3;
+  const txt = (s, px, py, al = 'left') => { x.textAlign = al; x.fillText(s, px, py); };
+  const box = (s, px, py, al) => { const w = x.measureText(s).width + 14; const bx = al === 'right' ? px - w : px; x.strokeRect(bx, py - 12, w, 24); txt(s, bx + 7, py); };
+  const f = new THREE.Vector3(0, 0, -1).applyQuaternion(j.q), hdg = ((Math.atan2(f.x, -f.z) * 180 / Math.PI) + 360) % 360, gs = Math.hypot(j.vel.x, j.vel.z), alt = tiltAgl(j), h = hoverish(j);
+  // the nose and, nacelles forward, where the mouse is steering
+  const n = scr(camera, j.x + f.x * 1500, j.y + f.y * 1500, j.z + f.z * 1500, W, H);
+  if (n) { x.beginPath(); x.moveTo(n.x - 16, n.y); x.lineTo(n.x - 5, n.y); x.moveTo(n.x + 5, n.y); x.lineTo(n.x + 16, n.y); x.moveTo(n.x, n.y - 10); x.lineTo(n.x, n.y - 4); x.stroke(); }
+  if (h < 0.9 && VIEW.cockpit) { const a = scr(camera, j.x + VIEW.aim.x * 1500, j.y + VIEW.aim.y * 1500, j.z + VIEW.aim.z * 1500, W, H); if (a) { x.beginPath(); x.arc(a.x, a.y, 9, 0, Math.PI * 2); x.stroke(); } }
+  // drift: which way it's sliding over the ground (in a hover the dot should sit in the middle of the ring)
+  if (h > 0.5) { const cx = W / 2, cy = H / 2 + 120, R0 = 44, sy = Math.sin(j.yawA), cy2 = Math.cos(j.yawA), vf = -(j.vel.x * sy + j.vel.z * cy2), vs = j.vel.x * cy2 - j.vel.z * sy, k = Math.min(1, Math.hypot(vf, vs) / 20);
+    x.beginPath(); x.arc(cx, cy, R0, 0, Math.PI * 2); x.stroke(); x.beginPath(); x.arc(cx, cy, 4, 0, Math.PI * 2); x.stroke(); const ang = Math.atan2(-vf, vs); x.beginPath(); x.arc(cx + Math.cos(ang) * R0 * k, cy + Math.sin(ang) * R0 * k, 6, 0, Math.PI * 2); x.fill(); txt('DRIFT', cx, cy + R0 + 14, 'center'); }
+  // speed (knots), radar height and climb, heading
+  box(`${Math.round(gs * 1.944)} KT`, W / 2 - 230, H / 2, 'right'); txt(`${Math.round(gs * 3.6)} km/h`, W / 2 - 237, H / 2 + 26, 'right');
+  box(`${Math.round(alt)} m`, W / 2 + 230, H / 2, 'left'); txt(`${j.vel.y >= 0 ? '+' : ''}${j.vel.y.toFixed(1)} m/s`, W / 2 + 237, H / 2 + 26);
+  box(`${String(Math.round(hdg)).padStart(3, '0')}`, W / 2 - 24, 40);
+  // the nacelle gauge: a quarter circle from 0° (aeroplane) to 90° (helicopter), the target and where it is now
+  { const cx = 80, cy = H - 90, R0 = 56, at = d => [cx + Math.cos(d * Math.PI / 180) * R0, cy - Math.sin(d * Math.PI / 180) * R0];
+    x.beginPath(); x.arc(cx, cy, R0, -Math.PI / 2, 0); x.stroke(); for (const d of [0, 30, 60, 75, 90]) { const [a1, b1] = at(d), [a2, b2] = [cx + Math.cos(d * Math.PI / 180) * (R0 - 8), cy - Math.sin(d * Math.PI / 180) * (R0 - 8)]; x.beginPath(); x.moveTo(a1, b1); x.lineTo(a2, b2); x.stroke(); }
+    const [px, py] = at(j.nac); x.lineWidth = 3; x.beginPath(); x.moveTo(cx, cy); x.lineTo(px, py); x.stroke(); x.lineWidth = 1.6; const [tx, ty] = at(j.nacT); x.beginPath(); x.arc(tx, ty, 4, 0, Math.PI * 2); x.stroke();
+    txt(`NAC ${Math.round(j.nac)}°`, cx + R0 + 12, cy - 10); txt(h > 0.6 ? 'HELICOPTER' : h > 0.25 ? 'CONVERSION' : 'AEROPLANE', cx + R0 + 12, cy + 12); }
+  // power and rotor speed
+  txt(`TQ ${Math.round((j.coll || 0) * 100)}%   NR ${Math.round(j.rpm * 104)}%`, 24, H - 30);
+  // status line: hover hold, ramp, gear, people aboard
+  const pax = aboard(j).length, st = [];
+  if (j.hold) st.push(['HOVER HOLD', AMB]); if (j.rampOpen || j.ramp < 0.3) st.push([j.rampOpen ? 'RAMP OPEN' : 'RAMP CLOSING', AMB]); st.push([j.gear ? 'GEAR DOWN' : 'GEAR UP', G]); st.push([`${pax} ABOARD`, G]);
+  st.forEach(([t, col], i) => { x.fillStyle = col; txt(t, W - 24, 28 + i * 24, 'right'); }); x.fillStyle = G;
+  // warnings
+  const warn = [];
+  if (j.rpm < 0.92 && j.onGround) warn.push(`ROTORS SPOOLING ${Math.round(j.rpm * 100)}%`);
+  if (!j.onGround && h < 0.4 && fwdSpeed(j) < 50) warn.push('TOO SLOW FOR THE WING: NACELLES UP');
+  if (!j.onGround && j.nac < 60 && alt < 60) warn.push('NACELLES UP TO LAND: THE ROTORS WILL HIT');
+  if (!j.onGround && alt < 30 && j.vel.y < -6) warn.push('SINK RATE');
+  if (j.warn > 0) warn.push('MISSILE');
+  x.font = '700 17px ui-monospace, Menlo, Consolas, monospace'; warn.forEach((t, i) => { x.fillStyle = t === 'MISSILE' || t === 'SINK RATE' ? RED : AMB; txt(t, W / 2, H / 2 - 120 - i * 26, 'center'); }); x.fillStyle = G;
+  // the keys, for the first seconds in the seat
+  VIEW.hintT = Math.max(0, (VIEW.hintT || 0) - dt);
+  if (VIEW.hintT > 0) { x.font = '600 13px ui-monospace, Menlo, Consolas, monospace'; x.globalAlpha = Math.min(1, VIEW.hintT / 2);
+    [`${key('oUp')}/${key('oDown')} climb/descend (nacelles forward: throttle) · ${key('oFwd')}${key('oLeft')}${key('oBack')}${key('oRight')} move · mouse or ${key('oYawL')}/${key('oYawR')} turn`,
+      `${key('oNacF')}/${key('oNacB')} or the wheel: nacelles forward/up · ${key('oHover')} hover hold · ${key('oRamp')} ramp · ${key('oView')} cockpit · ${key('oOut')} leave the seat`].forEach((t, i) => txt(t, W / 2, H - 70 + i * 20, 'center'));
+    x.globalAlpha = 1; }
+}

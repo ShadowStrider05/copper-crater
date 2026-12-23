@@ -3,6 +3,7 @@
 // budget the host sets, who appoints officers, calls in 4x4s and supply drops, and (with the officers) sets up spawn
 // points that the enemy can shoot, blow up or dismantle. The host runs all of this; joiners get a view of their own side.
 import { orderJet, JET_DELAY, jets, jetsOnOrder } from './aircraft.js';
+import { aboard } from './osprey.js';
 import * as THREE from 'three';
 import { actors, makeActor, kill, NETF, chestPos, spawnActor } from './actors.js';
 import { Brain, aiCfg, aiClock } from './ai.js';
@@ -311,7 +312,7 @@ export function callJet(by, type = 'f35') {
   if (O.budget[t] < COST.jet) return `Not enough budget (${COST.jet} needed)`;
   const err = orderJet(t, type); if (err) return err;
   O.budget[t] -= COST.jet;
-  H.feed({ info: `${type === 'a10' ? 'A-10C' : 'F-35A'} ordered: on the runway in ${JET_DELAY} s`, t: 5 }, t);
+  H.feed({ info: `${type === 'v22' ? 'MV-22B Osprey' : type === 'a10' ? 'A-10C' : 'F-35A'} ordered: at the airfield in ${JET_DELAY} s`, t: 5 }, t);
   return null;
 }
 // a supply drop: what goes in it, and what that costs
@@ -701,6 +702,7 @@ export { placeName };
 // ---------- riding together (every mode): a driver calls riders in or tells everyone out; anyone on foot asks for a pickup
 export function rideCall(a) {
   if (!a.alive || a.downed > 0) return 'Not now';
+  if (a.jet?.spec.tilt) return ospreyCall(a, a.jet);
   const d2 = (v) => Math.hypot(v.x - a.p.x, v.z - a.p.z), v = a.veh?.v;
   if (v && a.veh.seat === 0) {
     const riders = v.seats.filter(o => o && o !== a);
@@ -720,6 +722,24 @@ export function rideCall(a) {
   const drv = cand.seats[0]; drv.ai.order = { x: a.p.x, z: a.p.z, stop: 10, pickup: a };
   radio(a.team, drv.name, `${a.name}, on my way to you`);
   return `${drv.name} is coming for you`;
+}
+// the Osprey's pilot on the radio: on the ground with the ramp down, soldiers nearby come aboard (up to the seats
+// free); landed again, everyone out; in the air with the ramp down, the green light: they jump one after another
+function ospreyCall(a, j) {
+  const riders = aboard(j).filter(o => o.ai);
+  if (!j.onGround) {
+    if (!riders.length) return 'Nobody aboard to jump';
+    if (!j.rampOpen) return 'Lower the ramp first, then call the jump';
+    j.jumpCall = true; radio(a.team, a.name, 'Green light! Go, go, go!'); return `${riders.length} jumping`;
+  }
+  if (!j.rampOpen) return 'Lower the ramp so they can get in or out';
+  if (riders.length) { for (const o of riders) o.ai.dismount = true; radio(a.team, a.name, 'Everyone out!'); return 'Everyone out'; }
+  const free = 24 - aboard(j).length - actors.filter(o => o.ai?.board?.j === j).length; if (free <= 0) return 'No free seats';
+  const bots = actors.filter(o => o.ai && o.alive && o.team === a.team && !o.veh && !o.jet && !o.p.ob && o.downed <= 0 && !o.ai.tVis && !o.ai.board && !o.opsOfficer && !o.dragging && Math.hypot(o.p.x - j.x, o.p.z - j.z) < 140)
+    .sort((p, q) => Math.hypot(p.p.x - j.x, p.p.z - j.z) - Math.hypot(q.p.x - j.x, q.p.z - j.z)).slice(0, free);
+  for (const o of bots) o.ai.board = { j, until: aiClock() + 60 };
+  radio(a.team, a.name, `Osprey lifting off, ${free} seats, get aboard!`);
+  return bots.length ? `${bots.length} on their way: wait for them` : 'Nobody close enough to ride with you';
 }
 export function addMark(by, x, z, k) {
   if (!O) return 'No operation running';

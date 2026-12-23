@@ -14,6 +14,8 @@ import { vehicles, aimGun, fireGun, muzzleOf, enterSeat, leaveSeat, freeSeat, ne
 import { findPath, vaultAt, inFine } from './nav.js';
 import { vehiclePath, roadRoute } from './vnav.js';
 import { sfx } from './audio.js';
+import { tryBoard, board, freeSeat as ospreySeat, toWorld, rampEnd, unboard, fallHeight, floorAt } from './osprey.js';
+import { CAB } from './v22model.js';
 import { chooseTactic, tacticResult, watched, threatNear, danger, hotSpot, learnTick, wclass, band } from './learn.js';
 
 export const intel = { A: new Map(), B: new Map() };
@@ -164,6 +166,11 @@ export class Brain {
       if (ammo(a).mag < wep(a).mag * 0.4 && ammo(a).reserve > 0 && !this.reload) this.startReload();
     }
     if (a.leader && aiCfg.onLeader) aiCfg.onLeader(a, this);
+    if (this.board?.j) { // called into an Osprey: walk up its ramp, then to a seat
+      const j = this.board.j;
+      if (!j.alive || !j.onGround || !j.rampOpen || clock > this.board.until || this.tVis) this.board = null;
+      else { const seat = ospreySeat(j); if (seat < 0) { this.board = null; } else if (tryBoard(a) || this.nearRamp(j)) { a.p.ob.seat = seat; a.p.ob.sat = false; this.board = null; this.ridingSince = clock; return; } else { const w = toWorld(j, 0, CAB.floor, rampEnd(j) - 0.6); this.state = 'advance'; this.goal = { x: w.x, z: w.z, key: 'board' }; return; } }
+    }
     if (this.board) {
       const b = this.board, v = b.v;
       if (!v.alive || clock > b.until || this.tVis) this.board = null;
@@ -420,6 +427,8 @@ export class Brain {
   update(dt) {
     const a = this.a, p = a.p;
     if (a.jet) return; // aircraft.js flies
+    if (a.p.ob) return this.aboard(dt);
+    if (a.p.para && a.downed <= 0) return this.falling(dt);
     if (a.veh) return this.ride(dt);
     this.thinkT -= dt; this.decideT -= dt; this.nadeT -= dt; this.alert = Math.max(0, this.alert - dt * 0.03);
     if (a.fireT > 0) a.fireT -= dt;
@@ -608,6 +617,34 @@ export class Brain {
     this.cool = (this.burstN = ((this.burstN || 0) + 1) % 4) ? 60 / w.rpm * 1.4 : 0.6 + Math.random() * 0.8;
   }
 
+  // at the foot of an Osprey's lowered ramp (bots stop a step short of their goals): step on
+  nearRamp(j) { const a = this.a, f = toWorld(j, 0, CAB.floor, rampEnd(j) - 0.3); if (Math.hypot(f.x - a.p.x, f.z - a.p.z) > 2.4 || Math.abs(f.y - a.p.y) > 1.5) return false; board(a, j, 0, rampEnd(j) - 0.3); return true; }
+  // ---- aboard an Osprey: walk to a seat and sit; out down the ramp once it has flown somewhere and landed with the
+  // ramp down, or when told to; in the air with the ramp down and the green light on, jump one after another
+  aboard(dt) {
+    const a = this.a, p = a.p, o = p.ob, j = o.j;
+    if (!j.onGround) o.flew = true;
+    if (j.onGround && !j.pilot && (j.idleT || 0) > 40) this.dismount = true;
+    const out = (this.dismount || (o.flew && j.onGround && j.rampOpen) || (j.jumpCall && !j.onGround && j.rampOpen)) && j.ramp < 0.12;
+    let tx, tz;
+    if (out) { o.sat = false; p.stance = 'stand'; const order = o.seat ?? 0; if (!j.onGround && clock < (this.jumpAt ??= clock + 0.5 + (23 - order) * 0.45)) { tx = o.x; tz = o.z; } else { tx = 0; tz = rampEnd(j) + 1; } }
+    else { this.jumpAt = null; const st = CAB.seats[o.seat ?? -1]; if (!st || o.sat) { if (o.sat) p.stance = 'crouch'; return; } tx = Math.abs(o.z - st.z) > 0.3 ? 0 : st.x; tz = st.z; }
+    // walk there: along the aisle first, then across
+    const dx = (Math.abs(o.x) > 0.2 && Math.abs(tz - o.z) > 0.3 ? -o.x : tx - o.x), dz = Math.abs(o.x) > 0.2 && Math.abs(tz - o.z) > 0.3 ? 0 : tz - o.z, d = Math.hypot(dx, dz), sp = out ? 3.2 : 2.2;
+    if (!out && d < 0.06) { o.sat = true; o.vx = o.vz = 0; p.stance = 'crouch'; return; }
+    const k = Math.min(1, sp * dt / Math.max(d, 1e-3)); const nx = o.x + dx * k, nz = o.z + dz * k;
+    if (out && nz > rampEnd(j)) { o.x = nx; o.z = nz; o.vx = 0; o.vz = 3; unboard(a); this.route = null; this.goal = null; this.state = 'advance'; this.decideT = 0; this.dismount = false; this.fallT = 0; if (j.jumpCall && !aboardAny(j)) j.jumpCall = false; return; }
+    const f = floorAt(j, nx, nz); if (f !== null || (!out && Math.abs(tz - nz) < 0.31) || (Math.abs(nx) < Math.abs(o.x) && Math.abs(nz - o.z) < 0.01)) { o.x = nx; o.z = nz; o.y = f ?? CAB.floor; } // (the seats are off the aisle)
+    o.vx = dx / Math.max(d, 1e-3) * sp; o.vz = dz / Math.max(d, 1e-3) * sp; p.yaw = j.yawA + Math.atan2(-o.vx, -o.vz);
+    const w = toWorld(j, o.vx, 0, o.vz).sub(toWorld(j, 0, 0, 0)); p.vx = w.x; p.vz = w.z; p.onGround = true;
+  }
+  // ---- jumped from an Osprey: open the canopy a couple of seconds out (or low down), then drift down onto the ground
+  falling(dt) {
+    const a = this.a, p = a.p; this.fallT = (this.fallT || 0) + dt;
+    if (p.para === 1 && (this.fallT > 2.2 + (a.id % 5) * 0.3 || fallHeight(p) < 220)) { p.para = 2; sfx('chute', { at: { x: p.x, y: p.y, z: p.z }, vol: 0.5 }); }
+    const ev = updatePlayer(p, { f: true, speedMul: 1 }, dt);
+    for (const e of ev) if (e.type === 'land' && e.para === 1 && e.speed > 16) aiCfg.splat?.(a);
+  }
   // ---- in a vehicle: drive it, man its gun, or ride along
   ride(dt) {
     const a = this.a, v = a.veh.v, seat = a.veh.seat;
@@ -872,6 +909,7 @@ export function panOf(L, o) { const dx = o.x - L.x, dz = o.z - L.z, d = Math.hyp
 function at(a, delay = 0) { const L = aiCfg.listener; if (!L) return { delay, vol: 0 }; const d = Math.hypot(L.x - a.p.x, L.z - a.p.z); return { delay, vol: Math.max(0, 1 - d / 25), at: { x: a.p.x, y: a.p.y + 0.3, z: a.p.z }, cheap: true }; }
 let perceiveBudget = 0, pathBudget = 0;
 let crewT = 0;
+const aboardAny = j => actors.some(o => o.ai && o.alive && o.p.ob?.j === j);
 export function tickAI(dt) { clock += dt; learnTick(dt); if ((crewT -= dt) <= 0) { crewT = 8; crewVehicles(false); } perceiveBudget = 4; pathBudget = 1; for (const a of actors) if (a.ai && a.alive) { try { a.ai.update(dt); } catch (e) { globalThis.__ccReport?.('soldier AI', e); a.ai.route = null; a.ai.board = null; } } } // at most 4 soldiers look around per frame
 export function clearIntel() { intel.A.clear(); intel.B.clear(); clock = 0; }
 export function aiClock() { return clock; }

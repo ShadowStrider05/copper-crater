@@ -17,6 +17,7 @@ import { updateNades, thooks } from './throwables.js';
 import { updateFx, fxHooks } from './fx.js';
 import { segment } from './collide.js';
 import { jets, updateJets, nearestJet, enterJet, jcfg } from './aircraft.js';
+import { cabinWalk, cabinUse, carryYaw, tryBoard, board, doorOut, canOpenChute, fallHeight, updateChutes, isTilt, updateAboard, nearOsprey } from './osprey.js';
 import { jetControls, jetCamera, renderCockpit, drawJetHud, hideJetHud, leftJet, enteredJet, jetFilter, renderWorld } from './jetview.js';
 import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSeat, switchSeat, aimGun, fireGun, atVehicleCargo, useCargo, truckAt, vhooks, TRUCK_FULL } from './vehicles.js';
 import { rearmPulse } from './supplies.js';
@@ -191,7 +192,15 @@ const JET_ACTIONS = [
   ['jView', 'Cockpit view', ['KeyV']], ['jGear', 'Landing gear', ['KeyG']], ['jFlare', 'Flares (hold for salvos)', ['KeyX']], ['jChaff', 'Chaff (hold for salvos)', ['KeyZ']],
   ['jRearm', 'Rearm and change loadout (on your airfield)', ['KeyR']], ['jOut', 'Get out · hold in the air to eject', ['KeyF']],
 ];
-const BIND_SETS = [['foot', 'On foot', FOOT_ACTIONS], ['car', 'Ranger 4x4 and ammo truck', CAR_ACTIONS], ['jet', 'Jets (F-35A and A-10C)', JET_ACTIONS]];
+const OSPREY_ACTIONS = [
+  ['oFwd', 'Forward (nacelles up) · nose down (nacelles forward)', ['KeyW']], ['oBack', 'Back · nose up', ['KeyS']], ['oLeft', 'Slide left · roll left', ['KeyA']], ['oRight', 'Slide right · roll right', ['KeyD']],
+  ['oYawL', 'Turn left', ['KeyQ']], ['oYawR', 'Turn right', ['KeyE']],
+  ['oUp', 'Climb · throttle up (nacelles forward)', ['ShiftLeft', 'ShiftRight']], ['oDown', 'Descend · throttle down', ['ControlLeft', 'ControlRight']],
+  ['oNacF', 'Tilt the nacelles forward (towards aeroplane)', ['KeyR']], ['oNacB', 'Tilt the nacelles up (towards helicopter)', ['KeyT']],
+  ['oHover', 'Hover hold (autopilot: stop and hold still)', ['KeyH']], ['oRamp', 'Ramp up / down', ['KeyB']],
+  ['oView', 'Cockpit view', ['KeyV']], ['oLook', 'Look around (hold)', ['KeyC']], ['oFlare', 'Flares (hold for salvos)', ['KeyX']], ['oOut', 'Leave the seat (walk around inside)', ['KeyF']],
+];
+const BIND_SETS = [['foot', 'On foot', FOOT_ACTIONS], ['car', 'Ranger 4x4 and ammo truck', CAR_ACTIONS], ['jet', 'Jets (F-35A and A-10C)', JET_ACTIONS], ['osprey', 'MV-22B Osprey', OSPREY_ACTIONS]];
 const ACTIONS = BIND_SETS.flatMap(([set, , list]) => list.map(([id, label, d]) => [id, label, d, set]));
 // on-foot keys that still work while you are in a vehicle, so a vehicle key on them does two things at once
 const IN_VEHICLE = ['board', 'map', 'command', 'radio'];
@@ -262,7 +271,11 @@ function renderControls() {
     + r(`${kn('jGun')} / ${kn('jAim')} / ${kn('jGbu')}`, 'Jet: cannon / AIM-120 / GBU-12') + r(`${kn('jAim')} / ${kn('jAim9')} / ${kn('jBomber')}`, 'A-10C: AGM-65 Maverick / AIM-9X Sidewinder / rockets (again: next kind)') + r('Left / right click', 'Jet: fire / zoom') + r(knAll('jBomb'), 'Jet: drop a bomb')
     + r(`${kn('jPod')} / ${kn('jIr')}`, 'Jet: targeting pod / thermal') + r(`${kn('jFlare')} / ${kn('jChaff')}`, 'Jet: flares / chaff') + r(knAll('jLook'), 'Jet: look around (hold)')
     + r(`${kn('jView')} / ${kn('jGear')}`, 'Jet: cockpit view / gear') + r(knAll('jRearm'), 'Jet: rearm on your airfield') + r(knAll('jOut'), 'Jet: get out · hold in the air to eject');
-  $('ctrl').innerHTML = `<table>${a}</table><table>${b}</table><table>${c}</table><table>${d}</table>`;
+  const e = r(['oFwd', 'oLeft', 'oBack', 'oRight'].map(kn).join(' '), 'Osprey, nacelles up: move like a helicopter · forward: fly like a jet') + r(`Mouse · ${kn('oYawL')} / ${kn('oYawR')}`, 'Osprey: turn (it turns to where you look)')
+    + r(`${kn('oUp')} / ${kn('oDown')}`, 'Osprey: climb / descend (it holds its height) · nacelles forward: throttle') + r(`${kn('oNacF')} / ${kn('oNacB')} or wheel`, 'Osprey: nacelles forward / up (60 m/s to fly on the wing)')
+    + r(knAll('oHover'), 'Osprey: hover hold') + r(knAll('oRamp'), 'Osprey: ramp up / down') + r(`${kn('oView')} / ${kn('oLook')}`, 'Osprey: cockpit view / look around') + r(knAll('oOut'), 'Osprey: leave the seat and walk around inside')
+    + r(knAll('use'), 'Inside: the ramp switch at the back · the pilot\'s seat · the crew door (landed)') + r(knAll('use'), 'Falling: open your parachute (W/S faster / slower, the mouse steers)');
+  $('ctrl').innerHTML = `<table>${a}</table><table>${b}</table><table>${c}</table><table>${d}</table><table>${e}</table>`;
 }
 $('bindReset').onclick = () => { resetKB(); saveKB(); listening = null; sfx('ui'); renderBinds('All keys are back to their defaults.'); };
 renderBinds();
@@ -881,13 +894,38 @@ function placeCamera(dt) {
   setListener(camera.position.x, camera.position.y, camera.position.z, P.yaw, dt);
 }
 
+// ---------- the Osprey: F next to one (the pilot's seat if it's free, else in by the crew door), F inside it
+function ospreyFromOutside(j) {
+  if (!j.pilot && j.onGround) { if (isClient()) NET.peer?.send({ t: 'jet', a: 'in', id: j.id }); else enterJet(ME, j); return; }
+  if (!j.onGround) return;
+  board(ME, j, 0.5, -4.55); msg(`${j.spec.name} · in by the crew door`, 1.4); sfx('ui');
+}
+function useInside() {
+  const u = cabinUse(ME); if (!u) return;
+  const j = P.ob.j;
+  if (u.k === 'ramp') { const opening = !j.rampOpen; if (isClient()) NET.peer?.send({ t: 'jet', a: 'ramp', id: j.id }); else j.rampOpen = opening; msg(opening ? 'Ramp going down' : 'Ramp going up', 1.2); sfx('ui'); }
+  else if (u.k === 'seat') { if (isClient()) NET.peer?.send({ t: 'jet', a: 'seat', id: j.id }); else enterJet(ME, j); }
+  else if (u.k === 'door') { doorOut(ME); sfx('ui'); }
+  else msg(u.text, 1.2);
+}
+// people aboard ride along: placed again once the aircraft has moved this frame (and the view with you)
+function aboardLate(dt) {
+  const ox = P.x, oy = P.y, oz = P.z, had = !!P.ob;
+  updateAboard();
+  if (had && P.ob && ME.alive && !ME.jet) {
+    const d = carryYaw(ME); camera.position.x += P.x - ox; camera.position.y += P.y - oy; camera.position.z += P.z - oz; camera.rotation.y += d; sky.position.copy(camera.position);
+    aiCfg.listener = { x: camera.position.x, z: camera.position.z, yaw: P.yaw }; setListener(camera.position.x, camera.position.y, camera.position.z, P.yaw, dt);
+  }
+}
 // ---------- jets: getting in (by F, by respawning into one, or the host putting us there) and out
 let jetWas = null;
 function jetSwitch() {
   const j = ME.alive ? ME.jet : null;
-  if (j && j !== jetWas) { jetWas = j; enteredJet(P, j); document.body.classList.add('injet'); BINO.on = false; msg(`${j.spec.name} · ${kn('jOut')} to get out when stopped`, 2.5); }
-  else if (!j && jetWas) { jetWas = null; leftJet(camera); hideJetHud(); document.body.classList.remove('injet'); if (ME.alive) equip(ME, ME.cur || 0); }
+  if (j && j !== jetWas) { jetWas = j; P.ob = null; enteredJet(P, j); document.body.classList.add('injet'); BINO.on = false; msg(isTilt(j) ? `${j.spec.name} · ${kn('oHover')} hover hold · ${kn('oOut')} leave the seat` : `${j.spec.name} · ${kn('jOut')} to get out when stopped`, 2.5); }
+  else if (!j && jetWas) { const was = jetWas; jetWas = null; leftJet(camera); if (ME.alive && isClient() && isTilt(was) && was.alive && !P.ob) board(ME, was, 0, -5.62); // a joiner out of the Osprey's seat: standing behind it (the host did the same)
+    hideJetHud(); document.body.classList.remove('injet'); if (ME.alive) equip(ME, ME.cur || 0); }
 }
+aiCfg.splat = a => { if (!isClient()) kill(a, { weapon: 'Fell without a parachute' }); };
 jcfg.me = () => ME; jcfg.msg = (t, s) => msg(t, s); jcfg.key = a => kn(a); jcfg.send = m => NET.peer?.send(m);
 // ---------- vehicles: driving, the roof gun, the follow camera
 const VIN = { throttle: 0, steer: 0, brake: false };
@@ -1123,6 +1161,10 @@ function vehicleHud() {
     camInit = false; lastVyaw = null;
     if (el.style.display !== 'none') el.style.display = 'none';
     // prompt when standing next to one
+    if (ME.alive && P.ob && !ME.jet) { const u = cabinUse(ME); $('hint').style.display = 'block'; setT('hint', u ? (u.k === 'busy' ? u.text : `Press ${kn('use')} to ${u.text}`) : `${P.ob.j.spec.name} · walk off the open ramp to get out${P.ob.j.onGround ? '' : ' (jump: then ' + kn('use') + ' opens your parachute)'}`); return; }
+    if (ME.alive && !ME.jet && !ME.veh && P.para === 1) { $('hint').style.display = 'block'; setT('hint', canOpenChute(P) ? `Press ${kn('use')} to open your parachute · ${Math.round(fallHeight(P))} m` : `Falling · ${Math.round(fallHeight(P))} m`); return; }
+    if (ME.alive && !ME.jet && !ME.veh && P.para === 2) { $('hint').style.display = 'block'; setT('hint', `Parachute · ${Math.round(fallHeight(P))} m · the mouse steers · ${kn('fwd')} faster, ${kn('back')} slower`); return; }
+    { const oj = ME.alive && ME.downed <= 0 && !ME.jet && !ME.veh ? nearOsprey(ME) : null; if (oj) { $('hint').style.display = 'block'; setT('hint', !oj.pilot && oj.onGround ? `Press ${kn('use')} to fly the ${oj.spec.name}` : oj.onGround ? `Press ${kn('use')} to get in by the crew door, or walk up the ramp` : `${oj.spec.name}`); return; } }
     const tk = ME.alive && ME.downed <= 0 && !reviveTarget() ? truckAt(ME) : null, rear = ME.alive && ME.downed <= 0 && !reviveTarget() ? vehicleRear() : null;
     if (rear) { $('hint').style.display = 'block'; setT('hint', `Press ${kn('use')} to ${GAME.mode === 'range' ? 'refill ammo and gear' : 'open loadouts and supplies'} at the ${rear.spec?.supply ? 'ammo truck' : '4x4'}` + (tk === rear ? ` · ${truckHint(tk).replace('Ammo truck · ', '')}` : '')); }
     else if (tk) { $('hint').style.display = 'block'; setT('hint', truckHint(tk)); }
@@ -1249,12 +1291,17 @@ function frameBody(now) {
       if (KP('map')) openMap();
       const atBack = !ME.veh && !ME.jet && ME.downed <= 0 && !rt ? vehicleRear() : null;
       if (atBack && KP('use')) { if (GAME.mode === 'range') refillAtRangeVehicle(); else { openCargo(atBack, atBack.spec?.supply ? 'Ammo truck supplies' : undefined); return; } }
+      else if (P.ob && KP('use') && ME.downed <= 0) { useInside(); vehPressT = time; }
+      else if (!ME.veh && !ME.jet && ME.downed <= 0 && KP('use') && canOpenChute(P)) { P.para = 2; P.chute = false; sfx('chute'); msg('Canopy open · the mouse steers · W faster, S slower', 2); }
+      else if (!ME.veh && !ME.jet && ME.downed <= 0 && !rt && KP('use') && nearOsprey(ME)) { ospreyFromOutside(nearOsprey(ME)); vehPressT = time; }
       else if (!ME.veh && !ME.jet && ME.downed <= 0 && !rt && KP('use') && nearestJet(ME)) { const nj = nearestJet(ME); if (isClient()) NET.peer?.send({ t: 'jet', a: 'in', id: nj.id }); else enterJet(ME, nj); vehPressT = time; }
       else if (!ME.veh && !ME.jet && ME.downed <= 0 && !rt && KP('use')) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); if (i < 0) msg('No free seats', 1); else if (isClient()) netVeh({ a: 'in', id: nv.id, s: i }); else if (enterSeat(ME, nv, i)) msg(`${nv.spec.name} · ${nv.spec.seats[i].name}`, 1.4); vehPressT = time; } }
-      const ev = ME.jet ? (jetControls(ME.jet, dt, { kd: K, kp: KP, mouseL, mouseR, wheel, P, firePressed, client: isClient(), me: ME, noUse: time - vehPressT < 0.4 }), []) : ME.veh ? (vehicleControls(dt), []) : updatePlayer(P, inp, dt);
+      if (P.ob) carryYaw(ME);
+      const ev = ME.jet ? (jetControls(ME.jet, dt, { kd: K, kp: KP, mouseL, mouseR, wheel, P, firePressed, client: isClient(), me: ME, noUse: time - vehPressT < 0.4 }), []) : ME.veh ? (vehicleControls(dt), []) : P.ob ? cabinWalk(ME, inp, dt) : updatePlayer(P, inp, dt);
+      if (!ME.jet && !ME.veh && !P.ob && ME.downed <= 0) tryBoard(ME);
       for (const e of ev) {
         if (e.type === 'step') sfx('step', e);
-        else if (e.type === 'land') { sfx('land', e); landImpulse(e.speed); }
+        else if (e.type === 'land') { sfx('land', e); landImpulse(e.speed); if (e.para === 1 && e.speed > 16) { if (isClient()) NET.peer?.send({ t: 'giveup' }); else kill(ME, { weapon: 'Fell without a parachute' }); } }
         else if (e.type === 'jump') sfx('jump');
         else if (e.type === 'slide') sfx('slide');
         else if (e.type === 'dive') sfx('jump');
@@ -1262,7 +1309,7 @@ function frameBody(now) {
         else if (e.type === 'vault' || e.type === 'mantle') sfx('vault');
       }
       // zone limits
-      ME.oobT = outOfZone(ME) && !ME.jet && !P.chute ? (ME.oobT || 0) + dt : 0;
+      ME.oobT = outOfZone(ME) && !ME.jet && !P.chute && !P.ob && !P.para ? (ME.oobT || 0) + dt : 0;
       if (ME.oobT > 6) { ME.oobT = 0; if (GAME.mode === 'tdm') kill(ME, { weapon: 'Left the area' }); else { $('fade').style.opacity = 1; setTimeout(() => { respawnPlayer(); $('fade').style.opacity = 0; }, 350); } }
     }
     placeCamera(dt);
@@ -1272,12 +1319,12 @@ function frameBody(now) {
     updateNades(dt);
     if (!isClient()) { for (const a of actors) updateVitals(a, dt); for (const a of actors) updateDrag(a); tickAI(dt); updateMode(dt); }
     netTick(dt);
-    updateVehicles(dt, vctl); seatCamLate(dt); updateJets(dt); jetCamLate(dt);
+    updateVehicles(dt, vctl); seatCamLate(dt); updateJets(dt); aboardLate(dt); jetCamLate(dt); updateChutes(dt);
     updateHud(dt); vehicleHud(); truckRequests(dt); updateMap(dt, ME, GAME);
     if (ME.jet && ME.alive) drawJetHud(ME.jet, camera, dt, ME); else hideJetHud();
     if (GAME.mode === 'ops') { drawOps(opsNow(), dt); updateOpsScreen(dt); }
     pressed.clear(); firePressed = false; wheel = 0;
-  } else { jetSwitch(); placeCamera(dt); netTick(dt); updateVehicles(dt, vctl); seatCamLate(dt); updateJets(dt); jetCamLate(dt); if (!(ME.jet && ME.alive)) hideJetHud(); updateMap(dt, ME, GAME); if (GAME.mode === 'ops') { drawOps(opsNow(), dt); updateOpsScreen(dt); } if (GAME.state === 'end') updateHud(dt); }
+  } else { jetSwitch(); placeCamera(dt); netTick(dt); updateVehicles(dt, vctl); seatCamLate(dt); updateJets(dt); aboardLate(dt); jetCamLate(dt); updateChutes(dt); if (!(ME.jet && ME.alive)) hideJetHud(); updateMap(dt, ME, GAME); if (GAME.mode === 'ops') { drawOps(opsNow(), dt); updateOpsScreen(dt); } if (GAME.state === 'end') updateHud(dt); }
   if (!isClient()) {
     const E = GAME.state === 'play' && GAME.front?.election;
     renderVote(E?.candidates.includes(ME) ? { c: E.candidates.map(p => [p.id, p.name]), voted: E.votes.has(ME) } : null);

@@ -16,7 +16,8 @@ import { BUILD, joinVerdict } from './update.js';
 import { KIT_SLOTS } from './supplies.js';
 import { sfx } from './audio.js';
 import { puff, explosionFx, bombFx } from './fx.js';
-import { packJets, packShots, applyJets, jetState, applyJetState, jetMsg, gunWeapon, setFieldTeams } from './aircraft.js';
+import { packJets, packShots, applyJets, jetState, applyJetState, jetMsg, gunWeapon, setFieldTeams, jets } from './aircraft.js';
+import { obWorld } from './osprey.js';
 import { openHost, joinHost, PROTO } from './net.js';
 import { vehicles, packVehicle, vehicleById, spawnVehicle, forceId, enterSeat, leaveSeat, switchSeat, destroy, removeVehicle, useCargo, rearmFrom } from './vehicles.js';
 
@@ -47,7 +48,7 @@ export function opsAct(a, m) {
     case 'spawn': return placeSpawn(a, x, z);
     case 'rmspawn': return removeSpawn(a, m.id | 0);
     case 'jeep': return callJeep(a, x, z);
-    case 'jet': return callJet(a, m.type === 'a10' ? 'a10' : 'f35');
+    case 'jet': return callJet(a, m.type === 'a10' || m.type === 'v22' ? m.type : 'f35');
     case 'drop': return callDrop(a, x, z, m.o);
     case 'off': return toggleOfficer(a, m.id | 0);
     case 'redeploy': return redeploy(a, m.i | 0);
@@ -179,6 +180,7 @@ function hostMsg(rec, m) {
       p.lean = Math.max(-1, Math.min(1, num(s[7]))); p.vx = num(s[8]); p.vz = num(s[9]);
       const f = s[10] | 0; p.sprinting = !!(f & 1); p.onGround = !!(f & 2); if (a.downed <= 0) p.stance = STANCES[(f >> 3) & 3] || 'stand';
       const c = s[11] | 0; if (c >= 0 && c < a.weps.length) a.cur = c;
+      setAboard(a, s, 13);
       return;
     }
     case 'fire': {
@@ -267,7 +269,17 @@ let shotQ = [], snapT = 0, boardT = 0, infoT = 0, opsT = 0;
 function packActor(a) {
   const p = a.p;
   return [a.id, r2(p.x), r2(p.y), r2(p.z), r3(p.yaw), r3(pitchOf(a)), r2(p.h), r2(p.eye || 1.6), r2(p.lean || 0), r2(p.vx || 0), r2(p.vz || 0),
-    (a.alive ? 1 : 0) | (a.downed > 0 ? 2 : 0) | (p.sprinting ? 4 : 0) | (Math.max(0, STANCES.indexOf(p.stance)) << 3), a.cur | 0];
+    (a.alive ? 1 : 0) | (a.downed > 0 ? 2 : 0) | (p.sprinting ? 4 : 0) | (Math.max(0, STANCES.indexOf(p.stance)) << 3), a.cur | 0, ...aboardOf(p)];
+}
+// someone aboard an Osprey: which one, where in its cabin (local metres), and whether they're falling or under a canopy
+const aboardOf = p => p.ob ? [p.ob.j.id, r2(p.ob.x), r2(p.ob.y), r2(p.ob.z), p.para | 0, p.ob.sat ? p.ob.seat ?? -1 : -1] : [0, 0, 0, 0, p.para | 0, -1];
+function setAboard(a, s, i) {
+  const id = s[i] | 0, p = a.p; p.para = (s[i + 4] | 0) === 2 ? 2 : (s[i + 4] | 0) === 1 ? 1 : 0;
+  if (!id) { p.ob = null; return; }
+  const j = jets.find(q => q.id === id && q.spec.tilt && q.alive); if (!j) { p.ob = null; return; }
+  const seat = (s[i + 5] | 0) >= 0 ? s[i + 5] | 0 : null;
+  if (!p.ob || p.ob.j !== j) p.ob = { j, x: 0, y: 0, z: 0, vx: 0, vz: 0, vy: 0, seat, yawJ: j.yawA };
+  p.ob.x = num(s[i + 1]); p.ob.y = num(s[i + 2]); p.ob.z = num(s[i + 3]); p.ob.seat = seat; p.ob.sat = seat !== null; obWorld(a);
 }
 function gameState() {
   const F = GAME.front;
@@ -516,6 +528,7 @@ function placePuppets(dt) {
     p.x = L(1); p.y = L(2); p.z = L(3); p.yaw = lerpAng(a1[4], a2[4], t); a.netPitch = L(5); p.h = L(6); p.eye = L(7); p.lean = L(8); p.vx = L(9); p.vz = L(10);
     p.sprinting = !!(f & 4); p.stance = STANCES[(f >> 3) & 3] || 'stand'; a.downed = f & 2 ? 1 : 0;
     const cur = (t < 0.5 ? a1 : a2)[12] | 0; if (a.weps[cur]) a.cur = cur;
+    if (a2.length > 13) setAboard(a, a2, 13);
   }
 }
 function clientTick(dt) {
@@ -534,7 +547,7 @@ function clientTick(dt) {
     if (ME.jet && ME.jet.pilot === ME) NET.peer.send({ t: 'js', s: jetState(ME.jet) }, false);
     if (ME.veh && ME.veh.seat <= 1) { const v = ME.veh.v; NET.peer.send({ t: 'vs', s: [r2(v.x), r2(v.y), r2(v.z), r3(v.yaw), r3(v.pitch), r3(v.roll), r2(v.speed), r3(v.steer), r3(v.mg.yaw), r3(v.mg.pitch)] }, false); }
     NET.peer.send({ t: 'st', s: [r2(p.x), r2(p.y), r2(p.z), r3(p.yaw), r3(p.pitch || 0), r2(p.h), r2(p.eye), r2(p.lean || 0), r2(p.vx), r2(p.vz),
-      (p.sprinting ? 1 : 0) | (p.onGround ? 2 : 0) | (Math.max(0, STANCES.indexOf(p.stance)) << 3), ME.cur | 0, NET.ss] }, false);
+      (p.sprinting ? 1 : 0) | (p.onGround ? 2 : 0) | (Math.max(0, STANCES.indexOf(p.stance)) << 3), ME.cur | 0, NET.ss, ...aboardOf(p)] }, false);
   }
 }
 

@@ -174,6 +174,8 @@ export function updatePlayer(p, inp, dt) {
     // a little steering
     p.vx += wx * 1.2; p.vz += wz * 1.2;
     if (sl.t > 1.1 || sl.v < 2.8 || !p.onGround) { p.slide = null; if (inp.sprint && inp.f) setStance(p, 'stand'); }
+  } else if (p.para === 2) {
+    // under the canopy: chuteStep below sets the speed
   } else {
     const acc = p.onGround ? (p.stance === 'prone' ? 10 : 30) : 3;
     const tx = wx * speed, tz = wz * speed;
@@ -199,14 +201,21 @@ export function updatePlayer(p, inp, dt) {
 
   // vertical
   p.vy -= GRAV * dt;
-  if (p.inWater > 0.6) p.vy = Math.max(p.vy, -3);
+  if (p.inWater > 0.6 && p.y < WATER + 1) p.vy = Math.max(p.vy, -3); // (in the water, not falling from high over it)
+  // jumped out of an aircraft: free fall (p.para 1) until F opens the canopy (p.para 2), then about 5 m/s down;
+  // the mouse steers it, W runs faster and S slows it (flaring)
+  if (p.para === 2) {
+    const spd = 7.5 + (inp.f ? 3 : 0) - (inp.b ? 4 : 0), tx = -Math.sin(p.yaw) * spd, tz = -Math.cos(p.yaw) * spd; p.chuteFwd = (inp.f ? 1 : 0) - (inp.b ? 1 : 0);
+    p.vx += (tx - p.vx) * Math.min(1, dt * 0.9); p.vz += (tz - p.vz) * Math.min(1, dt * 0.9);
+    const sink = -5.2 + (inp.b ? 1.4 : 0); p.vy += GRAV * dt; p.vy += (sink - p.vy) * Math.min(1, dt * 3); // the canopy holds it, not gravity
+  } else if (p.para === 1) { p.vx *= 1 - dt * 0.12; p.vz *= 1 - dt * 0.12; p.vy = Math.max(p.vy, -54); }
   // ejected pilots: free fall, then the parachute opens 300 m up
   if (p.chute) { const gh = groundAt(p.x, p.z, p.y, R * 0.6); p.vy = Math.max(p.vy, p.y - gh > 300 ? -50 : -7); p.vx *= 1 - dt * 0.5; p.vz *= 1 - dt * 0.5; if (p.onGround) p.chute = false; }
   let ny = p.y + p.vy * dt;
   const g = groundAt(p.x, p.z, p.y, R * 0.6);
   if (ny <= g) {
-    if (!p.onGround && p.vy < -6) ev.push({ type: 'land', speed: -p.vy });
-    ny = g; p.vy = 0; p.onGround = true;
+    if (!p.onGround && (p.vy < -6 || p.para === 2)) ev.push({ type: 'land', speed: -p.vy, para: p.para || 0 });
+    ny = g; p.vy = 0; p.onGround = true; p.para = 0;
   } else if (wasGround && p.vy <= 0 && p.y - g < 0.55 && !p.slide) {
     ny = g; p.vy = 0; p.onGround = true; // stick to slopes and steps going down
   } else if (p.slide && wasGround && p.y - g < 0.9) { ny = g; p.vy = 0; p.onGround = true; }
