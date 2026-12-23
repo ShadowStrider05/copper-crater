@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { scene } from './world.js';
 import { heightAt, WATER } from './terrain.js';
-import { jets, shots, SEL, count, locked, gunLead, instructor, leaveJet, dropFlares, startRearm, canRearm, LOADOUTS, bombSolution, groundHit, agl, fireMissile, dropBomb, jcfg, pilotGun, onOwnField, fieldOf } from './aircraft.js';
+import { dropChaff, jets, shots, SEL, count, locked, gunLead, instructor, leaveJet, dropFlares, startRearm, canRearm, LOADOUTS, bombSolution, groundHit, agl, fireMissile, dropBomb, jcfg, pilotGun, onOwnField, fieldOf } from './aircraft.js';
 import { sfx } from './audio.js';
 import { actors } from './actors.js';
 import { vehicles } from './vehicles.js';
@@ -35,7 +35,8 @@ export function jetControls(j, dt, io) {
   j.throttle = Math.max(0, Math.min(1, j.throttle + ((up ? 1 : 0) - (dn ? 1 : 0)) * 0.6 * dt));
   if (kp('KeyG')) { if (j.onGround) jcfg.msg('The gear stays down on the ground', 1); else { j.gear = !j.gear; j.autoGear = j.gear; jcfg.msg(j.gear ? 'Gear down' : 'Gear up', 1); sfx('ui'); } }
   if (kp('KeyV')) VIEW.cockpit = !VIEW.cockpit;
-  if (kp('KeyX')) { if (io.client) jcfg.send?.({ t: 'jet', a: 'flare' }); else if (!dropFlares(j) && j.flares <= 0) jcfg.msg('No flares left', 1); }
+  // countermeasures: hold to keep firing salvos (X flares for heat-seeking SAMs, Z chaff for radar missiles)
+  for (const [code, kind, left] of [['KeyX', 'flare', 'flares'], ['KeyZ', 'chaff', 'chaff']]) if (kd(code) && ((VIEW[kind + 'T'] = (VIEW[kind + 'T'] ?? 0) - dt) <= 0 || kp(code))) { VIEW[kind + 'T'] = 0.4; if (j[left] <= 0) { if (kp(code)) jcfg.msg(`No ${left} left`, 1); } else if (io.client) jcfg.send?.({ t: 'jet', a: kind }); else (kind === 'flare' ? dropFlares : dropChaff)(j); }
   if (kp('KeyB')) togglePod(j, P);
   if (kp('KeyT') && VIEW.pod) { VIEW.ir = !VIEW.ir; jcfg.msg(VIEW.ir ? 'Thermal view' : 'Daylight view', 1); }
   // right click: zoom in and out (in the pod: the next zoom step)
@@ -327,13 +328,14 @@ export function drawJetHud(j, camera, dt, me) {
   txt(`THR ${Math.round(j.throttle * 100)}%${ab ? ' AB' : ''}${j.gear ? '  GEAR' : ''}${j.ctl.brake ? '  BRK' : ''}${VIEW.zoomed ? '  ZOOM' : ''}${VIEW.free ? '  FREE LOOK' : ''}`, 24, H - 84);
   const ws = [`GUN ${j.gun}`, `AIM-120 ${count(j, 'aim')}`, `GBU-12 ${count(j, 'gbu')}`];
   let wx = 24; for (let i = 0; i < 3; i++) { const s = `${i + 1} ${ws[i]}`; if (i === j.sel) { const w = x.measureText(s).width; x.strokeRect(wx - 5, H - 64, w + 10, 22); } txt(s, wx, H - 53); wx += x.measureText(s).width + 26; }
-  txt(`FLR ${j.flares}   HP ${Math.max(0, Math.round(j.hp / 10))}%`, 24, H - 26);
+  txt(`FLR ${j.flares}   CHF ${j.chaff ?? 0}   HP ${Math.max(0, Math.round(j.hp / 10))}%`, 24, H - 26);
   // warnings
   VIEW.warnT += dt; const blink = Math.floor(VIEW.warnT * 3) % 2 === 0;
   const mis = shots.some(s => s.k === 'm' && s.tgt === j);
   const ahead = j.y + j.vel.y * 4 < Math.max(heightAt(j.x + j.vel.x * 4, j.z + j.vel.z * 4), WATER) + 20 && !j.onGround;
   x.fillStyle = '#ff6a50';
-  if (mis && blink) { txt('MISSILE · X FOR FLARES', W / 2, H / 2 - 120, 'center'); if ((VIEW.beep = (VIEW.beep || 0) - dt) <= 0) { VIEW.beep = 0.35; sfx('ui'); } }
+  const mm = shots.filter(s => s.k === 'm' && s.tgt === j && !s.fooled && !s.decoy);
+  if (mis && blink) { txt(mm.some(s => s.sam) && mm.some(s => !s.sam) ? 'MISSILES · X FLARES + Z CHAFF' : mm.some(s => s.sam) ? 'SAM (HEAT) · X FOR FLARES' : mm.length ? 'MISSILE (RADAR) · Z FOR CHAFF' : 'MISSILE DECOYED', W / 2, H / 2 - 120, 'center'); if ((VIEW.beep = (VIEW.beep || 0) - dt) <= 0) { VIEW.beep = 0.35; sfx('ui'); } }
   if (ahead && blink) txt('PULL UP', W / 2, H / 2 + 120, 'center');
   if (j.oob > 0) txt(`TURN BACK · ${Math.max(0, Math.ceil(12 - j.oob))} s`, W / 2, H / 2 + 150, 'center');
   if (sp < 70 && !j.onGround && blink) txt('STALL', W / 2, H / 2 + 96, 'center');
@@ -347,7 +349,7 @@ export function drawJetHud(j, camera, dt, me) {
   // how to fly, for the first few seconds
   if ((VIEW.hintT -= dt) > 0) {
     const lines = ['Mouse: steer (the jet turns to where you look) · W/S: nose down/up · A/D: roll · Q/E: rudder', 'Shift/Ctrl: throttle up/down (full = afterburner, Ctrl at idle = brakes) · hold C: look around · right click: zoom',
-      '1/2/3: gun / AIM-120 / GBU-12 · click: fire · Space: drop a bomb · B: targeting pod (laser) · T: thermal · X: flares', 'V: cockpit view · G: gear · R: rearm on your airfield · hold F in the air: eject · take-off: full throttle, S past 270 km/h'];
+      '1/2/3: gun / AIM-120 / GBU-12 · click: fire · Space: drop a bomb · B: targeting pod (laser) · T: thermal · X: flares · Z: chaff', 'V: cockpit view · G: gear · R: rearm on your airfield · hold F in the air: eject · take-off: full throttle, S past 270 km/h'];
     x.globalAlpha = Math.min(1, VIEW.hintT / 2); lines.forEach((s, i) => txt(s, W / 2, 90 + i * 22, 'center')); x.globalAlpha = 1;
   }
 }
