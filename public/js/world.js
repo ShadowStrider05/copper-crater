@@ -303,24 +303,26 @@ const batchSteel = new THREE.MeshStandardMaterial({ vertexColors: true, roughnes
 export function buildProps() {
   const groups = new Map(), unit = new THREE.BoxGeometry(1, 1, 1), m4 = new THREE.Matrix4();
   const tint = (geo, color) => { const c = new THREE.Color(color), n = geo.attributes.position.count, a = new Float32Array(n * 3); for (let i = 0; i < n; i++) { a[i * 3] = c.r; a[i * 3 + 1] = c.g; a[i * 3 + 2] = c.b; } geo.setAttribute('color', new THREE.BufferAttribute(a, 3)); return geo; };
-  const add0 = (key, geo, x, z) => { let g = groups.get(key); if (!g) groups.set(key, g = { geos: [], x: 0, z: 0, n: 0 }); g.geos.push(geo); g.x += x; g.z += z; g.n++; };
+  // each prop remembers where its vertices sit in its batch, so a broken building's boxes can be hidden (destruct.js)
+  const add0 = (key, geo, x, z, p) => { let g = groups.get(key); if (!g) groups.set(key, g = { geos: [], x: 0, z: 0, n: 0, nv: 0 }); g.geos.push(geo); g.x += x; g.z += z; g.n++;
+    const n = geo.attributes.position.count; if (p?.bld) (p.vr ||= []).push({ g, off: g.nv, n }); g.nv += n; };
   // key "cx|cz|colour|mat" becomes one batch per chunk and surface; the colour goes into the vertices
-  const add = (key, geo, x, z) => { const [a, b, color, mat] = key.split('|'); add0(`${a}|${b}|${mat === 'steel' ? 'steel' : 'matte'}`, tint(geo, +color), x, z); };
+  const add = (key, geo, x, z, p) => { const [a, b, color, mat] = key.split('|'); add0(`${a}|${b}|${mat === 'steel' ? 'steel' : 'matte'}`, tint(geo, +color), x, z, p); };
   for (const p of props) {
     if (p.hide) continue;
-    if (p.roof) { const r = p.roof, g = roofGeo(r); add(`${Math.floor(r.x0 / 256)}|${Math.floor(r.z0 / 256)}|${p.color}|${p.mat}`, g, r.x0, r.z0);
-      const e = gableGeo(r); add(`${Math.floor(r.x0 / 256)}|${Math.floor(r.z0 / 256)}|${r.wall}|concrete`, e, r.x0, r.z0); continue; }
+    if (p.roof) { const r = p.roof, g = roofGeo(r); add(`${Math.floor(r.x0 / 256)}|${Math.floor(r.z0 / 256)}|${p.color}|${p.mat}`, g, r.x0, r.z0, p);
+      const e = gableGeo(r); add(`${Math.floor(r.x0 / 256)}|${Math.floor(r.z0 / 256)}|${r.wall}|concrete`, e, r.x0, r.z0, p); continue; }
     if (p.cyl) { const c = p.cyl, g = new THREE.CylinderGeometry(c.r, c.r * 1.05, c.h + 1, 14); g.translate(c.x, c.y + (c.h - 1) / 2, c.z); add(`${Math.floor(c.x / 256)}|${Math.floor(c.z / 256)}|${p.color}|${p.mat}`, g.toNonIndexed(), c.x, c.z); continue; }
     const b = p.b, g = unit.clone();
     m4.makeScale(b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0).setPosition((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, (b.z0 + b.z1) / 2);
     g.applyMatrix4(m4);
     const cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
-    add(`${Math.floor(cx / 256)}|${Math.floor(cz / 256)}|${p.color}|${p.mat}`, g.toNonIndexed(), cx, cz);
+    add(`${Math.floor(cx / 256)}|${Math.floor(cz / 256)}|${p.color}|${p.mat}`, g.toNonIndexed(), cx, cz, p);
   }
   for (const [k, g] of groups) {
     const [, , kind] = k.split('|');
     const m = new THREE.Mesh(mergeGeometries(g.geos), kind === 'steel' ? batchSteel : batchMatte);
-    m.castShadow = true; m.receiveShadow = true; m.matrixAutoUpdate = false; WG.add(m);
+    m.castShadow = true; m.receiveShadow = true; m.matrixAutoUpdate = false; WG.add(m); g.m = m; g.geos = null;
     pchunks.push({ m, x: g.x / g.n, z: g.z / g.n });
   }
   // range targets and signs
@@ -340,6 +342,18 @@ export function buildProps() {
     board.position.set(s.x, s.y + 1.3, s.z); board.rotation.y = -Math.PI / 2; WG.add(board);
   }
 }
+// hide (or show again) props drawn in the batches: their vertices fold to a point, so nothing is drawn there
+export function hideProps(list, on = true) {
+  const touched = new Set();
+  for (const p of list) for (const r of p.vr || []) {
+    const a = r.g.m?.geometry.attributes.position; if (!a) continue;
+    if (on) { if (r.save) continue; r.save = a.array.slice(r.off * 3, (r.off + r.n) * 3); const x = r.save[0], y = r.save[1], z = r.save[2]; for (let k = r.off * 3; k < (r.off + r.n) * 3; k += 3) { a.array[k] = x; a.array[k + 1] = y; a.array[k + 2] = z; } }
+    else { if (!r.save) continue; a.array.set(r.save, r.off * 3); r.save = null; }
+    if (a.addUpdateRange) a.addUpdateRange(r.off * 3, r.n * 3); touched.add(a);
+  }
+  for (const a of touched) a.needsUpdate = true;
+}
+export { batchMatte, batchSteel, roofGeo, gableGeo, WG };
 // pitched roof: two sloped planes along the ridge, and the triangular gable ends in wall colour
 function tri(pos) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals(); g.setAttribute('uv', new THREE.Float32BufferAttribute(new Array(pos.length / 3 * 2).fill(0), 2)); return g; }
 function roofGeo(r) {

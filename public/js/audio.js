@@ -483,6 +483,18 @@ function sfxIn(name, opt) {
       break;
     }
     case 'gl': { const v = (opt.dist ?? 0) < 1 ? 1 : Math.min(0.8, 30 / (30 + opt.dist)); const rl = one('launch_rpg'); if (rl) { play(t, rl, v * 0.55, out, { rate: 1.7, lp: (opt.dist ?? 0) < 1 ? 6000 : Math.max(400, 5000 * 30 / (30 + opt.dist)), echo: 0.4, room: 0.4 }); break; } tone(t, 0.12, 160, 60, 0.9 * v, 'sine', out); noise(t, 0.08, 900, 0.6, 0.6 * v, 'lowpass', out); break; }
+    // a building coming down (big) or a wall breaking (small): a rumble, then masonry falling
+    case 'collapse': {
+      let d = 20, tt = t, o2 = out; const big = opt.big || 1;
+      if (opt.x !== undefined) { d = Math.hypot(opt.x - LIS.x, opt.z - LIS.z); tt = t + d / 343; o2 = bus({ at: { x: opt.x, y: opt.y, z: opt.z }, occ: true }); }
+      const v = Math.min(1.3, 60 * Math.sqrt(big) / (30 + d));
+      noise(tt, 0.6 + big * 0.9, 260, 0.5, v * 0.9, 'lowpass', o2, 0.08 * big, 90);
+      const n = Math.min(7, 1 + Math.round(big * 2));
+      for (let k = 0; k < n; k++) { const rec = pick('impact_hard'); const at = tt + (k ? 0.08 + Math.random() * 0.55 * big : 0);
+        if (rec) play(at, rec, v * (0.9 - k * 0.07), o2, { rate: 0.5 + Math.random() * 0.25, lp: Math.max(700, 6000 * 40 / (40 + d)), echo: 0.15, room: 0.3 });
+        else noise(at, 0.14, 700, 1, v * 0.6, 'bandpass', o2); }
+      break;
+    }
     case 'boom': {
       const smp = pick('boom');
       let d = opt.dist ?? 20, tt = t, o2 = out;

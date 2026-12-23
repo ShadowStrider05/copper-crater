@@ -15,6 +15,7 @@ import { build } from './data.js';
 import { BUILD, joinVerdict } from './update.js';
 import { KIT_SLOTS } from './supplies.js';
 import { sfx } from './audio.js';
+import { SH as STRUCT, eventLog, applyEvent, applyLog } from './structs.js';
 import { puff, explosionFx, bombFx } from './fx.js';
 import { packJets, packShots, applyJets, jetState, applyJetState, jetMsg, gunWeapon, setFieldTeams, jets } from './aircraft.js';
 import { obWorld } from './osprey.js';
@@ -34,7 +35,9 @@ const pitchOf = a => a.ai ? a.ai.aimPitch : a.isPlayer ? a.p.pitch || 0 : a.netP
 const send = (rec, m, rel = true) => rec.peer.send(m, rel);
 const toAll = (m, rel = true, except = null) => { for (const r of NET.peers) if (r !== except && r.actor) send(r, m, rel); };
 
-export function initNet(me, ui) { ME = me; UI = ui; installHooks(); GAME.opsTell = (a, text) => send(a.remote, { t: 'msg', text, big: 1 });
+export function initNet(me, ui) { ME = me; UI = ui; installHooks();
+  // broken buildings: the host sends every blast that hurt one; joiners apply them in the same order
+  STRUCT.onEvent = e => { if (NET.role === 'host') toAll({ t: 'bd', e }); }; GAME.opsTell = (a, text) => send(a.remote, { t: 'msg', text, big: 1 });
   // effects every computer should see: the guns firing, shells landing
   GAME.opsFx = (k, x, y, z) => { if (NET.role === 'host') toAll({ t: 'ofx', k, x: r2(x), y: r2(y), z: r2(z) }); };
   GAME.opsIncoming = (team, x, z) => { for (const r of NET.peers) { const a = r.actor; if (a?.team === team && Math.hypot(a.p.x - x, a.p.z - z) < 250) send(r, { t: 'msg', text: 'Incoming artillery! Take cover', big: 1 }); } }; GAME.opsAlert = (team, text) => { for (const r of NET.peers) if (r.actor?.team === team) send(r, { t: 'msg', text, big: 1 }); }; }
@@ -126,7 +129,9 @@ function addRemote(rec, want) {
   removeActor(swap);
   refreshLeader();
   const F = GAME.front;
-  send(rec, { t: 'welcome', id: a.id, map: MAPID, mode: GAME.mode, state: GAME.state, team, att: GAME.mode === 'ops' ? GAME.ops?.att : F?.attTeam, arena: GAME.arena, limit: GAME.limit, time: GAME.time, teamSize: GAME.teamSize, roster: roster() });
+  const BDL = eventLog();
+  send(rec, { t: 'welcome', id: a.id, map: MAPID, mode: GAME.mode, state: GAME.state, team, att: GAME.mode === 'ops' ? GAME.ops?.att : F?.attTeam, arena: GAME.arena, limit: GAME.limit, time: GAME.time, teamSize: GAME.teamSize, roster: roster(), bd: BDL.slice(0, 1500) });
+  for (let k = 1500; k < BDL.length; k += 1500) send(rec, { t: 'bdl', e: BDL.slice(k, k + 1500) }); // broken buildings so far, in parts
   if (GAME.state === 'play' && (swap.alive || a.lives > 0)) spawnRemote(a, 0, true);
   return true;
 }
@@ -373,7 +378,7 @@ function clientMsg(m) {
       if (m.map !== MAPID) { leave('The host is on another map'); return; }
       for (const a of puppets.values()) removeActor(a); puppets.clear();
       if (GAME.front) for (const r of GAME.front.rallies) removeMesh(r.mesh);
-      startNetClient(m); NET.myId = m.id; NET.ss = 0; ME.name = NET.name; ME.alive = false; ME.anim = null;
+      startNetClient(m); applyLog(m.bd); NET.myId = m.id; NET.ss = 0; ME.name = NET.name; ME.alive = false; ME.anim = null;
       syncRoster(m.roster || []);
       setStatus('In a match');
       UI.joined?.(m);
@@ -389,6 +394,8 @@ function clientMsg(m) {
       UI.lobby?.(m); return;
     }
     case 'remap': UI.remap?.(String(m.map || ''), String(m.host || '')); return;
+    case 'bd': applyEvent(m.e, false); return;
+    case 'bdl': applyLog(m.e); return;
     case 's': return snapshot(m);
     case 'sp': { // the host put us in the world
       NET.ss = m.ss; respawnAt(num(m.x), num(m.z), num(m.yaw), m.lo); ME.lives = m.li === -1 ? Infinity : m.li;

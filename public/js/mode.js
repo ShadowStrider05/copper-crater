@@ -7,6 +7,7 @@ import { bhooks } from './bullets.js';
 import { thooks, nades, truckBlast, cookBlast } from './throwables.js';
 import { SPAWN, TDM, FRONT, pickArena } from './layout.js';
 import { isFree } from './collide.js';
+import { resetStructs } from './structs.js';
 import { heightAt, WATER, PLAYX, PLAYZ } from './terrain.js';
 import { NAMES, RANKS, TEAMS } from './data.js';
 import { buildPoints, clearPoints, setPointState, makeRallyMesh, removeMesh } from './objviz.js';
@@ -81,6 +82,7 @@ const yawTo = (x, z, tx, tz) => Math.atan2(-(tx - x), -(tz - z));
 function zoneCenter() { const z = zoneOf(); return { x: (z.x0 + z.x1) / 2, z: (z.z0 + z.z1) / 2 }; }
 
 function resetWorld() {
+  resetStructs(); // every building as new
   clearJets(); clearVehicles(); clearBodies(); clearVnav();
   for (const n of nades.splice(0)) n.m.parent?.remove(n.m);
   for (const a of actors) if (a !== player) { a.body.root.parent?.remove(a.body.root); disposeTree(a.body.root); }

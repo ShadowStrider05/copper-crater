@@ -4,7 +4,8 @@ import { stepBullet, dmgAt } from './data.js';
 import { segment } from './collide.js';
 import { surfaceAt } from './terrain.js';
 import { scene, hitTarget } from './world.js';
-import { actors, hitSpheres, damage } from './actors.js';
+import { actors, hitSpheres, damage, NETF } from './actors.js';
+import { structHit } from './structs.js';
 import { puff, hole } from './fx.js';
 import { sfx } from './audio.js';
 import { VEH } from './hitreg.js';
@@ -150,6 +151,8 @@ function impact(b, h, camPos, through) {
     if (!through) puff(h.x, h.y + 0.1, h.z, c, big * 0.6, 0.7, h.nx * 1.4, 1.6, h.nz * 1.4);
   }
   if (h.obj && !h.obj.veh && mat !== 'water') hole(h.x, h.y, h.z, h.nx, h.ny, h.nz);
+  // heavy rounds chew through walls: .50 cal breaks plaster in a few hits and wood in one (the host decides)
+  if (h.obj?.bld && b.w.cal.heavy && !NETF.client) structHit(h.obj, h.x - h.nx * 0.05, h.y - h.ny * 0.05, h.z - h.nz * 0.05, b.w.cal.dmg * (b.w.cal.pen >= 1 ? 0.35 : 0.12) * b.dmgMul);
   if (viewD < 120) sfx('impact', { mat, dist: viewD, delay: viewD / 343, at: { x: h.x, y: h.y, z: h.z }, cheap: true });
   if (!through) bhooks.onImpact?.(b.shooter, { kind: 'miss', dist, time: b.t, speed, x: h.x, y: h.y, z: h.z });
 }

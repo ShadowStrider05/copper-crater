@@ -14,7 +14,20 @@ function insert(o, x0, x1, z0, z1) {
     }
 }
 export function resetCollide() { boxes.length = 0; cyls.length = 0; grid.clear(); }
-export function addBox(b) { b.kind = 'box'; b.s = 0; boxes.push(b); insert(b, b.x0, b.x1, b.z0, b.z1); return b; }
+// onAdd: structs.js tags boxes made while a building is open (bldBegin ... bldEnd)
+export const collideHooks = { onAdd: null };
+export function addBox(b) { b.kind = 'box'; b.s = 0; b.bi = boxes.length; boxes.push(b); insert(b, b.x0, b.x1, b.z0, b.z1); collideHooks.onAdd?.(b); return b; }
+// take a box out of the world again (destroyed building parts); order of `boxes` is not kept
+export function removeBox(b) {
+  if (boxes[b.bi] !== b) return false;
+  const last = boxes.pop(); if (last !== b) { boxes[b.bi] = last; last.bi = b.bi; }
+  b.bi = -1;
+  for (let i = Math.floor(b.x0 / GC); i <= Math.floor(b.x1 / GC); i++)
+    for (let j = Math.floor(b.z0 / GC); j <= Math.floor(b.z1 / GC); j++) {
+      const a = grid.get(key(i, j)); if (!a) continue; const k = a.indexOf(b); if (k >= 0) { a[k] = a[a.length - 1]; a.pop(); }
+    }
+  return true;
+}
 export function addCyl(c) { c.kind = 'cyl'; c.s = 0; cyls.push(c); insert(c, c.x - c.r, c.x + c.r, c.z - c.r, c.z + c.r); return c; }
 
 const tmp = [];

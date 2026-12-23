@@ -28,6 +28,7 @@ import { GAME, initModes, startRange, startTDM, startFront, startOpsMode, opsCom
 import { rideCall, opsView, setUsing, drawOps, OTYPES, R_USE, R_HOLD, T as OPT, DIFFS, LIVES, BUDGETS } from './ops.js';
 import { initOpsUI, openOpsScreen, closeOpsScreen, opsScreenOpen, updateOpsScreen, opsAnswer, objLine } from './opsui.js';
 import { buildNav } from './nav.js';
+import { updateDestruct } from './destruct.js';
 import { initAudio, sfx, setVolume, setListener, startAmbience, setMicStyle, setEars, swapSamples } from './audio.js';
 import { NET, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh, netVote, openLobby, closeLobby, lobbyState, lobbyHost, lobbySet, lobbyRemap, lobbyPlan, lobbyLaunch, lobbyListed, lobbyRename, netDrag, opsAct, netOps, myNetId, netActor, netUpdating } from './netgame.js';
 import { onlineAvailable, listMatches, PROTO } from './net.js';
@@ -1348,7 +1349,7 @@ function frameBody(now) {
     const E = GAME.state === 'play' && GAME.front?.election;
     renderVote(E?.candidates.includes(ME) ? { c: E.candidates.map(p => [p.id, p.name]), voted: E.votes.has(ME) } : null);
   }
-  updateFx(dt); updateGibs(dt); updateSenses(dt);
+  updateFx(dt); updateGibs(dt); updateSenses(dt); updateDestruct(dt);
   // distant battle sounds during matches, not on the range
   { const want = (GAME.mode === 'tdm' || GAME.mode === 'front' || GAME.mode === 'ops') && GAME.state !== 'end' && started; if (want !== ambOn) { ambOn = want; startAmbience(want); } }
   for (const a of actors) if (a !== ME) { try { animate(a, dt, a.ai ? a.ai.aimPitch : (a.netPitch || 0)); } catch (e) { reportOnce('animate', e); } }

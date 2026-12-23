@@ -1,6 +1,7 @@
 // Map layout: settlements at each objective, scattered farms, roads, forests, hedgerows, the firing range. Pure JS.
 import { heightAt, normalAt, fbm, rng, riverDist, riverZ, inCrater, onLane, RANGE, CRATER, PLAYX, PLAYZ, WATER, SITES, roads, roadDist, MAPID, inSea, VALLEYS, CHANNELS, SPLIT, seaX, AIRSTRIP, BIG, raiseRoads, FIELDS, nearField } from './terrain.js';
 import { addBox, addCyl } from './collide.js';
+import { bldBegin, bldEnd, bldProp, bldOpen, clearStructs } from './structs.js';
 
 export const SPAWN = { x: RANGE.x0 + 12, z: RANGE.z, yaw: -Math.PI / 2 };
 export const trees = [], bushes = [], rocks = [], props = [], targets = [], signs = [];
@@ -14,7 +15,7 @@ function resetLayout() {
   for (const a of [trees, bushes, rocks, props, targets, signs, HOUSES, WAREHOUSES, BRIDGES, TOWNS]) a.length = 0;
   delete props.ammo;
   for (const k of Object.keys(OBJ_SPOTS)) delete OBJ_SPOTS[k];
-  cgrid.clear();
+  cgrid.clear(); clearStructs();
   Object.assign(FRONT, { zone: { x0: -PLAYX, x1: PLAYX, z0: -PLAYZ, z1: PLAYZ }, start: SITES.start, points: SITES.points, dspawn: SITES.dspawn });
   Object.assign(TDM, { zone: SITES.tdm.zone, spawn: { A: SITES.tdm.A, B: SITES.tdm.B }, goals: [], arenas: [], name: '' });
 }
@@ -35,11 +36,13 @@ const WALLS = [0xb3a58a, 0xa89a80, 0xb8ad94, 0x9f9a88, 0xc2b8a0, 0x8f8a7e];
 const ROOFS = [0x7a4a3a, 0x5e5a52, 0x6e3e30, 0x4e5048];
 
 function box(x0, x1, y0, y1, z0, z1, mat, color, opts = {}) {
-  const b = addBox({ x0: Math.min(x0, x1), x1: Math.max(x0, x1), y0, y1, z0: Math.min(z0, z1), z1: Math.max(z0, z1), mat, ...opts });
-  props.push({ b, color, mat }); return b;
+  const b = addBox({ x0: Math.min(x0, x1), x1: Math.max(x0, x1), y0, y1, z0: Math.min(z0, z1), z1: Math.max(z0, z1), mat, col: color, ...opts });
+  const p = { b, color, mat }; props.push(p); bldProp(p); return b;
 }
 // decoration only: drawn, but not solid (trim, frames, shutters)
-function vbox(x0, x1, y0, y1, z0, z1, color, mat = 'wood') { props.push({ b: { x0: Math.min(x0, x1), x1: Math.max(x0, x1), y0, y1, z0: Math.min(z0, z1), z1: Math.max(z0, z1) }, color, mat }); }
+function vbox(x0, x1, y0, y1, z0, z1, color, mat = 'wood') { const p = { b: { x0: Math.min(x0, x1), x1: Math.max(x0, x1), y0, y1, z0: Math.min(z0, z1), z1: Math.max(z0, z1) }, color, mat }; props.push(p); bldProp(p); }
+// a structure that can be broken: everything made inside fn belongs to it (see structs.js)
+function struct(meta, fn) { if (bldOpen()) return fn(); bldBegin(meta); try { return fn(); } finally { bldEnd(); } }
 const TRIM = 0xe2dccb, FRAME = 0x4a3a2a, SHUT = [0x3f5a4a, 0x6a3a2e, 0x3e4e68, 0x5a5a4a];
 function gbox(x, z, w, d, h, mat, color, opts) {
   const g = opts?.y ?? heightAt(x, z);
@@ -191,6 +194,11 @@ function town(t, r) {
 // ---------- buildings
 // house(cx, cz, W, D, seed, roof): walls with door and window gaps; roofed houses become proper rooms
 function house(cx, cz, W, D, seed, roof = false) {
+  const hs0 = [heightAt(cx - W / 2, cz - D / 2), heightAt(cx + W / 2, cz - D / 2), heightAt(cx - W / 2, cz + D / 2), heightAt(cx + W / 2, cz + D / 2)];
+  if (Math.max(...hs0) - Math.min(...hs0) > 3) return false;
+  return struct({ kind: 'house', fl: Math.max(...hs0) + 0.2 }, () => house0(cx, cz, W, D, seed, roof));
+}
+function house0(cx, cz, W, D, seed, roof) {
   const hs = [heightAt(cx - W / 2, cz - D / 2), heightAt(cx + W / 2, cz - D / 2), heightAt(cx - W / 2, cz + D / 2), heightAt(cx + W / 2, cz + D / 2)];
   const g = Math.max(...hs), lo = Math.min(...hs), T = 0.35, H = roof ? 3.0 : 2.6 + (seed % 2) * 0.5;
   if (g - lo > 3) return false;
@@ -227,7 +235,7 @@ function house(cx, cz, W, D, seed, roof = false) {
     // solid ceiling slab (hidden) under a pitched tiled roof with eaves and a chimney
     box(cx - W / 2, cx + W / 2, fl + H, fl + H + 0.2, cz - D / 2, cz + D / 2, 'concrete', wc, { noClimb: true }); props[props.length - 1].hide = true;
     const along = W >= D, rc = ROOFS[seed % ROOFS.length];
-    props.push({ roof: { x0: cx - W / 2 - 0.45, x1: cx + W / 2 + 0.45, z0: cz - D / 2 - 0.45, z1: cz + D / 2 + 0.45, y: fl + H, h: (along ? D : W) * 0.32, along, wall: wc }, color: rc, mat: 'concrete' });
+    { const p = { roof: { x0: cx - W / 2 - 0.45, x1: cx + W / 2 + 0.45, z0: cz - D / 2 - 0.45, z1: cz + D / 2 + 0.45, y: fl + H, h: (along ? D : W) * 0.32, along, wall: wc }, color: rc, mat: 'concrete' }; props.push(p); bldProp(p); }
     vbox(cx - W / 2 - 0.1, cx + W / 2 + 0.1, fl + H - 0.05, fl + H + 0.18, cz - D / 2 - 0.1, cz + D / 2 + 0.1, TRIM, 'concrete');
     const chx = cx + (along ? W * 0.28 : 0), chz = cz + (along ? 0 : D * 0.28);
     vbox(chx - 0.35, chx + 0.35, fl + H, fl + H + (along ? D : W) * 0.32 + 0.9, chz - 0.35, chz + 0.35, 0x7a5a4a, 'concrete');
@@ -238,6 +246,10 @@ function house(cx, cz, W, D, seed, roof = false) {
   return true;
 }
 function warehouse(cx, cz, W, D, seed) {
+  const g0 = Math.max(heightAt(cx - W / 2, cz - D / 2), heightAt(cx + W / 2, cz + D / 2), heightAt(cx - W / 2, cz + D / 2), heightAt(cx + W / 2, cz - D / 2));
+  return struct({ kind: 'warehouse', fl: g0 + 0.2 }, () => warehouse0(cx, cz, W, D, seed));
+}
+function warehouse0(cx, cz, W, D, seed) {
   const g = Math.max(heightAt(cx - W / 2, cz - D / 2), heightAt(cx + W / 2, cz + D / 2), heightAt(cx - W / 2, cz + D / 2), heightAt(cx + W / 2, cz - D / 2));
   const fl = g + 0.2, H = 5.5, T = 0.3, c = [0x6e7270, 0x7a6e5e, 0x5e6a6e][seed % 3];
   WAREHOUSES.push({ x: cx, z: cz, W, D, fl });
@@ -256,25 +268,29 @@ function warehouse(cx, cz, W, D, seed) {
   for (let i = 0; i < 3; i++) gbox(cx - W / 4 + i * 3, cz + (i % 2 ? 2 : -2), 1.4, 1.4, 1.2, 'wood', OLIVE, { y: fl });
 }
 function container(x, z, along, color) { const w = along ? 6.1 : 2.45, d = along ? 2.45 : 6.1; return gbox(x, z, w, d, 2.6, 'steel', color, { noClimb: false }); }
-function wall(x, z, len, h, alongX, color = 0xa49a86) {
+function wall(x, z, len, h, alongX, color = 0xa49a86) { struct({ kind: 'wall' }, () => wall0(x, z, len, h, alongX, color)); }
+function wall0(x, z, len, h, alongX, color) {
   const g = heightAt(x, z);
   if (alongX) box(x - len / 2, x + len / 2, g - 0.4, g + h, z - 0.2, z + 0.2, 'concrete', color);
   else box(x - 0.2, x + 0.2, g - 0.4, g + h, z - len / 2, z + len / 2, 'concrete', color);
 }
-function nest(x, z, o) {
+function nest(x, z, o) { struct({ kind: 'sandbags' }, () => nest0(x, z, o)); }
+function nest0(x, z, o) {
   const sides = [[0, -1.6, 3.4, 0.6], [-1.6, 0, 0.6, 3.4], [1.6, 0, 0.6, 3.4], [0, 1.6, 3.4, 0.6]].filter((_, j) => j !== o);
   for (const [dx, dz, w, d] of sides) box(x + dx - w / 2, x + dx + w / 2, heightAt(x + dx, z + dz) - 0.3, heightAt(x + dx, z + dz) + 1.0, z + dz - d / 2, z + dz + d / 2, 'sand', SAND);
 }
-function car(x, z, along, i) {
+function car(x, z, along, i) { struct({ kind: 'car' }, () => car0(x, z, along, i)); }
+function car0(x, z, along, i) {
   const g = heightAt(x, z), w = along ? 4.2 : 1.8, d = along ? 1.8 : 4.2;
   box(x - w / 2, x + w / 2, g - 0.2, g + 1.0, z - d / 2, z + d / 2, 'steel', [0x6a4a3a, 0x4a5258, 0x6a6a5a, 0x7a2e26][i % 4]);
   box(x - (along ? 1.0 : 0.8), x + (along ? 1.0 : 0.8), g + 1.0, g + 1.6, z - (along ? 0.8 : 1.0), z + (along ? 0.8 : 1.0), 'steel', 0x3a3a36, { noClimb: true });
 }
-function fence(x0, z0, x1, z1) {
+function fence(x0, z0, x1, z1) { struct({ kind: 'fence' }, () => fence0(x0, z0, x1, z1)); }
+function fence0(x0, z0, x1, z1) {
   const L = Math.hypot(x1 - x0, z1 - z0), n = Math.floor(L / 3);
   for (let i = 0; i < n; i++) { if (i % 6 === 3) continue; const t = (i + 0.5) / n, x = x0 + (x1 - x0) * t, z = z0 + (z1 - z0) * t; if (roadDist(x, z) < 2.5) continue; Math.abs(x1 - x0) > Math.abs(z1 - z0) ? gbox(x, z, 3.0, 0.1, 1.1, 'wood', DWOOD) : gbox(x, z, 0.1, 3.0, 1.1, 'wood', DWOOD); }
 }
-function hayRow(x, z, n) { for (let i = 0; i < n; i++) gbox(x, z + i * 1.3, 1.2, 1.2, 1.1, 'hay', 0xc8a85a); }
+function hayRow(x, z, n) { struct({ kind: 'hay' }, () => { for (let i = 0; i < n; i++) gbox(x, z + i * 1.3, 1.2, 1.2, 1.1, 'hay', 0xc8a85a); }); }
 
 function site(s, idx, r) {
   const goals = s.goals = [{ x: s.x, z: s.z }];

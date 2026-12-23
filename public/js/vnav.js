@@ -11,6 +11,8 @@ const gnd = (x, z) => groundAt(x, z, Math.max(heightAt(x, z), WATER) + 3, 0.6);
 const G = 4;
 let cache = new Map();
 export function clearVnav() { cache = new Map(); RG = null; }
+// a building broke: drivers look at the cells around it again
+export function forgetVnav(x0, z0, x1, z1) { for (let i = Math.floor(x0 / G) - 1; i <= Math.ceil(x1 / G) + 1; i++) for (let j = Math.floor(z0 / G) - 1; j <= Math.ceil(z1 / G) + 1; j++) cache.delete(key(i, j)); }
 const key = (i, j) => (i + 50000) * 100000 + (j + 50000);
 const ci = k => Math.floor(k / 100000) - 50000, cj = k => (k % 100000) - 50000;
 function open(i, j) {
