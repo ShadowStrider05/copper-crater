@@ -428,8 +428,9 @@ function laseRange() {
   // buildings and walls
   const h = segment(o.x, o.y, o.z, o.x + d.x * best, o.y + d.y * best, o.z + d.z * best); if (h) best = Math.min(best, h.t * best);
   // soldiers and vehicles
-  for (const a of actors) { if (a === ME || !a.alive || !a.body?.root.visible) continue; const c = chestPos(a, new THREE.Vector3()), v = c.sub(o), t = v.dot(d); if (t > 0 && t < best && v.lengthSq() - t * t < 0.36) best = t; }
-  for (const v of vehicles) { const rx = v.x - o.x, ry = v.y + 0.9 - o.y, rz = v.z - o.z, t = rx * d.x + ry * d.y + rz * d.z; if (t > 0 && t < best && rx * rx + ry * ry + rz * rz - t * t < 2.2) best = t; }
+  const mine = ME.veh?.v;
+  for (const a of actors) { if (a === ME || !a.alive || !a.body?.root.visible || (mine && a.veh?.v === mine)) continue; const c = chestPos(a, new THREE.Vector3()), v = c.sub(o), t = v.dot(d); if (t > 0 && t < best && v.lengthSq() - t * t < 0.36) best = t; }
+  for (const v of vehicles) { if (v === mine) continue; const rx = v.x - o.x, ry = v.y + 0.9 - o.y, rz = v.z - o.z, t = rx * d.x + ry * d.y + rz * d.z; if (t > 0 && t < best && rx * rx + ry * ry + rz * rz - t * t < 2.2) best = t; }
   return best >= MAX ? null : best;
 }
 function updateBinos(dt, inp) {
@@ -443,28 +444,46 @@ function updateBinos(dt, inp) {
   if (firePressed) { const r = laseRange(); if (r) { BINO.last = { d: r, t: time }; BINO.flash = 1.2; sfx('ui'); msg(`Ranged ${Math.round(r)} m · your scope will show where to hold`, 2.5); } }
   BINO.flash = Math.max(0, BINO.flash - dt);
 }
+// built once per screen size, at half resolution (it is all soft edges): per pixel, how far inside the nearer eyepiece edge it is
+let binoMask = null, binoKey = '';
+function binoHousing(W0, H0, R0, lx0, rx0, cy0) {
+  if (binoMask && binoKey === W0 + 'x' + H0) return binoMask;
+  const W = Math.ceil(W0 / 2), H = Math.ceil(H0 / 2), R = R0 / 2, lx = lx0 / 2, rx = rx0 / 2, cy = cy0 / 2;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H; binoKey = W0 + 'x' + H0;
+  const g = cv.getContext('2d'), img = g.createImageData(W, H), px = img.data, soft = R * 0.2;
+  for (let y = 0; y < H; y++) {
+    const dy2 = (y - cy) * (y - cy);
+    for (let x = 0; x < W; x++) {
+      const inD = R - Math.sqrt(Math.min((x - lx) * (x - lx), (x - rx) * (x - rx)) + dy2);
+      const t = inD <= 0 ? 0 : Math.min(1, inD / soft);
+      px[(y * W + x) * 4 + 3] = inD <= -1 ? 255 : inD <= 0 ? 255 * -inD + 235 * (1 + inD) : 235 * Math.pow(1 - t, 1.8);
+    }
+  }
+  g.putImageData(img, 0, 0); return (binoMask = cv);
+}
 function drawBinos() {
-  const cvs = $('scope'), c = scopeX, W = cvs.width, H = cvs.height, cx = W / 2, cy = H / 2, R = Math.min(W * 0.3, H * 0.46);
+  const cvs = $('scope'), c = scopeX, W = cvs.width, H = cvs.height, cx = W / 2, cy = H / 2, R = Math.min(W * 0.3, H * 0.46), lx = cx - R * 0.55, rx = cx + R * 0.55;
   c.clearRect(0, 0, W, H);
-  // two overlapping eyepieces
-  c.fillStyle = '#000'; c.beginPath(); c.rect(0, 0, W, H); c.arc(cx - R * 0.55, cy, R, 0, 7, true); c.fill();
-  c.globalCompositeOperation = 'destination-out'; c.beginPath(); c.arc(cx + R * 0.55, cy, R, 0, 7); c.arc(cx - R * 0.55, cy, R, 0, 7); c.fill(); c.globalCompositeOperation = 'source-over';
-  c.fillStyle = '#000'; c.beginPath(); c.rect(0, 0, W, H); c.arc(cx - R * 0.55, cy, R, 0, 7, true); c.arc(cx + R * 0.55, cy, R, 0, 7, true); c.fill('evenodd');
+  // the housing: black with two round eyepieces that merge into one view, darkening softly toward the rim
+  c.drawImage(binoHousing(W, H, R, lx, rx, cy), 0, 0, W, H);
   const ppm = (H / 2) / Math.tan(camera.fov * Math.PI / 360) * 0.001, lw = Math.max(1, H / 900);
-  // mil scale: across for width and lead, down for height and drop
-  c.strokeStyle = 'rgba(20,20,20,.85)'; c.fillStyle = 'rgba(20,20,20,.85)'; c.lineWidth = lw; c.font = `${Math.max(10, H / 72)}px Barlow,sans-serif`; c.textAlign = 'center';
-  c.beginPath(); c.moveTo(cx - ppm * 20, cy); c.lineTo(cx + ppm * 20, cy); c.moveTo(cx, cy - ppm * 2); c.lineTo(cx, cy + ppm * 8); c.stroke();
-  for (let m = -20; m <= 20; m++) { if (!m) continue; const L = (m % 5 === 0 ? 0.6 : 0.3) * ppm; c.beginPath(); c.moveTo(cx + m * ppm, cy - L); c.lineTo(cx + m * ppm, cy); c.stroke(); if (m % 5 === 0 && ppm > 3) c.fillText(Math.abs(m), cx + m * ppm, cy - L - 3); }
-  for (let m = 1; m <= 8; m++) { const L = (m % 5 === 0 ? 0.6 : 0.3) * ppm; c.beginPath(); c.moveTo(cx - L, cy + m * ppm); c.lineTo(cx + L, cy + m * ppm); c.stroke(); }
-  c.strokeStyle = 'rgba(200,40,30,.9)'; c.beginPath(); c.rect(cx - ppm * 0.5, cy - ppm * 0.5, ppm, ppm); c.stroke();
+  // mil scale: across for width and lead, down for height and drop (dark lines with a faint light edge so they show on dark ground too)
+  c.beginPath(); c.moveTo(cx - ppm * 20, cy); c.lineTo(cx + ppm * 20, cy); c.moveTo(cx, cy - ppm * 2); c.lineTo(cx, cy + ppm * 8);
+  for (let m = -20; m <= 20; m++) { if (!m) continue; const L = (m % 5 === 0 ? 0.6 : 0.3) * ppm; c.moveTo(cx + m * ppm, cy - L); c.lineTo(cx + m * ppm, cy); }
+  for (let m = 1; m <= 8; m++) { const L = (m % 5 === 0 ? 0.6 : 0.3) * ppm; c.moveTo(cx - L, cy + m * ppm); c.lineTo(cx + L, cy + m * ppm); }
+  c.lineCap = 'round'; c.strokeStyle = 'rgba(235,235,220,.35)'; c.lineWidth = lw * 3; c.stroke(); c.strokeStyle = 'rgba(15,15,15,.9)'; c.lineWidth = lw; c.stroke(); c.lineCap = 'butt';
+  c.font = `${Math.max(10, H / 72)}px Barlow,sans-serif`; c.textAlign = 'center'; c.fillStyle = 'rgba(15,15,15,.9)';
+  if (ppm > 3) for (let m = -20; m <= 20; m += 5) if (m) c.fillText(Math.abs(m), cx + m * ppm, cy - ppm * 0.6 - 3);
+  // the rangefinder's aiming box
+  c.strokeStyle = 'rgba(220,40,30,.95)'; c.lineWidth = lw * 1.4; c.strokeRect(cx - ppm * 0.6, cy - ppm * 0.6, ppm * 1.2, ppm * 1.2);
   // readout
   const d = new THREE.Vector3(); camera.getWorldDirection(d);
   const brg = ((Math.atan2(d.x, -d.z) * 180 / Math.PI) + 360) % 360, el = Math.asin(Math.max(-1, Math.min(1, d.y))) * 1000;
-  c.font = `700 ${Math.max(16, H / 34)}px "Barlow Condensed",sans-serif`; c.fillStyle = BINO.flash > 0 ? '#ffd27a' : '#c8ff9a';
-  c.fillText(BINO.d ? `${Math.round(BINO.d)} m` : '---- m', cx, cy + R * 0.62);
-  c.font = `600 ${Math.max(12, H / 56)}px "Barlow Condensed",sans-serif`; c.fillStyle = 'rgba(220,235,210,.9)';
-  c.fillText(`${BINO.zoom.toFixed(0)}x · bearing ${brg.toFixed(0)}° · ${el >= 0 ? '+' : ''}${el.toFixed(0)} mil · click to range · wheel to zoom`, cx, cy + R * 0.74);
-  if (BINO.last && time - BINO.last.t < 120) c.fillText(`Last ranged ${Math.round(BINO.last.d)} m`, cx, cy + R * 0.83);
+  c.font = `700 ${Math.max(16, H / 34)}px "Barlow Condensed",sans-serif`; c.fillStyle = BINO.flash > 0 ? '#ffd27a' : '#ff5a44';
+  c.fillText(BINO.d ? `${Math.round(BINO.d)} m` : '---- m', cx, cy + R * 0.52);
+  c.font = `600 ${Math.max(12, H / 56)}px "Barlow Condensed",sans-serif`; c.fillStyle = 'rgba(235,235,220,.9)';
+  c.fillText(`${BINO.zoom.toFixed(0)}x · bearing ${brg.toFixed(0)}° · ${el >= 0 ? '+' : ''}${el.toFixed(0)} mil`, cx, cy + R * 0.62);
+  c.fillText(BINO.last && time - BINO.last.t < 120 ? `Last ranged ${Math.round(BINO.last.d)} m · click to range · wheel to zoom` : 'click to range · wheel to zoom', cx, cy + R * 0.71);
 }
 const EQN = [['frag', 'frag', 'Frag'], ['smoke', 'smoke', 'Smoke'], ['bandage', 'bandage', 'Bandage'], ['medkit', 'medkit', 'Medkit'], ['plate', 'plate', 'Plates']];
 let lastEq = '';
@@ -476,7 +495,7 @@ function updateHud(dt) {
   const w = wep(ME), am = ammo(ME);
   const sc = scoped(ME);
   $('scope').style.display = sc || BINO.on ? 'block' : 'none'; if (BINO.on) drawBinos(); else if (sc) drawScope(w);
-  const spread = VM.ads > 0.3 || P.sprinting || !ME.alive ? 0 : 1;
+  const spread = VM.ads > 0.3 || P.sprinting || !ME.alive || BINO.on ? 0 : 1;
   $('xh').style.opacity = spread * 0.9;
   const gap = 4 + Math.hypot(P.vx, P.vz) * 1.5 + (VM.sinceShot < 0.2 ? 5 : 0);
   $('xh').style.transform = `scale(${(1 + gap / 12).toFixed(2)})`;
@@ -834,6 +853,15 @@ function vehicleControls(dt) {
 const camV = new THREE.Vector3(); let camInit = false;
 function followCam(dt) {
   const v = ME.veh.v, cp = Math.cos(P.pitch), dist = ME.veh.seat === 1 ? 6 : 7.5;
+  if (BINO.on) {
+    const st = SEATS[ME.veh.seat], cy = Math.cos(v.yaw), sy = Math.sin(v.yaw);
+    camV.set(v.x + st.x * cy + st.z * sy, v.y + st.y + 0.72 - st.z * Math.sin(v.pitch) + st.x * Math.sin(v.roll), v.z - st.x * sy + st.z * cy); camInit = false;
+    camera.position.copy(camV); camera.rotation.set(P.pitch, P.yaw, 0);
+    const bt = fovFor(BINO.zoom); if (Math.abs(camera.fov - bt) > 0.01) { camera.fov += (bt - camera.fov) * Math.min(1, dt * 14); camera.updateProjectionMatrix(); }
+    sky.position.copy(camera.position); followSun(v.x, v.y, v.z);
+    aiCfg.listener = { x: camera.position.x, z: camera.position.z, yaw: P.yaw }; setListener(camera.position.x, camera.position.y, camera.position.z, P.yaw, dt);
+    return;
+  }
   const tx = v.x, ty = v.y + 2.1, tz = v.z;
   let x = tx + Math.sin(P.yaw) * cp * dist, y = ty - Math.sin(P.pitch) * dist + 0.4, z = tz + Math.cos(P.yaw) * cp * dist;
   y = Math.max(y, heightAt(x, z) + 0.7);
