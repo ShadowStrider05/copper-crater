@@ -8,136 +8,43 @@ import { heightAt, roadDist, PLAYX, PLAYZ, WATER } from './terrain.js';
 import { isFree, groundAt, segment, near } from './collide.js';
 import { actors, damage, NETF, setLoadout } from './actors.js';
 import { makeGun } from './gunmodel.js';
-import { build, TEAMS } from './data.js';
+import { build } from './data.js';
 import { bakeTree } from './bake.js';
 import { VEH } from './hitreg.js';
 import { explosionFx, burn, puff } from './fx.js';
 import { fireBullet } from './bullets.js';
 import { sfx, engineVoice, listenerPos } from './audio.js';
+import { makeRanger, makeRangerWheel, buildMount, WB, TRACK, WR, SEATS, BOXES, GUN_AT } from './rangermodel.js';
 import { newCargo, planCargo } from './supplies.js';
 
 export const vehicles = [];
 let nextVid = 1;
 export const VSTAT = { name: 'Ranger 4x4', hp: 1000 };
 
-// ------------------------------------------------------------------ model
+// ------------------------------------------------------------------ model (rangermodel.js builds the Ranger itself)
 // local axes: +X right, +Y up, -Z forward. Ground at y = 0 under the wheels.
-const WB = 1.5, TRACK = 0.82, WR = 0.42;
-export const SEATS = [
-  { name: 'Driver', x: -0.42, y: 0.98, z: -0.2, drive: true },
-  { name: 'Gunner', x: 0, y: 0.62, z: 0.75, gun: true, stand: true },
-  { name: 'Passenger', x: 0.42, y: 0.98, z: -0.2 },
-  { name: 'Rear passenger', x: 0.42, y: 0.98, z: 0.95 },
-];
-const COL = { body: 0x55603f, dark: 0x2b2d29, steel: 0x3a3c38, tire: 0x1d1d1b, seat: 0x5a5c45, strap: 0x7a7050, wood: 0x9a7444, can: 0x9a8a62, ammo: 0x4f5a3c, red: 0x8a1a12, lamp: 0xe8e2c8, black: 0x141414 };
-// materials are shared between all vehicles of a colour (a new set per vehicle used to pile up match after match)
+export { SEATS };
+// materials are shared between all crates of a colour
 const MATS = new Map();
 function mat(c, o = {}) { const k = c + JSON.stringify(o); let m = MATS.get(k); if (!m) MATS.set(k, m = new THREE.MeshStandardMaterial({ color: c, roughness: 0.8, ...o })); return m; }
-function box(g, w, h, d, x, y, z, c, rx = 0, ry = 0, rz = 0) { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(c)); m.position.set(x, y, z); m.rotation.set(rx, ry, rz); g.add(m); return m; }
-function cyl(g, r, len, x, y, z, c, rx = 0, ry = 0, rz = 0, seg = 10) { const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, seg), mat(c)); m.position.set(x, y, z); m.rotation.set(rx, ry, rz); g.add(m); return m; }
-// a round tube from a to b
-function tube(g, a, b, r = 0.03, c = COL.dark) {
-  const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), d = B.clone().sub(A), L = d.length();
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, L, 8), mat(c, { roughness: 0.5, metalness: 0.4 }));
-  m.position.copy(A).addScaledVector(d, 0.5); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize()); g.add(m); return m;
-}
-function buildBody(team) {
-  const g = new THREE.Group();
-  const C = COL.body, tc = TEAMS[team].color;
-  // lower tub and floor
-  box(g, 1.76, 0.5, 3.6, 0, 0.88, 0.35, C);
-  box(g, 1.7, 0.08, 3.5, 0, 0.62, 0.35, COL.dark);
-  // hood, cowl and the front clip
-  box(g, 1.62, 0.36, 1.35, 0, 1.03, -1.62, C);
-  box(g, 1.5, 0.06, 1.3, 0, 1.23, -1.64, C, -0.03);
-  for (let k = 0; k < 6; k++) box(g, 0.05, 0.012, 0.36, -0.45 + k * 0.18, 1.265, -1.75, COL.dark); // vents
-  // grille: two banks of horizontal slats either side of a centre post, round lamps outboard
-  box(g, 1.5, 0.5, 0.06, 0, 0.98, -2.31, COL.dark);
-  for (let k = 0; k < 5; k++) for (const s of [-1, 1]) box(g, 0.42, 0.035, 0.05, s * 0.28, 0.82 + k * 0.08, -2.345, C);
-  box(g, 0.08, 0.46, 0.06, 0, 0.98, -2.35, C);
-  for (const s of [-1, 1]) { cyl(g, 0.11, 0.06, s * 0.62, 1.02, -2.34, COL.dark, Math.PI / 2); cyl(g, 0.085, 0.07, s * 0.62, 1.02, -2.36, COL.lamp, Math.PI / 2); cyl(g, 0.05, 0.05, s * 0.62, 0.8, -2.35, COL.lamp, Math.PI / 2); }
-  // fenders (flat flares) over each wheel
-  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-    box(g, 0.3, 0.06, 1.15, sx * 0.96, 1.08, sz * WB + (sz < 0 ? -0.05 : 0.1), C);
-    box(g, 0.08, 0.2, 1.15, sx * 1.08, 0.98, sz * WB + (sz < 0 ? -0.05 : 0.1), C);
-  }
-  // rock rails and step
-  for (const s of [-1, 1]) box(g, 0.1, 0.1, 1.9, s * 0.92, 0.6, 0.0, COL.dark);
-  // front bumper with winch, hooks and a hoop
-  box(g, 1.95, 0.24, 0.26, 0, 0.74, -2.48, COL.dark);
-  box(g, 0.42, 0.2, 0.22, 0, 0.78, -2.5, COL.steel);
-  for (const s of [-1, 1]) { cyl(g, 0.04, 0.1, s * 0.55, 0.66, -2.62, COL.dark, 0, 0, Math.PI / 2); }
-  tube(g, [-0.5, 0.86, -2.5], [-0.35, 1.08, -2.42], 0.03); tube(g, [0.5, 0.86, -2.5], [0.35, 1.08, -2.42], 0.03); tube(g, [-0.35, 1.08, -2.42], [0.35, 1.08, -2.42], 0.03);
-  // rear: tailgate, bumper, lights, spare wheel
-  box(g, 1.7, 0.5, 0.08, 0, 0.9, 2.17, C);
-  box(g, 1.9, 0.2, 0.22, 0, 0.68, 2.3, COL.dark);
-  for (const s of [-1, 1]) box(g, 0.1, 0.2, 0.04, s * 0.78, 0.98, 2.22, COL.red);
-  cyl(g, 0.4, 0.28, 0, 1.12, 2.42, COL.tire, Math.PI / 2, 0, 0, 16); cyl(g, 0.24, 0.3, 0, 1.12, 2.42, COL.dark, Math.PI / 2, 0, 0, 12);
-  // windscreen frame (glass added separately), mirrors
-  for (const s of [-1, 1]) tube(g, [s * 0.8, 1.22, -0.98], [s * 0.78, 1.82, -0.92], 0.035);
-  tube(g, [-0.8, 1.82, -0.92], [0.8, 1.82, -0.92], 0.035); tube(g, [-0.8, 1.22, -0.98], [0.8, 1.22, -0.98], 0.03);
-  for (const s of [-1, 1]) box(g, 0.05, 0.16, 0.22, s * 0.98, 1.32, -0.92, COL.dark);
-  // dash, steering wheel
-  box(g, 1.6, 0.18, 0.3, 0, 1.18, -0.82, COL.dark);
-  const sw = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.02, 6, 16), mat(COL.black)); sw.position.set(-0.42, 1.28, -0.62); sw.rotation.x = -0.9; g.add(sw);
-  // seats
-  for (const s of SEATS) { if (s.stand) continue; box(g, 0.46, 0.12, 0.48, s.x, s.y - 0.06, s.z, COL.seat); box(g, 0.46, 0.55, 0.1, s.x, s.y + 0.24, s.z + 0.26, COL.seat, -0.12); }
-  box(g, 0.46, 0.12, 0.48, -0.42, 0.92, 0.95, COL.seat); box(g, 0.46, 0.55, 0.1, -0.42, 1.16, 1.21, COL.seat, -0.12);
-  // roll cage: posts, side rails, cross bars, rear braces
-  const top = 1.98, rails = [-0.78, 0.78];
-  for (const x of rails) {
-    tube(g, [x, top, -0.92], [x, top, 1.95], 0.04);
-    for (const z of [0.18, 1.3]) tube(g, [x, 1.12, z], [x, top, z], 0.04);
-    tube(g, [x, 1.12, 1.95], [x, top, 1.95], 0.04);
-    tube(g, [x, top, 1.95], [x * 0.95, 1.15, 2.15], 0.035);
-    tube(g, [x, 1.38, -0.4], [x, 1.38, 1.95], 0.03); // door bars
-  }
-  for (const z of [-0.92, 0.18, 1.3, 1.95]) tube(g, [-0.78, top, z], [0.78, top, z], 0.035);
-  tube(g, [-0.78, top, 1.3], [0.78, 1.3, 1.95], 0.03);
-  // canvas straps on the cage rails
-  for (const x of rails) for (const z of [-0.4, 0.75, 1.6]) box(g, 0.1, 0.1, 0.35, x, top, z, COL.strap);
-  // roof gun ring
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.03, 6, 24), mat(COL.dark, { metalness: 0.4 })); ring.rotation.x = Math.PI / 2; ring.position.set(0, top + 0.02, 0.75); g.add(ring);
-  // cargo: ammo cans, a jerry can, tools on the hood
-  box(g, 0.5, 0.3, 0.32, -0.45, 0.85, 1.75, COL.ammo); box(g, 0.5, 0.3, 0.32, 0.1, 0.85, 1.78, COL.ammo);
-  box(g, 0.18, 0.42, 0.34, 0.6, 0.9, 1.78, COL.can);
-  box(g, 0.08, 0.02, 0.7, -0.45, 1.27, -1.75, COL.wood, 0, 0.35); box(g, 0.2, 0.02, 0.12, -0.33, 1.27, -2.03, COL.steel, 0, 0.35);
-  box(g, 0.06, 0.02, 0.6, 0.45, 1.27, -1.6, COL.wood, 0, -0.3); box(g, 0.16, 0.03, 0.08, 0.38, 1.27, -1.86, COL.steel, 0, -0.3);
-  // whip antennas at the back corners
-  for (const s of [-1, 1]) cyl(g, 0.008, 1.6, s * 0.86, 2.6, 2.05, COL.black, 0.18, 0, -s * 0.1, 5);
-  // team markings: hood square and a door band in the team colour
-  box(g, 0.34, 0.012, 0.34, 0.4, 1.262, -1.35, tc);
-  for (const s of [-1, 1]) box(g, 0.012, 0.1, 0.5, s * 0.885, 0.98, -0.05, tc);
-  return g;
-}
-function makeWheel() {
-  const w = new THREE.Group(), spin = new THREE.Group(); w.add(spin);
-  const tire = new THREE.Mesh(new THREE.CylinderGeometry(WR, WR, 0.32, 18), mat(COL.tire, { roughness: 0.95 })); tire.rotation.z = Math.PI / 2; spin.add(tire);
-  const rim = new THREE.Mesh(new THREE.CylinderGeometry(WR * 0.55, WR * 0.55, 0.34, 10), mat(COL.dark, { metalness: 0.3 })); rim.rotation.z = Math.PI / 2; spin.add(rim);
-  for (let k = 0; k < 6; k++) { const t = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.06, 0.06), mat(COL.black)); t.rotation.x = k * Math.PI / 3; t.position.set(0, Math.cos(k * Math.PI / 3) * WR * 0.92, Math.sin(k * Math.PI / 3) * WR * 0.92); spin.add(t); }
-  return { g: w, spin };
-}
-const glassMat = new THREE.MeshStandardMaterial({ color: 0x9ab0b8, transparent: true, opacity: 0.25, roughness: 0.1, metalness: 0.2, depthWrite: false });
 const wreckMat = new THREE.MeshStandardMaterial({ color: 0x2a2622, roughness: 1, vertexColors: false });
 const MG = () => build('l240', {});
 
 export function spawnVehicle(team, x, z, yaw) {
   const root = new THREE.Group(); root.rotation.order = 'YXZ';
-  const body = bakeTree(buildBody(team)); root.add(body);
-  body.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-  const glass = new THREE.Mesh(new THREE.PlaneGeometry(1.56, 0.58), glassMat); glass.position.set(0, 1.52, -0.95); glass.rotation.x = -0.1; root.add(glass);
+  const R = makeRanger(team), body = R.body; root.add(body);
+  const glass = R.glass; root.add(glass);
   const wheels = [];
-  for (const sz of [-1, 1]) for (const sx of [-1, 1]) { const w = makeWheel(); w.g.position.set(sx * TRACK, WR, sz * WB); root.add(w.g); wheels.push({ ...w, front: sz < 0, sx, sz }); }
-  // roof gun on a pintle that turns and tilts
-  const mgYaw = new THREE.Group(); mgYaw.position.set(0, 2.0, 0.75); root.add(mgYaw);
-  cyl(mgYaw, 0.03, 0.3, 0, 0.15, 0, COL.dark);
+  for (const sz of [-1, 1]) for (const sx of [-1, 1]) { const w = makeRangerWheel(); w.g.position.set(sx * TRACK, WR, sz * WB); if (sx < 0) w.g.scale.x = -1; root.add(w.g); wheels.push({ ...w, front: sz < 0, sx, sz }); }
+  // roof gun on a pintle that rides the ring, turns and tilts
+  const mgYaw = new THREE.Group(); mgYaw.position.set(...GUN_AT); root.add(mgYaw);
   const mgPitch = new THREE.Group(); mgPitch.position.set(0, 0.32, 0); mgYaw.add(mgPitch);
+  buildMount(mgYaw, mgPitch);
   const w = MG(), gm = makeGun(w, w.att, true);
   const gun = bakeTree(gm.root); gun.position.set(0, -0.02, -0.1); mgPitch.add(gun);
-  const shield = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.32, 0.02), mat(COL.body)); shield.position.set(0, 0.02, -0.42); mgPitch.add(shield);
   scene.add(root);
   const g = heightAt(x, z);
-  const v = { id: nextVid++, team, root, body, glass, wheels, mgYaw, mgPitch, muzzleZ: gm.muzzleZ - 0.1, x, y: g, z, yaw, pitch: 0, roll: 0, vy: 0, speed: 0, steer: 0, rpm: 0, load: 0,
+  const v = { id: nextVid++, team, root, body, glass, wheels, parts: R, mgYaw, mgPitch, muzzleZ: gm.muzzleZ - 0.1, x, y: g, z, yaw, pitch: 0, roll: 0, vy: 0, speed: 0, steer: 0, rpm: 0, load: 0,
     hp: VSTAT.hp, alive: true, cargo: NETF.client ? null : newCargo(), seats: [null, null, null, null], mg: { w, yaw: 0, pitch: 0, cool: 0, ammo: 200, reload: 0, n: 0 }, last: null, deadT: 0, fire: null, sound: null, net: null, spin: 0 };
   vehicles.push(v); place(v);
   return v;
@@ -150,6 +57,8 @@ function place(v) {
   v.root.position.set(v.x, v.y, v.z); v.root.rotation.set(v.pitch, v.yaw, v.roll);
   for (const w of v.wheels) { w.spin.rotation.x = v.spin; w.g.rotation.y = w.front ? v.steer : 0; }
   v.mgYaw.rotation.y = v.mg.yaw; v.mgPitch.rotation.x = v.mg.pitch;
+  // the steering wheel turns with the front wheels; the needles show speed and revs
+  const P = v.parts; if (P) { P.steer.rotation.z = v.steer * 4.5; P.speedo.rotation.z = 2.36 - Math.min(1, Math.abs(v.speed) * 3.6 / 160) * 4.71; P.tach.rotation.z = 2.36 - Math.min(1, 0.12 + (v.rpm || 0) * 0.8) * 4.71; }
 }
 // local <-> world (yaw only: good enough for seats, hits and pushing people out of the way)
 function toWorld(v, lx, ly, lz, out = {}) { const c = Math.cos(v.yaw), s = Math.sin(v.yaw); out.x = v.x + lx * c + lz * s; out.z = v.z - lx * s + lz * c; out.y = v.y + ly - lz * Math.sin(v.pitch) + lx * Math.sin(v.roll); return out; }
@@ -313,18 +222,14 @@ export function destroy(v, quiet = false) {
     if (!NETF.client) for (const a of actors) { if (!a.alive || a.veh) continue; const d = Math.hypot(a.p.x - p.x, a.p.z - p.z); if (d < 7) damage(a, { zone: 'chest', dmg: 160 * (1 - d / 7), explosive: true, attacker: v.last, weapon: 'Vehicle explosion', dist: d, dir: { x: (a.p.x - p.x) / (d || 1), y: 0.3, z: (a.p.z - p.z) / (d || 1) }, x: a.p.x, y: a.p.y + 1, z: a.p.z }); }
   } else for (const a of [...v.seats]) if (a) leaveSeat(a, true);
   // a burnt-out shell, still burning for a while
-  v.body.traverse(o => { if (o.isMesh) o.material = wreckMat; });
+  v.body.traverse(o => { if (o.isMesh) { if (o.material.transparent) o.visible = false; else o.material = wreckMat; } });
   v.glass.visible = false; v.mgYaw.rotation.z = 0.5; v.root.position.y -= 0.12;
   for (const w of v.wheels) w.g.visible = Math.random() < 0.5;
   v.fire = burn(v.x, v.y + 0.9, v.z, 1.6, 40);
   v.sound?.stop(); v.sound = null;
   vhooks.onDestroyed?.(v);
 }
-// bullets, rockets and blasts reach vehicles through hitreg
-const BOXES = [ // the solid parts: the tub and the engine; the cabin above them is open
-  { x0: -0.98, x1: 0.98, y0: 0.45, y1: 1.15, z0: -2.45, z1: 2.3 },
-  { x0: -0.82, x1: 0.82, y0: 1.15, y1: 1.28, z0: -2.32, z1: -1.0 },
-];
+// bullets, rockets and blasts reach vehicles through hitreg; the solid boxes come from the model (BOXES)
 function rayVehicle(ax, ay, az, bx, by, bz) {
   let best = null;
   for (const v of vehicles) {

@@ -19,6 +19,7 @@ import { segment } from './collide.js';
 import { jets, updateJets, nearestJet, enterJet, jcfg } from './aircraft.js';
 import { jetControls, jetCamera, renderCockpit, drawJetHud, hideJetHud, leftJet, enteredJet, jetFilter, renderWorld } from './jetview.js';
 import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSeat, switchSeat, aimGun, fireGun, SEATS, VSTAT, atVehicleCargo, useCargo } from './vehicles.js';
+import { EYES } from './rangermodel.js';
 import { toggleMap, updateMap, mapOpen, initMapUI } from './bigmap.js';
 import { tickAI, indexFoliage, aiCfg, clearIntel } from './ai.js';
 import { GAME, initModes, startRange, startTDM, startFront, startOpsMode, opsCommander, refreshCommanders, lobbyLeader, castVote, placeRally, spawnOptions, teamLives, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
@@ -176,6 +177,7 @@ const FOOT_ACTIONS = [
 const CAR_ACTIONS = [
   ['cFwd', 'Drive forward', ['KeyW']], ['cBack', 'Brake · reverse', ['KeyS']], ['cLeft', 'Steer left', ['KeyA']], ['cRight', 'Steer right', ['KeyD']],
   ['cBrake', 'Handbrake', ['Space']], ['cOut', 'Get out', ['KeyF']],
+  ['cView', 'Inside view · follow camera', ['KeyV']],
   ['cSeat1', 'Move to the driver seat', ['Digit1']], ['cSeat2', 'Move to the roof gun', ['Digit2']], ['cSeat3', 'Move to the front passenger seat', ['Digit3']], ['cSeat4', 'Move to the rear passenger seat', ['Digit4']],
 ];
 const JET_ACTIONS = [
@@ -252,7 +254,7 @@ function renderControls() {
     + r(`${kn('bandage')} / ${kn('medkit')} / ${kn('plate')}`, 'Bandage / medkit / armor plate') + r(knAll('rally'), 'Place a spawn point (squad leader, Frontline)')
     + r(`${kn('slot1')} / ${kn('slot2')} when dead`, 'Pick a spawn point') + r(knAll('board'), 'Scoreboard') + r('Esc', 'Pause');
   const c = r(['cFwd', 'cLeft', 'cBack', 'cRight'].map(kn).join(' '), 'Ranger 4x4: drive') + r(knAll('cBrake'), '4x4: handbrake') + r(knAll('cOut'), '4x4: get out')
-    + r(['cSeat1', 'cSeat2', 'cSeat3', 'cSeat4'].map(kn).join(' '), '4x4: driver / roof gun / front / rear seat') + r('Mouse (roof gun)', '4x4: aim and fire the roof gun');
+    + r(['cSeat1', 'cSeat2', 'cSeat3', 'cSeat4'].map(kn).join(' '), '4x4: driver / roof gun / front / rear seat') + r(knAll('cView'), '4x4: inside view from your seat / follow camera') + r('Mouse (roof gun)', '4x4: aim and fire the roof gun');
   const d = r('Mouse', 'Jet: steer (the jet turns to where you look)') + r(`${kn('jDown')} / ${kn('jUp')}`, 'Jet: nose down / up') + r(`${kn('jRollL')} / ${kn('jRollR')}`, 'Jet: roll left / right')
     + r(`${kn('jYawL')} / ${kn('jYawR')}`, 'Jet: rudder left / right') + r(`${kn('jThrUp')} / ${kn('jThrDn')}`, 'Jet: throttle up / down (idle + down = brakes)')
     + r(`${kn('jGun')} / ${kn('jAim')} / ${kn('jGbu')}`, 'Jet: cannon / AIM-120 / GBU-12') + r(`${kn('jAim')} / ${kn('jBomber')}`, 'A-10C: AGM-65 (press again: AIM-9X) / rockets (again: next kind)') + r('Left / right click', 'Jet: fire / zoom') + r(knAll('jBomb'), 'Jet: drop a bomb')
@@ -901,10 +903,34 @@ function vehicleControls(dt) {
   } else fireGun(v, ME, dt, false);
   const want = KP('cSeat1') ? 0 : KP('cSeat2') ? 1 : KP('cSeat3') ? 2 : KP('cSeat4') ? 3 : -1;
   if (want >= 0 && want !== s.seat) { if (isClient()) netVeh({ a: 'seat', s: want }); else if (switchSeat(ME, want)) msg(SEATS[want].name, 1); else msg('That seat is taken', 1); }
+  if (KP('cView')) { vehInside = !vehInside; msg(vehInside ? 'Inside view' : 'Follow camera', 0.8); }
   if (KP('cOut') && time - vehPressT > 0.3) { if (isClient()) netVeh({ a: 'out' }); else { leaveSeat(ME); equip(ME, ME.cur || 0); } }
 }
 const camV = new THREE.Vector3(); let camInit = false;
+// the inside view: your eyes in your seat; the mouse looks round the cabin and the view turns and tilts with the 4x4
+let vehInside = false, lastVyaw = null;
+const _qv = new THREE.Quaternion(), _ql = new THREE.Quaternion(), _ev = new THREE.Euler();
+function insideCam(dt) {
+  const v = ME.veh.v, e = EYES[ME.veh.seat];
+  if (lastVyaw !== null) { let d = v.yaw - lastVyaw; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; P.yaw += d; }
+  lastVyaw = v.yaw;
+  v.root.updateMatrixWorld(true);
+  camera.position.set(e[0], e[1], e[2]).applyMatrix4(v.root.matrixWorld);
+  _qv.setFromEuler(_ev.set(v.pitch, v.yaw, v.roll, 'YXZ')); _ql.setFromEuler(_ev.set(P.pitch, P.yaw - v.yaw, 0, 'YXZ'));
+  camera.quaternion.copy(_qv).multiply(_ql);
+  shake = Math.max(0, shake - dt * 2);
+  const sh = shake * 0.012 + Math.min(1, Math.abs(v.speed) / 25) * 0.0025; // a little road judder at speed
+  camera.rotation.x += (Math.random() - .5) * sh; camera.rotation.y += (Math.random() - .5) * sh;
+  const target = fovFor(1);
+  if (Math.abs(camera.fov - target) > 0.01) { camera.fov += (target - camera.fov) * Math.min(1, dt * 6); camera.updateProjectionMatrix(); }
+  sky.position.copy(camera.position); followSun(v.x, v.y, v.z);
+  aiCfg.listener = { x: camera.position.x, z: camera.position.z, yaw: P.yaw }; setListener(camera.position.x, camera.position.y, camera.position.z, P.yaw, dt);
+}
 function followCam(dt) {
+  const inside = vehInside && !BINO.on;
+  ME.body.root.visible = !inside; // your own body would fill the inside view
+  if (inside) return insideCam(dt);
+  lastVyaw = null;
   const v = ME.veh.v, cp = Math.cos(P.pitch), dist = ME.veh.seat === 1 ? 6 : 7.5;
   if (BINO.on) {
     const st = SEATS[ME.veh.seat], cy = Math.cos(v.yaw), sy = Math.sin(v.yaw);
@@ -1050,7 +1076,7 @@ $('cargoBack').onclick = resume;
 function vehicleHud() {
   const s = ME.veh, el = $('vhud');
   if (!s || !ME.alive) {
-    camInit = false;
+    camInit = false; lastVyaw = null;
     if (el.style.display !== 'none') el.style.display = 'none';
     // prompt when standing next to one
     if (ME.alive && ME.downed <= 0 && !reviveTarget() && vehicleRear()) { $('hint').style.display = 'block'; setT('hint', `Press ${kn('use')} to ${GAME.mode === 'range' ? 'refill ammo and gear' : 'open loadouts and supplies'} at the 4x4`); }
@@ -1062,7 +1088,7 @@ function vehicleHud() {
   setT('vhud', `${VSTAT.name} · ${SEATS[s.seat].name} · ${Math.round(Math.abs(v.speed) * 3.6)} km/h · armour ${Math.max(0, Math.round(v.hp / VSTAT.hp * 100))}%` + (s.seat === 1 ? ` · ${v.mg.reload > 0 ? 'reloading' : v.mg.ammo + ' rounds'}` : ''));
   $('xh').style.opacity = s.seat === 1 ? 0.9 : 0; $('xh').style.transform = 'scale(1)';
   $('hint').style.display = 'block';
-  setT('hint', (s.seat === 0 ? `${kn('cFwd')} ${kn('cLeft')} ${kn('cBack')} ${kn('cRight')} drive · ${kn('cBrake')} handbrake · ` : s.seat === 1 ? 'Mouse aims and fires the roof gun · ' : '') + `${kn('cOut')} get out · ${['cSeat1', 'cSeat2', 'cSeat3', 'cSeat4'].map(kn).join(' ')} change seat`);
+  setT('hint', (s.seat === 0 ? `${kn('cFwd')} ${kn('cLeft')} ${kn('cBack')} ${kn('cRight')} drive · ${kn('cBrake')} handbrake · ` : s.seat === 1 ? 'Mouse aims and fires the roof gun · ' : '') + `${kn('cView')} ${vehInside ? 'follow camera' : 'inside view'} · ${kn('cOut')} get out · ${['cSeat1', 'cSeat2', 'cSeat3', 'cSeat4'].map(kn).join(' ')} change seat`);
 }
 fxHooks.blast = (x, y, z, b) => { const d = Math.hypot(camera.position.x - x, camera.position.z - z); shake = Math.min(1.2, shake + Math.max(0, 1 - d / (20 * b)) * 0.45 * b); };
 
