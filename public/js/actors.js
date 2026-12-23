@@ -2,12 +2,13 @@
 import * as THREE from 'three';
 import { scene } from './world.js';
 import { makePlayer, R as PR } from './player.js';
-import { build, TEAMS, EQUIP, WEAPONS, loadWeight, weightMul } from './data.js';
+import { build, EQUIP, WEAPONS, loadWeight, weightMul } from './data.js';
 import { makeGun } from './gunmodel.js';
 import { bloodDrop, bloodHit, bloodPool, clearGore, puff } from './fx.js';
 import { heightAt } from './terrain.js';
 import { startRagdoll, push as ragPush, stepRagdoll, PART, ragPelvis } from './ragdoll.js';
-import { bakeChildren, bakeTree, bakeWorldGeo, mergeGeometries, bodyMat, disposeTree } from './bake.js';
+import { bakeTree, mergeGeometries, disposeTree } from './bake.js';
+import { makeSoldier, bakeSoldierGeo, soldierMat, SKIN_COUNT } from './soldiermodel.js';
 
 export const actors = [];
 export const hooks = { onKill: null, onDown: null, onHurtPlayer: null, onHurtRemote: null, onRevive: null, onNetRevive: null, onNetGiveUp: null, onGore: null };
@@ -15,55 +16,19 @@ export const hooks = { onKill: null, onDown: null, onHurtPlayer: null, onHurtRem
 export const NETF = { client: false };
 let nextId = 1;
 
-const M = c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9, flatShading: true });
-const SKIN = [0xc99a78, 0xa5734f, 0x7a5236, 0xe0b896, 0x5c3c28].map(M);
-const BOOT = M(0x2a2620), GLOVE = M(0x2e2a24), DARK = M(0x23231f);
-const teamMats = {};
-for (const k of Object.keys(TEAMS)) { const t = TEAMS[k]; teamMats[k] = { uni: M(t.uniform), vest: M(t.vest), helm: M(t.helmet), band: new THREE.MeshStandardMaterial({ color: t.color, roughness: 0.6, emissive: t.color, emissiveIntensity: 0.25 }), pack: M(t.vest) }; }
-const box = (p, m, w, h, d, x, y, z) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.position.set(x, y, z); o.castShadow = true; p.add(o); return o; };
-
+// the body: US soldiers for Copper Squad, Canadian soldiers for Iron Front (soldiermodel.js), on the same skeleton
 function makeBody(team, skin) {
-  const tm = teamMats[team], root = new THREE.Group(), hips = new THREE.Group(), torso = new THREE.Group(), head = new THREE.Group();
-  root.add(hips); hips.add(torso); torso.add(head); root.rotation.order = 'YXZ'; // face first, then tip over: lying down follows the way they face
-  hips.position.y = 0.95;
-  const legs = [];
-  for (const s of [-1, 1]) {
-    const thigh = new THREE.Group(); thigh.position.set(s * 0.1, 0, 0); hips.add(thigh);
-    box(thigh, tm.uni, 0.14, 0.44, 0.15, 0, -0.22, 0);
-    box(thigh, DARK, 0.15, 0.08, 0.1, s * 0.01, -0.34, -0.04); // knee pad
-    const knee = new THREE.Group(); knee.position.y = -0.44; thigh.add(knee);
-    box(knee, tm.uni, 0.12, 0.42, 0.13, 0, -0.21, 0);
-    box(knee, BOOT, 0.13, 0.1, 0.24, 0, -0.45, -0.04);
-    legs.push({ thigh, knee });
-  }
-  box(hips, tm.uni, 0.34, 0.16, 0.2, 0, 0.02, 0);
-  box(hips, DARK, 0.36, 0.05, 0.22, 0, 0.09, 0); // belt
-  box(torso, tm.uni, 0.34, 0.5, 0.2, 0, 0.32, 0);
-  box(torso, tm.vest, 0.39, 0.36, 0.27, 0, 0.34, 0);
-  for (let i = -1; i <= 1; i++) box(torso, tm.vest, 0.1, 0.12, 0.06, i * 0.11, 0.24, -0.16);
-  box(torso, tm.pack, 0.3, 0.34, 0.13, 0, 0.36, 0.19);
-  box(head, skin, 0.08, 0.08, 0.08, 0, 0.04, 0);
-  box(head, skin, 0.2, 0.22, 0.22, 0, 0.17, -0.01);
-  const helm = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), tm.helm);
-  helm.position.set(0, 0.22, 0); helm.scale.set(1, 0.9, 1.08); helm.castShadow = true; head.add(helm);
-  box(head, DARK, 0.17, 0.035, 0.03, 0, 0.21, -0.13); // goggles strap
-  head.position.y = 0.6;
-  const arms = [];
-  for (const s of [-1, 1]) {
-    const sh = new THREE.Group(); sh.position.set(s * 0.22, 0.52, 0); torso.add(sh);
-    box(sh, tm.uni, 0.11, 0.3, 0.11, 0, -0.15, 0);
-    box(sh, tm.band, 0.115, 0.06, 0.115, 0, -0.08, 0);
-    const el = new THREE.Group(); el.position.y = -0.3; sh.add(el);
-    box(el, tm.uni, 0.1, 0.28, 0.1, 0, -0.14, 0);
-    box(el, GLOVE, 0.09, 0.1, 0.09, 0, -0.32, 0);
-    arms.push({ sh, el });
-  }
-  const gunMount = new THREE.Group(); gunMount.position.set(0.06, 0.4, -0.12); torso.add(gunMount);
-  // each moving segment becomes one mesh (the helmet stays apart so it can be knocked off)
-  for (const n of [hips, torso, ...legs.flatMap(l => [l.thigh, l.knee]), ...arms.flatMap(a => [a.sh, a.el])]) bakeChildren(n);
-  bakeChildren(head, undefined, o => o === helm);
-  scene.add(root);
-  return { root, hips, torso, head, legs, arms, gunMount, helm };
+  const b = makeSoldier(team, skin); b.team = team;
+  scene.add(b.root);
+  return b;
+}
+// a soldier who changes side gets the other side's uniform when they next spawn
+function matchBody(a) {
+  if (!a.body || a.body.team === a.team) return;
+  const old = a.body, nb = makeBody(a.team, a.skin);
+  if (old.gun) { old.gunMount.remove(old.gun.root); nb.gunMount.add(old.gun.root); nb.gun = old.gun; }
+  old.root.parent?.remove(old.root);
+  a.body = nb;
 }
 
 export function makeActor({ team, name, isPlayer = false, role = 'rifleman', loadout }) {
@@ -73,7 +38,8 @@ export function makeActor({ team, name, isPlayer = false, role = 'rifleman', loa
     supp: 0, kills: 0, deaths: 0, score: 0, spawnProt: 0, lastAttacker: null, lastHitBy: null, hitDir: null,
     eq: {}, action: null, lives: Infinity, dropT: 0, revivedBy: null, reviveT: 0, fireT: 0, ai: null, flash: 0,
   };
-  a.body = makeBody(team, SKIN[(a.id * 7) % SKIN.length]);
+  a.skin = (a.id * 7) % SKIN_COUNT;
+  a.body = makeBody(team, a.skin);
   a.body.root.visible = false; // shown once spawned
   setLoadout(a, loadout || defaultLoadout(role, team));
   actors.push(a);
@@ -136,6 +102,7 @@ const newHelm = () => ({ front: 1, left: 1, right: 1, back: 1, top: 1 });
 export function spawnActor(a, x, z, yaw) {
   // the last body stays where it fell
   if (!a.isPlayer && a.anim && a.anim.fall > 0 && a.body?.root.parent && a.body.root.visible) leaveBody(a);
+  matchBody(a);
   const p = a.p; Object.assign(p, makePlayer(x, z, yaw));
   Object.assign(a, { hp: 100, armor: 100, helmet: 1, helm: newHelm(), plates: newPlates(), parts: newParts(), partHit: {}, bleed: 0, legHurt: 0, armHurt: 0, alive: true, downed: 0, deadT: 0, supp: 0, action: null, spawnProt: 3, lastAttacker: null, reviveT: 0, revivedBy: null });
   a.eq = { frag: 2, smoke: 1, bandage: 3, medkit: a.role === 'medic' ? 2 : 1, plate: 2 };
@@ -321,7 +288,7 @@ export function updateGibs(dt) {
   for (let i = gibs.length - 1; i >= 0; i--) {
     const g = gibs[i]; g.t += dt;
     // once it has come to rest it joins the bodies on the ground (one mesh), and stays till the match ends
-    if (g.rest) { if (g.t > g.restT + 1) { try { addRemains(bakeWorldGeo(g.m)); } catch (e) { globalThis.__ccReport?.('leaving a limb', e); } g.m.parent?.remove(g.m); gibs.splice(i, 1); } continue; }
+    if (g.rest) { if (g.t > g.restT + 1) { try { addRemains(bakeSoldierGeo(g.m), bakeSoldierGeo(g.m, undefined, 2)); } catch (e) { globalThis.__ccReport?.('leaving a limb', e); } g.m.parent?.remove(g.m); gibs.splice(i, 1); } continue; }
     if (g.t > 12) { g.rest = true; g.restT = g.t; continue; }
     g.vy -= 9.8 * dt; const p = g.m.position; p.x += g.vx * dt; p.y += g.vy * dt; p.z += g.vz * dt;
     g.m.rotation.x += g.sx * dt; g.m.rotation.z += g.sz * dt;
@@ -334,13 +301,22 @@ export function updateGibs(dt) {
 // ---------- bodies left on the ground: merged a dozen at a time, so a battlefield full of them stays cheap to draw.
 // They stay until the match ends.
 const remains = [];
-function addRemains(geo) {
+// the newest few dozen keep the medium model; older ones drop to the light model, so a long match stays cheap
+const REMAINS_FULL = 2;
+function addRemains(geo, lo) {
   if (!geo) return;
-  let r = remains.at(-1); if (!r || r.geos.length >= 14) { r = { geos: [], mesh: null }; remains.push(r); }
-  r.geos.push(geo);
-  const mg = mergeGeometries(r.geos); if (!mg) { r.geos.pop(); return; }
+  let r = remains.at(-1); if (!r || r.geos.length >= 14) { r = { geos: [], lo: [], mesh: null }; remains.push(r); }
+  r.geos.push(geo); r.lo.push(lo || geo);
+  const mg = mergeGeometries(r.geos); if (!mg) { r.geos.pop(); r.lo.pop(); return; }
   if (r.mesh) { scene.remove(r.mesh); r.mesh.geometry.dispose(); }
-  r.mesh = new THREE.Mesh(mg, bodyMat); r.mesh.castShadow = true; r.mesh.receiveShadow = true; scene.add(r.mesh);
+  r.mesh = new THREE.Mesh(mg, soldierMat); r.mesh.castShadow = true; r.mesh.receiveShadow = true; scene.add(r.mesh);
+  const old = remains.at(-1 - REMAINS_FULL);
+  if (old && !old.light) {
+    const lg = mergeGeometries(old.lo);
+    if (lg) { scene.remove(old.mesh); old.mesh.geometry.dispose(); old.mesh = new THREE.Mesh(lg, soldierMat); old.mesh.castShadow = true; old.mesh.receiveShadow = true; scene.add(old.mesh); }
+    for (const g of old.geos) if (!old.lo.includes(g)) g.dispose();
+    old.geos = old.lo; old.light = true;
+  }
   // a very long match: the oldest go, so the game keeps running smoothly (about 400 bodies and limbs)
   if (remains.length > 30) { const o = remains.shift(); scene.remove(o.mesh); o.mesh.geometry.dispose(); }
 }
@@ -359,7 +335,7 @@ export function blastBodies(x, y, z, R, D, lethal = 3) {
   }
 }
 export function ragdollNet(a) { if (!a.rag && a.body?.root.parent) startRagdoll(a, { dir: { x: Math.sin(a.p.yaw), y: 0, z: Math.cos(a.p.yaw) }, force: 1.2, at: 1 }); }
-function leaveBody(a) { try { addRemains(bakeWorldGeo(a.body.root, o => o === a.body.gunMount)); } catch (e) { globalThis.__ccReport?.('leaving a body', e); } }
+function leaveBody(a) { const sk = o => o === a.body.gunMount; try { addRemains(bakeSoldierGeo(a.body.root, sk), bakeSoldierGeo(a.body.root, sk, 2)); } catch (e) { globalThis.__ccReport?.('leaving a body', e); } }
 export function clearBodies() {
   for (const r of remains) { scene.remove(r.mesh); r.mesh.geometry.dispose(); } remains.length = 0;
   for (const g of gibs) g.m.parent?.remove(g.m); gibs.length = 0;

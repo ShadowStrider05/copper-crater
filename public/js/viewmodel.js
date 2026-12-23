@@ -10,6 +10,7 @@ import { puff } from './fx.js';
 import { sfx } from './audio.js';
 import { wep, ammo, startAction } from './actors.js';
 import { throwNade, fireRocket } from './throwables.js';
+import { fpArms, fpSleeveGeo } from './soldiermodel.js';
 
 export const gunScene = new THREE.Scene();
 export const gunCam = new THREE.PerspectiveCamera(50, 1, 0.01, 10);
@@ -29,20 +30,39 @@ function spring(x, v, k, c, dt) { v.addScaledVector(x, -k * dt).multiplyScalar(M
 const holder = new THREE.Group(); gunScene.add(holder);
 let cur = null; // {gun, w, key}
 const cache = new Map();
-const skin = new THREE.MeshStandardMaterial({ color: 0x35312a, roughness: 0.9 }), sleeve = new THREE.MeshStandardMaterial({ color: 0x5a5d3e, roughness: 0.95 });
-const cuff = new THREE.MeshStandardMaterial({ color: 0x2a2a26, roughness: 0.9 });
-function limbMesh(m, t) { const g = new THREE.BoxGeometry(t, t, 1); g.translate(0, 0, 0.5); const o = new THREE.Mesh(g, m); holder.add(o); return o; }
-const arm = { lF: limbMesh(sleeve, 0.068), lU: limbMesh(sleeve, 0.085), rF: limbMesh(sleeve, 0.072), rU: limbMesh(sleeve, 0.09),
-  lH: new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.04, 0.095), skin), rH: new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.045, 0.095), skin),
-  lC: new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.075, 0.03), cuff), rC: new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.078, 0.03), cuff) };
+// your arms: sleeves in your side's camouflage (multicam or CADPAT) and its gloves; set from your team when it changes
+const sleeve = new THREE.MeshStandardMaterial({ color: 0x5a5d3e, roughness: 0.95 });
+function limbMesh(m, r0, r1) { const o = new THREE.Mesh(fpSleeveGeo(r0, r1), m); holder.add(o); return o; }
+const cuffGeo = new THREE.CylinderGeometry(0.0395, 0.0395, 0.022, 14, 1); cuffGeo.rotateX(Math.PI / 2);
+const arm = { lF: limbMesh(sleeve, 0.034, 0.041), lU: limbMesh(sleeve, 0.041, 0.05), rF: limbMesh(sleeve, 0.036, 0.043), rU: limbMesh(sleeve, 0.043, 0.052),
+  lH: new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.04, 0.095), sleeve), rH: new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.045, 0.095), sleeve),
+  lC: new THREE.Mesh(cuffGeo, sleeve), rC: new THREE.Mesh(cuffGeo, sleeve) };
 holder.add(arm.lH, arm.rH, arm.lC, arm.rC);
+let armTeam = null;
+function armsFor(team) {
+  if (team === armTeam) return; armTeam = team;
+  try {
+    const k = fpArms(team);
+    for (const x of ['lF', 'lU', 'rF', 'rU']) arm[x].material = k.sleeve;
+    arm.lC.material = arm.rC.material = k.cuff;
+    arm.lH.geometry = k.gloveL; arm.rH.geometry = k.gloveR; arm.lH.material = arm.rH.material = k.glove;
+  } catch (e) { globalThis.__ccReport?.('first-person arms', e); }
+}
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _d = new THREE.Vector3(), Z = new THREE.Vector3(0, 0, 1);
 function setLimb(m, A, B) { _d.subVectors(B, A); const l = _d.length(); m.position.copy(A); m.scale.set(1, 1, Math.max(0.001, l)); m.quaternion.setFromUnitVectors(Z, _d.normalize()); }
+// the back of each hand turns to face out (left hand to the left and a little down, right hand to the right and up),
+// whatever angle the forearm comes in at for this weapon
+const BACK = { [-1]: new THREE.Vector3(-1, -0.25, 0).normalize(), [1]: new THREE.Vector3(1, 0.35, 0).normalize() };
+const _w = new THREE.Vector3(), _ax = new THREE.Vector3(), _ay = new THREE.Vector3();
 function poseArm(hand, shoulder, side, F, U, H, C) {
   const elbow = _b.copy(hand).lerp(shoulder, 0.5); elbow.y -= 0.11; elbow.x += side * 0.07;
-  setLimb(F, hand, elbow); setLimb(U, elbow, shoulder);
+  _w.subVectors(elbow, hand).normalize();
+  const wrist = _a.copy(hand).addScaledVector(_w, 0.05); // the sleeve ends at the wrist, behind the glove
+  setLimb(F, wrist, elbow); setLimb(U, elbow, shoulder);
   H.position.copy(hand); H.quaternion.copy(F.quaternion); H.rotateX(Math.PI);
-  C.position.copy(hand).lerp(elbow, 0.22); C.quaternion.copy(F.quaternion);
+  _ax.set(1, 0, 0).applyQuaternion(H.quaternion); _ay.set(0, 1, 0).applyQuaternion(H.quaternion);
+  const d = BACK[side]; H.rotateZ(Math.atan2(-_ax.dot(d), _ay.dot(d)));
+  C.position.copy(wrist).addScaledVector(_w, 0.012); C.quaternion.copy(F.quaternion);
 }
 
 // muzzle flash: crossed additive planes + light in the world
@@ -277,6 +297,7 @@ const HIP = new THREE.Vector3(0.11, -0.115, -0.2), HIPP = new THREE.Vector3(0.1,
 const _ads = new THREE.Vector3(), _hip = new THREE.Vector3(), _l = new THREE.Vector3(), _r = new THREE.Vector3(), _sl = new THREE.Vector3(), _sr = new THREE.Vector3();
 function pose(a, dt, inp) {
   if (!cur) return;
+  armsFor(a.team);
   const g = cur.gun, w = cur.w, p = a.p, adsE = VM.adsE || 0;
   const sc = scoped(a);
   holder.visible = !sc && a.alive && a.downed <= 0;
