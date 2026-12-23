@@ -188,7 +188,6 @@ function foil(secs, at, cam = 0.02) {
 }
 // close an open end: a fan from the middle of the last section
 function cap(row, uv) { const n = row.length, m = row.reduce((a, p) => [a[0] + p[0] / n, a[1] + p[1] / n, a[2] + p[2] / n], [0, 0, 0]), P = [...m, ...row.flat()], I = [], U = [...uv(...m)]; for (const p of row) U.push(...uv(...p)); for (let i = 1; i < n; i++) I.push(0, i, i + 1); const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2)); g.setIndex(I); g.computeVertexNormals(); return g; }
-const twoSided = g => { const h = g.clone(), I = [...h.index.array]; for (let i = 0; i < I.length; i += 3) [I[i], I[i + 1]] = [I[i + 1], I[i]]; h.setIndex(I); h.computeVertexNormals(); return [g, h]; };
 // a body of revolution along z, painted round its circumference (the nacelles)
 function nacelleSkin(pts, cx, cy, o) {
   const g = new THREE.LatheGeometry(pts.map(([r, x]) => new THREE.Vector2(r, Z(x))), 40).rotateX(Math.PI / 2).rotateZ(Math.PI / 2), uv = g.attributes.uv, p = g.attributes.position;
@@ -245,8 +244,7 @@ function buildHull() {
   const CN = table(CANOPY), arch = (x, q = 1, n = 18) => { const [, w, t, f] = CN(x); return Array.from({ length: n + 1 }, (_, i) => { const a = Math.PI * i / n, c = Math.cos(a), s = Math.sin(a); return [Math.sign(c) * Math.abs(c) ** 0.8 * w * q, f + (t - f) * s ** 0.85 + (q - 1) * 0.15, Z(x)]; }); };
   const glass = sheet([1.95, 2.0, ...steps(2.1, 4.75, 0.15)].map(x => arch(x)), [0, 1, 0]);
   for (const [x0, x1] of [[1.93, 1.99], [2.6, 2.645], [4.68, 4.78]]) add(g, sheet([arch(x0, 1.012), arch(x1, 1.012)], [0, 1, 0]), C.dark);
-  for (const s of [-1, 1]) { add(g, sheet(steps(1.95, 4.75, 0.2).map(x => { const [, w, , f] = CN(x); return [[s * (w + 0.035), f - 0.06, Z(x)], [s * (w + 0.012), f + 0.012, Z(x)], [s * (w - 0.03), f + 0.02, Z(x)]]; }), [s, 1, 0]), 0x50565c);
-    add(g, sheet([[[s * 0.08, 0.99, Z(1.97)], [s * 0.5, 0.95, Z(1.97)]], [[s * 0.08, 1.52, Z(2.58)], [s * 0.6, 0.97, Z(2.58)]]].map(r => r), [0, 0, -1]), C.dark).visible = false; }
+  for (const s of [-1, 1]) { add(g, sheet(steps(1.95, 4.75, 0.2).map(x => { const [, w, , f] = CN(x); return [[s * (w + 0.035), f - 0.06, Z(x)], [s * (w + 0.012), f + 0.012, Z(x)], [s * (w - 0.03), f + 0.02, Z(x)]]; }), [s, 1, 0]), 0x50565c); }
   // the windscreen: a flat armoured front pane between two side panes
   for (const s of [-1, 1]) { const A = new THREE.Vector3(s * 0.36, 0.99, Z(1.97)), B = new THREE.Vector3(s * 0.4, 1.53, Z(2.6)), d = B.clone().sub(A), o = add(g, new THREE.CylinderGeometry(0.018, 0.018, d.length(), 6), C.dark); o.position.copy(A).addScaledVector(d, 0.5); o.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize()); }
   // the gun: seven barrels under the nose, a little left of the middle, with their clamp
