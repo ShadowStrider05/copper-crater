@@ -1,6 +1,7 @@
 // Procedural gun models from weapon parameters and attachments. Barrel points down -z.
 import * as THREE from 'three';
 import { OPTICS } from './data.js';
+import { makeM4 } from './m4model.js';
 
 const mat = (c, r, m) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: m });
 export const GM = {
@@ -28,6 +29,7 @@ export function makeGun(w, att, lite = false) {
   if (md.launcher) return makeLauncher(w, att, lite, root);
   if (md.revolver) return makeRevolver(w, att, lite, root);
   if (md.pistol) return makePistol(w, att, lite, root);
+  if (md.detailed && !lite) return makeM4(w, att, OPTICS, addOptic); // the first-person M4 has its own detailed model
   const F = furn(md.col), R = md.recv, Gd = md.guard, rail = 0.052;
   const recvZ0 = 0.04, recvZ1 = recvZ0 - R, guardZ1 = recvZ1 - Gd;
   // lower and upper receiver
@@ -137,43 +139,49 @@ export function makeGun(w, att, lite = false) {
   // optic
   const opt = att.optic, o = OPTICS[opt], oz = recvZ0 - R * 0.55;
   const sightY = rail + o.sightY;
+  addOptic(root, opt, rail, oz, lite, parts);
+  const eject = new THREE.Vector3(0.03, 0.025, recvZ0 - R * 0.42);
+  return { root, sightY: irons ? sightLine : sightY, sightZ: irons ? recvZ0 - 0.015 : oz, muzzleZ, muzzleY: my, eject, parts,
+    hands: { l: new THREE.Vector3(0, ly, lz), r: new THREE.Vector3(0, -0.07, recvZ0 - 0.035) } };
+}
+
+// red dot, holographic, 3x and variable scopes, standing on the rail at `oz`
+function addOptic(root, opt, rail, oz, lite, parts, black = GM.black) {
+  const sightY = rail + OPTICS[opt].sightY;
   if (opt === 'dot') {
-    B(root, GM.black, 0.03, 0.01, 0.05, 0, rail + 0.004, oz);
+    B(root, black, 0.03, 0.01, 0.05, 0, rail + 0.004, oz);
     Cy(root, GM.blackOpen, 0.017, 0.034, 0, sightY, oz, 16, 0.017, true);
     Cy(root, GM.blackOpen, 0.0185, 0.006, 0, sightY, oz - 0.02, 16, 0.0185, true);
     Cy(root, GM.blackOpen, 0.0185, 0.004, 0, sightY, oz + 0.017, 16, 0.0185, true);
     if (!lite) {
-      B(root, GM.black, 0.01, 0.012, 0.014, 0.02, sightY, oz); B(root, GM.black, 0.012, 0.01, 0.014, 0, sightY + 0.02, oz);
+      B(root, black, 0.01, 0.012, 0.014, 0.02, sightY, oz); B(root, black, 0.012, 0.01, 0.014, 0, sightY + 0.02, oz);
       const ln = Cy(root, GM.lens, 0.0145, 0.002, 0, sightY, oz - 0.012, 16); ln.renderOrder = 3;
       const d = new THREE.Mesh(new THREE.SphereGeometry(0.00055, 8, 6), GM.red); d.position.set(0, sightY, oz - 0.014); root.add(d); parts.reticle = d;
     }
   } else if (opt === 'holo') {
-    B(root, GM.black, 0.036, 0.016, 0.07, 0, rail + 0.006, oz);
-    for (const s of [-1, 1]) B(root, GM.black, 0.005, 0.044, 0.05, s * 0.019, sightY + 0.003, oz - 0.01);
-    B(root, GM.black, 0.043, 0.006, 0.05, 0, sightY + 0.026, oz - 0.01);
-    B(root, GM.black, 0.036, 0.018, 0.022, 0, rail + 0.016, oz + 0.028);
+    B(root, black, 0.036, 0.016, 0.07, 0, rail + 0.006, oz);
+    for (const s of [-1, 1]) B(root, black, 0.005, 0.044, 0.05, s * 0.019, sightY + 0.003, oz - 0.01);
+    B(root, black, 0.043, 0.006, 0.05, 0, sightY + 0.026, oz - 0.01);
+    B(root, black, 0.036, 0.018, 0.022, 0, rail + 0.016, oz + 0.028);
     if (!lite) {
       const ln = B(root, GM.lens, 0.034, 0.038, 0.002, 0, sightY + 0.003, oz - 0.032); ln.renderOrder = 3;
       const ring = torus(root, GM.red, 0.0042, 0.00022, 0, sightY, oz - 0.036); parts.reticle = ring;
       const d = new THREE.Mesh(new THREE.SphereGeometry(0.0003, 6, 4), GM.red); d.position.set(0, sightY, oz - 0.036); root.add(d);
     }
   } else if (opt === 'x3') {
-    B(root, GM.black, 0.034, 0.03, 0.08, 0, rail + 0.012, oz + 0.005);
-    Cy(root, GM.black, 0.019, 0.03, 0, sightY, oz - 0.045, 14);
-    Cy(root, GM.black, 0.016, 0.03, 0, sightY, oz + 0.05, 14);
+    B(root, black, 0.034, 0.03, 0.08, 0, rail + 0.012, oz + 0.005);
+    Cy(root, black, 0.019, 0.03, 0, sightY, oz - 0.045, 14);
+    Cy(root, black, 0.016, 0.03, 0, sightY, oz + 0.05, 14);
     Cy(root, GM.lensDark, 0.016, 0.002, 0, sightY, oz - 0.061, 14);
   } else if (opt === 'scope') {
-    Cy(root, GM.black, 0.016, 0.24, 0, sightY, oz, 16);
-    Cy(root, GM.black, 0.025, 0.07, 0, sightY, oz - 0.14, 16, 0.017);
-    Cy(root, GM.black, 0.021, 0.05, 0, sightY, oz + 0.12, 16);
+    Cy(root, black, 0.016, 0.24, 0, sightY, oz, 16);
+    Cy(root, black, 0.025, 0.07, 0, sightY, oz - 0.14, 16, 0.017);
+    Cy(root, black, 0.021, 0.05, 0, sightY, oz + 0.12, 16);
     Cy(root, GM.lensDark, 0.022, 0.002, 0, sightY, oz - 0.176, 16);
-    B(root, GM.black, 0.018, 0.024, 0.018, 0, sightY + 0.022, oz - 0.01);
-    B(root, GM.black, 0.024, 0.018, 0.018, 0.022, sightY, oz - 0.01);
-    for (const dz of [-0.06, 0.05]) B(root, GM.black, 0.022, sightY - rail, 0.014, 0, (sightY + rail) / 2, oz + dz);
+    B(root, black, 0.018, 0.024, 0.018, 0, sightY + 0.022, oz - 0.01);
+    B(root, black, 0.024, 0.018, 0.018, 0.022, sightY, oz - 0.01);
+    for (const dz of [-0.06, 0.05]) B(root, black, 0.022, sightY - rail, 0.014, 0, (sightY + rail) / 2, oz + dz);
   }
-  const eject = new THREE.Vector3(0.03, 0.025, recvZ0 - R * 0.42);
-  return { root, sightY: irons ? sightLine : sightY, sightZ: irons ? recvZ0 - 0.015 : oz, muzzleZ, muzzleY: my, eject, parts,
-    hands: { l: new THREE.Vector3(0, ly, lz), r: new THREE.Vector3(0, -0.07, recvZ0 - 0.035) } };
 }
 
 function makeLauncher(w, att, lite, root) {

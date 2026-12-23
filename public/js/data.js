@@ -25,7 +25,7 @@ export const WEAPONS = {
     reload: 2.4, reloadEmpty: 2.9, kick: 0.0095, kickX: 0.0038, hip: 0.026, moa: 1.6, ads: 0.24, weight: 1, falloff: [60, 300, 0.7],
     slots: { optic: ['iron', 'dot', 'holo', 'x3', 'scope'], muzzle: ['none', 'comp', 'flash', 'supp'], under: ['none', 'vgrip', 'agrip', 'bipod'], mag: ['std', 'ext', 'fast'] },
     def: { optic: 'dot', muzzle: 'flash', under: 'vgrip', mag: 'std' },
-    model: { recv: 0.3, barrel: 0.24, guard: 0.3, stock: 'adjust', magType: 'curved', col: 'tan', guardType: 'mlok' } },
+    model: { recv: 0.225, barrel: 0.065, guard: 0.3, stock: 'adjust', magType: 'curved', col: 'tan', guardType: 'mlok', detailed: true } },
   br: { name: 'SCAR-H', cls: 'Battle rifle', cal: '7.62', rpm: 600, modes: ['semi', 'auto'], mag: 20, reserve: 120,
     reload: 2.7, reloadEmpty: 3.2, kick: 0.019, kickX: 0.006, hip: 0.032, moa: 1.2, ads: 0.3, weight: 1.35, falloff: [100, 500, 0.75],
     slots: { optic: ['iron', 'dot', 'holo', 'x3', 'scope'], muzzle: ['none', 'comp', 'flash', 'supp'], under: ['none', 'vgrip', 'agrip', 'bipod'], mag: ['std', 'ext', 'fast'] },
