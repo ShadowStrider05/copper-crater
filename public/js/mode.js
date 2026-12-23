@@ -99,7 +99,7 @@ function roster(teamSize, skill, hostTeam = 'A') {
   for (const team of ['A', 'B']) {
     const n = team === hostTeam ? teamSize - 1 : teamSize;
     for (let i = 0; i < n; i++) {
-      const a = makeActor({ team, role: roles[team][i % ROLES.length], name: `${RANKS[(ni * 3) % RANKS.length]} ${names[ni % names.length]}` }); ni++;
+      const a = makeActor({ team, role: roles[team][i % ROLES.length], name: `${RANKS[(ni * 3 + Math.floor(ni / names.length)) % RANKS.length]} ${names[ni % names.length]}` }); ni++; // a new rank each time the names come round again, so nobody shares a name
       new Brain(a);
     }
   }

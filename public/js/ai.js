@@ -79,6 +79,7 @@ function report(team, e, x, z, exact) {
 }
 const los = (ax, ay, az, bx, by, bz) => !segment(ax, ay, az, bx, by, bz) && !inSmoke(ax, ay, az, bx, by, bz);
 const EXPO = [0.15, 0.4, 0.3, 0.15, 0.1]; // how much each body part counts towards being seen
+const NEAR_LOOKS = 8, TURN_LOOKS = 4, cand = []; // unspotted enemies in view checked per look: the nearest 8, then 4 more in turn
 
 export class Brain {
   constructor(a) {
@@ -120,16 +121,16 @@ export class Brain {
   perceive(dt) {
     const a = this.a, eye = eyePos(a, _e);
     let best = null, bestScore = -1;
-    for (const e of actors) {
-      if (e.team === a.team || !e.alive || e.jet) continue;
-      const dx = e.p.x - eye.x, dz = e.p.z - eye.z, d = Math.hypot(dx, dz);
-      if (d > 300) { this.spot.delete(e.id); continue; }
-      const ang = Math.abs(angDiff(yawTo(dx, dz), this.aimYaw));
-      let s = this.spot.get(e.id) || 0, expo = 0, vis = null;
-      if (ang < 1.5 || d < 6) {
+    const lt = this.lt || (this.lt = new Map()), pc = this.pc = (this.pc || 0) + 1;
+    // one enemy: sight lines (when rays is set), then spotting builds up or fades over the time since this one was last looked at
+    const look = (e, d, ang, s, t, rays) => {
+      let expo = 0, vis = null;
+      if (rays) {
         hitSpheres(e, sph);
         const parts = d > 120 ? 2 : sph.length; // far away only head and chest matter
-        for (let k = 0; k < parts; k++) { const h = sph[k]; if (los(eye.x, eye.y, eye.z, h[0], h[1], h[2])) { expo += EXPO[k] || 0.1; if (vis === null) vis = k; } }
+        // someone we've already made out: one part in sight is enough to keep track of them (saves sight lines in big fights)
+        const known = s >= 1;
+        for (let k = 0; k < parts; k++) { const h = sph[k]; if (los(eye.x, eye.y, eye.z, h[0], h[1], h[2])) { expo += EXPO[k] || 0.1; if (vis === null) vis = k; if (known) { expo = Math.max(expo, 0.5); break; } } }
         if (expo > 0) { const c = sph[vis]; const tr = foliage(eye.x, eye.y, eye.z, c[0], c[1], c[2]); expo *= tr < 0.2 ? 0 : tr; }
       }
       if (expo > 0) {
@@ -142,11 +143,31 @@ export class Brain {
         const grass = e.p.stance === 'prone' || e.downed > 0 ? 1 - 0.85 * gc : e.p.h < 1.5 ? 1 - 0.4 * gc : 1;
         const periph = ang < 0.35 ? 1 : ang < 0.8 ? 0.4 : 0.12;
         const rate = expo * st * mv * fire * bush * grass * periph * (1 + this.alert * 0.5) * 40 / (20 + d) * aiCfg.skill * (1 + 0.9 * watched(a.team, e.p.x, e.p.z));
-        s = Math.min(1.5, s + rate * dt * 0.9);
+        s = Math.min(1.5, s + rate * t * 0.9);
         this.vis.set(e.id, vis);
         if (s >= 1 && e.downed <= 0) { report(a.team, e, e.p.x, e.p.z, true); const sc = 1 / (d + 5) * (e === this.target ? 1.6 : 1); if (sc > bestScore) { bestScore = sc; best = e; } }
-      } else { s = Math.max(0, s - dt * (s >= 1 ? 0.15 : 0.5)); this.vis.delete(e.id); }
-      this.spot.set(e.id, s);
+      } else { s = Math.max(0, s - t * (s >= 1 ? 0.15 : 0.5)); this.vis.delete(e.id); }
+      this.spot.set(e.id, s); lt.set(e.id, clock);
+    };
+    // enemies already made out (and our target) are checked every time; of the rest in view, the nearest few every time
+    // and the others in turn, so a 64-a-side fight costs a soldier about as much looking as a small one
+    const wait = cand;
+    wait.length = 0;
+    for (const e of actors) {
+      if (e.team === a.team || !e.alive || e.jet) continue;
+      const dx = e.p.x - eye.x, dz = e.p.z - eye.z, d = Math.hypot(dx, dz);
+      if (d > 300) { this.spot.delete(e.id); lt.delete(e.id); continue; }
+      const s = this.spot.get(e.id) || 0, ang = Math.abs(angDiff(yawTo(dx, dz), this.aimYaw)), inView = ang < 1.5 || d < 6;
+      if (!inView || s >= 1 || e === this.target) look(e, d, ang, s, dt, inView);
+      else wait.push({ e, d, ang, s });
+    }
+    if (wait.length > NEAR_LOOKS + TURN_LOOKS) wait.sort((p, q) => p.d - q.d);
+    const rest = wait.length - NEAR_LOOKS, off = rest > 0 ? (pc * TURN_LOOKS) % rest : 0;
+    for (let k = 0; k < wait.length; k++) {
+      const w = wait[k];
+      if (k >= NEAR_LOOKS && (k - NEAR_LOOKS - off + rest) % rest >= TURN_LOOKS) continue; // not this one's turn: its spotting just waits
+      const since = lt.has(w.e.id) ? clock - lt.get(w.e.id) : dt;
+      look(w.e, w.d, w.ang, w.s, Math.min(1, Math.max(dt, since)), true);
     }
     if (best) {
       if (best !== this.target || !this.tVis) { this.reactT = (0.45 + Math.random() * 0.6) / aiCfg.skill; this.engageT = 0; }
@@ -835,7 +856,8 @@ export class Brain {
     const p = this.a.p;
     if (this.avoidT > 0) { this.avoidT -= dt; return my + this.avoidSide; }
     const fx = -Math.sin(my), fz = -Math.cos(my);
-    for (const o of actors) if (o !== this.a && o.alive && Math.hypot(o.p.x - p.x - fx * 0.8, o.p.z - p.z - fz * 0.8) < 0.7) { this.avoidSide = 0.8; this.avoidT = 0.4; return my + 0.8; }
+    const cx = p.x + fx * 0.8, cz = p.z + fz * 0.8; // a square test first: with 128 soldiers this runs 16,000 times a frame
+    for (const o of actors) { const ox = o.p.x - cx, oz = o.p.z - cz; if (ox > 0.7 || ox < -0.7 || oz > 0.7 || oz < -0.7) continue; if (o !== this.a && o.alive && ox * ox + oz * oz < 0.49) { this.avoidSide = 0.8; this.avoidT = 0.4; return my + 0.8; } }
     return my;
   }
   checkStuck(dt, d) {
@@ -910,7 +932,24 @@ function at(a, delay = 0) { const L = aiCfg.listener; if (!L) return { delay, vo
 let perceiveBudget = 0, pathBudget = 0;
 let crewT = 0;
 const aboardAny = j => actors.some(o => o.ai && o.alive && o.p.ob?.j === j);
-export function tickAI(dt) { clock += dt; learnTick(dt); if ((crewT -= dt) <= 0) { crewT = 8; crewVehicles(false); } perceiveBudget = 4; pathBudget = 1; for (const a of actors) if (a.ai && a.alive) { try { a.ai.update(dt); } catch (e) { globalThis.__ccReport?.('soldier AI', e); a.ai.route = null; a.ai.board = null; } } } // at most 4 soldiers look around per frame
+export function tickAI(dt) { clock += dt; learnTick(dt); if ((crewT -= dt) <= 0) { crewT = 8; crewVehicles(false); } tickBots(dt); }
+// Who looks around this frame. Each soldier wants a look about 4 times a second; with 64 a side that's more than a frame
+// can afford, so: as many looks as the soldier count needs (at least 4), never more than about 3 ms of them, and the
+// next frame starts with whoever was turned away, so nobody is left blind at the end of the list. Routes the same way.
+let rr = 0;
+function tickBots(dt) {
+  const n = actors.length; if (!n) return;
+  let bots = 0; for (const a of actors) if (a.ai && a.alive) bots++;
+  perceiveBudget = Math.max(4, Math.ceil(bots * dt / 0.25 * 1.05)); pathBudget = 1 + Math.floor(bots / 48);
+  const t0 = performance.now(), start = rr % n; let denied = -1;
+  for (let k = 0; k < n; k++) {
+    const i = (start + k) % n, a = actors[i]; if (!a.ai || !a.alive) continue;
+    try { a.ai.update(dt); } catch (e) { globalThis.__ccReport?.('soldier AI', e); a.ai.route = null; a.ai.board = null; }
+    if (denied < 0 && a.ai.thinkT <= 0) denied = i; // wanted a look and didn't get one
+    if (perceiveBudget > 0 && performance.now() - t0 > 3) perceiveBudget = 0;
+  }
+  rr = denied >= 0 ? denied : start + 1;
+}
 export function clearIntel() { intel.A.clear(); intel.B.clear(); clock = 0; }
 export function aiClock() { return clock; }
 // enemies your side has actually seen in the last few seconds (for the map)

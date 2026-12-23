@@ -29,7 +29,8 @@ import { rideCall, opsView, setUsing, drawOps, OTYPES, R_USE, R_HOLD, T as OPT, 
 import { initOpsUI, openOpsScreen, closeOpsScreen, opsScreenOpen, updateOpsScreen, opsAnswer, objLine } from './opsui.js';
 import { buildNav } from './nav.js';
 import { initAudio, sfx, setVolume, setListener, startAmbience, setMicStyle, setEars, swapSamples } from './audio.js';
-import { NET, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh, netVote, openLobby, closeLobby, lobbyState, lobbyHost, lobbySet, lobbyRemap, lobbyPlan, lobbyLaunch, lobbyListed, lobbyRename, netDrag, opsAct, netOps, myNetId, netActor, netUpdating } from './netgame.js';
+import { updateCrowd, initCrowd } from './crowd.js';
+import { NET, LOBBY_SIZES, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh, netVote, openLobby, closeLobby, lobbyState, lobbyHost, lobbySet, lobbyRemap, lobbyPlan, lobbyLaunch, lobbyListed, lobbyRename, netDrag, opsAct, netOps, myNetId, netActor, netUpdating } from './netgame.js';
 import { onlineAvailable, listMatches, PROTO } from './net.js';
 import { UPD, BUILD, live, newer, initUpdates, startChecks, checkUpdate, readyToSwitch, switchTo } from './update.js';
 import { loadBrain, learnInfo } from './learn.js';
@@ -748,7 +749,7 @@ function drawObjective() {
 let boardT = 0;
 function drawBoard() {
   if ((boardT -= 1) > 0 && GAME.state !== 'end') return; boardT = 10;
-  const b = $('board'); b.style.display = 'grid';
+  const b = $('board'); b.style.display = 'grid'; b.classList.toggle('many', actors.length > 40); // big matches: tighter rows, and it scrolls
   const OV = GAME.mode === 'ops' ? opsNow() : null;
   const fw = GAME.mode === 'front' && GAME.state === 'end' ? (GAME.winner === GAME.front.attTeam ? `${TEAMS[GAME.winner].name} captured every point` : `${TEAMS[GAME.winner].name} held the line`)
     : OV && GAME.state === 'end' && GAME.winner ? (GAME.winner === OV.att ? `${TEAMS[GAME.winner].name} completed the operation` : `${TEAMS[GAME.winner].name} stopped the operation`) : null;
@@ -1352,6 +1353,7 @@ function frameBody(now) {
   // distant battle sounds during matches, not on the range
   { const want = (GAME.mode === 'tdm' || GAME.mode === 'front' || GAME.mode === 'ops') && GAME.state !== 'end' && started; if (want !== ambOn) { ambOn = want; startAmbience(want); } }
   for (const a of actors) if (a !== ME) { try { animate(a, dt, a.ai ? a.ai.aimPitch : (a.netPitch || 0)); } catch (e) { reportOnce('animate', e); } }
+  try { updateCrowd(camera, actors); } catch (e) { reportOnce('far soldiers', e); } // far-off soldiers: one draw call per pose
   const t1 = performance.now();
   if (!mapLoading) {
   updateTargets(dt);
@@ -1469,7 +1471,7 @@ function showLobby(st) {
   const host = NET.role !== 'client', s = st.s, me = st.m.find(x => x.id === st.you) || {}; // the setup screen is the host's even before the match is listed
   const opt = (v, t, cur) => `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(t)}</option>`;
   const dis = host ? '' : 'disabled';
-  const sizes = [4, 6, 8, 10, 12, 16, 20, 24, 32];
+  const sizes = LOBBY_SIZES;
   const col = t => {
     const ps = st.m.filter(x => x.team === t);
     return `<div class="tcol"><h4>${t === 'auto' ? 'Not picked yet' : esc(TN(t))}${(s.mode === 'front' || s.mode === 'ops') && t !== 'auto' ? ` · ${s.att === t ? 'attacking' : 'defending'}` : ''}</h4>${ps.map(x => `<div class="pl ${x.id === st.you ? 'me' : ''}"><span>${x.host ? '★ ' : ''}${esc(x.name)}</span><span class="${x.ready ? 'rdy' : 'nrdy'}">${x.ready ? 'Ready' : '…'}</span></div>`).join('') || '<div class="pl"><span class="nrdy">' + (t === 'auto' ? '' : s.bots ? 'Bots' : 'Empty') + '</span></div>'}</div>`;
@@ -1709,6 +1711,7 @@ async function boot(saved) {
   applyGfx(); placeCamera(0.016); updateLOD(P.x, P.z);
   await step('Warming up shaders', 0.88);
   updateGrass(P.x, P.z); updateGrass(P.x, P.z); updateGrass(P.x, P.z);
+  initCrowd();
   renderer.compile(scene, camera); renderer.compile(gunScene, gunCam);
   await step('Ready', 1);
   const go = $('go'); go.style.visibility = 'visible'; go.focus();

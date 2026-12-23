@@ -266,11 +266,24 @@ function lobbyMsg(rec, m) {
 
 // ---- what the host sends: positions 15 times a second, events as they happen
 const sentFeed = new WeakSet();
-let shotQ = [], snapT = 0, boardT = 0, infoT = 0, opsT = 0;
+let shotQ = [], snapT = 0, boardT = 0, infoT = 0, opsT = 0, snapN = 0;
+// Big matches (over 40 soldiers): each joiner gets the soldiers near them in every update, and the far-off ones less
+// often: within 200 m 15 times a second, to 500 m every 2nd update, beyond that every 4th. Anyone who just died, went
+// down, got up or changed stance goes in the next three updates whatever the distance. At 64 a side this keeps an update
+// to a few KB, where sending everyone every time would be about 10 KB, 15 times a second, to every joiner.
+function nearFirst(me, all, A) {
+  const out = [], x = me.p.x, z = me.p.z;
+  for (let i = 0; i < all.length; i++) {
+    const a = all[i]; if (a === me) continue; // their own soldier: they don't use it
+    const d = Math.hypot(a.p.x - x, a.p.z - z), every = d < 200 ? 1 : d < 500 ? 2 : 4;
+    if (every === 1 || snapN - (a.netFN || 0) < 3 || (snapN + a.id) % every === 0) out.push(A[i]);
+  }
+  return out;
+}
 function packActor(a) {
   const p = a.p;
   return [a.id, r2(p.x), r2(p.y), r2(p.z), r3(p.yaw), r3(pitchOf(a)), r2(p.h), r2(p.eye || 1.6), r2(p.lean || 0), r2(p.vx || 0), r2(p.vz || 0),
-    (a.alive ? 1 : 0) | (a.downed > 0 ? 2 : 0) | (p.sprinting ? 4 : 0) | (Math.max(0, STANCES.indexOf(p.stance)) << 3), a.cur | 0, ...aboardOf(p)];
+    (a.alive ? 1 : 0) | (a.downed > 0 ? 2 : 0) | (p.sprinting ? 4 : 0) | (Math.max(0, STANCES.indexOf(p.stance)) << 3), a.cur | 0, ...(p.ob || p.para ? aboardOf(p) : [])]; // aboard/parachute part only when there is one
 }
 // someone aboard an Osprey: which one, where in its cabin (local metres), and whether they're falling or under a canopy
 const aboardOf = p => p.ob ? [p.ob.j.id, r2(p.ob.x), r2(p.ob.y), r2(p.ob.z), p.para | 0, p.ob.gun ? -2 : p.ob.sat ? p.ob.seat ?? -1 : -1] : [0, 0, 0, 0, p.para | 0, -1]; // -2: on the ramp gun
@@ -307,11 +320,12 @@ function hostTick(dt) {
   for (const r of NET.peers) { const a = r.actor; if (a && a.alive && a.spawnSeq !== r.sentSeq) { r.sentSeq = a.spawnSeq; send(r, { t: 'sp', x: r2(a.p.x), z: r2(a.p.z), yaw: r3(a.p.yaw), ss: a.spawnSeq, li: Number.isFinite(a.lives) ? a.lives : -1, lo: a.loadout }); } }
   for (const r of NET.peers) if (r.actor?.dragBy && (r.dragT = (r.dragT || 0) - dt) <= 0) { r.dragT = 0.08; send(r, { t: 'dp', x: r2(r.actor.p.x), z: r2(r.actor.p.z) }, false); }
   if ((snapT -= dt) <= 0) {
-    snapT = 1 / 15;
-    const A = actors.filter(a => a.anim || a.alive).map(packActor), g = gameState();
+    snapT = 1 / 15; snapN++;
+    const all = actors.filter(a => a.anim || a.alive), A = all.map(packActor), g = gameState();
+    for (let i = 0; i < all.length; i++) { const a = all[i], f = A[i][11]; if (a.netF !== f) { a.netF = f; a.netFN = snapN; } } // died, went down, got up, changed stance
     const VV = vehicles.map(packVehicle);
     const J = packJets(), JS = packShots();
-    for (const r of NET.peers) if (r.actor) send(r, { t: 's', A, g, V: VV, J, JS, me: vitals(r.actor), vote: ballot(r.actor), S: shotQ.filter(s => s[0] !== r.actor.id) }, false);
+    for (const r of NET.peers) if (r.actor) send(r, { t: 's', A: all.length > 40 ? nearFirst(r.actor, all, A) : A, g, V: VV, J, JS, me: vitals(r.actor), vote: ballot(r.actor), S: shotQ.filter(s => s[0] !== r.actor.id) }, false);
     shotQ = [];
   }
   if ((boardT -= dt) <= 0) { boardT = 1; toAll({ t: 'b', r: actors.map(a => [a.id, a.kills, a.deaths, a.score, Number.isFinite(a.lives) ? a.lives : -1]) }); }
@@ -511,7 +525,9 @@ function applyMe(v) {
     if (wasDown && v.dn <= 0) ME.p.stance = 'crouch';
   }
 }
-// draw everyone else about 130 ms in the past, between the two updates either side of that moment
+// draw everyone else about 130 ms in the past, between the two updates either side of that moment. Soldiers far away
+// get fewer updates in big matches: past their latest one they carry on at the speed it gave, for up to 0.35 s, so
+// they keep moving smoothly and stay where the host has them (what a shot is judged against)
 const lerpAng = (a, b, t) => { let d = b - a; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return a + d * t; };
 function placePuppets(dt) {
   const rt = performance.now() - 130;
@@ -527,9 +543,10 @@ function placePuppets(dt) {
     if (!alive && a.alive) { a.alive = false; a.deadT = 0; if (a.anim) { a.anim.fall = 0.001; a.anim.fallDir = Math.random() < 0.5 ? 1 : -1; } ragdollNet(a); }
     if (!a.alive) { a.deadT += dt; continue; }
     p.x = L(1); p.y = L(2); p.z = L(3); p.yaw = lerpAng(a1[4], a2[4], t); a.netPitch = L(5); p.h = L(6); p.eye = L(7); p.lean = L(8); p.vx = L(9); p.vz = L(10);
+    const ahead = (rt - s2.t) / 1000; if (ahead > 0 && alive) { const k = Math.min(0.35, ahead); p.x += a2[9] * k; p.z += a2[10] * k; }
     p.sprinting = !!(f & 4); p.stance = STANCES[(f >> 3) & 3] || 'stand'; a.downed = f & 2 ? 1 : 0;
     const cur = (t < 0.5 ? a1 : a2)[12] | 0; if (a.weps[cur]) a.cur = cur;
-    if (a2.length > 13) setAboard(a, a2, 13);
+    if (a2.length > 13) setAboard(a, a2, 13); else { p.ob = null; p.para = 0; }
   }
 }
 function clientTick(dt) {
@@ -606,7 +623,7 @@ export const isOnline = () => !!NET.role;
 // The host sets the match up (mode, map, team size, lobby type); everyone picks a team (if allowed), sorts out their
 // loadout, readies up and votes for their team's leader. The host starts the match when they're ready.
 let lobbyN = 0;
-export const LOBBY_SIZES = [4, 6, 8, 10, 12, 16, 20, 24, 32];
+export const LOBBY_SIZES = [4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 56, 64];
 export function openLobby(settings, name, matchName, listed = true) {
   if (listed) startHosting(matchName, name); else { NET.name = cleanName(name); NET.matchName = cleanName(matchName) || `${NET.name}'s match`; ME.name = NET.name; }
   NET.lobby = { listed, s: { mode: 'tdm', size: 8, skill: 1, limit: 40, att: 'A', teams: 'choose', bots: true, diff: 'normal', lives: 10, minutes: 45, budget: 2000, ...settings }, me: { id: 'host', team: 'auto', ready: false, vote: null, mapOk: MAPID } };
