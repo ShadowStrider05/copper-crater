@@ -22,3 +22,9 @@ The Pages production and preview domains continue to use the existing Cloudflare
 ## Sound credits
 
 Recorded sound effects in `public/sfx/` come from free sound libraries (Pixabay / Freesound community uploads), cut into single shots, cracks, impacts and reload parts. The game layers its own modelled shock waves, distance filtering, echoes and 3D direction on top.
+
+A-10C sounds (cut into seamless loops and burst endings as `public/sfx/a10_*.mp3`):
+
+- GAU-8 cannon (`a10_gun`, `a10_gun_end`): "A-10 Warthog Cannon", edit by SoundEffectsFactory of a recording by nicStage (Freesound, live fire at Hardwood Range, Volk Field ANG base, 2011), licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Credited on the loading screen.
+- TF34 engines (`a10_engine`): "A-10 Thunderbolt maximum RPM" by soundfxstudio (Freesound sound 456267).
+- Strafing run heard from outside (`a10_strafe`, `a10_strafe_end`): "A-10 Warthog Strafe", supplied by the studio; source not recorded.

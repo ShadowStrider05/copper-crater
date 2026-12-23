@@ -656,9 +656,9 @@ export function updateJets(dt) {
     place(j); poseCrew(j);
     // engine and cannon sound
     const d = Math.hypot(L.x - j.x, L.y - j.y, L.z - j.z);
-    if (j.pilot || j.throttle > 0.05) { if (!j.voice) j.voice = jetVoice(); const f = fwdOf(j); j.voice?.update(Math.max(0.15, j.throttle), j.spec.ab && j.throttle > 0.95 ? 1 : 0, mine ? 0.55 : 1, { x: j.x, y: j.y, z: j.z }, !!mine && jetEars.cockpit, { vx: j.vel.x, vy: j.vel.y, vz: j.vel.z, fx: f.x, fy: f.y, fz: f.z, sp: j.vel.length(), me: !!mine }); }
+    if (j.pilot || j.throttle > 0.05) { if (!j.voice) j.voice = jetVoice(j.type); const f = fwdOf(j); j.voice?.update(Math.max(0.15, j.throttle), j.spec.ab && j.throttle > 0.95 ? 1 : 0, mine ? 0.55 : 1, { x: j.x, y: j.y, z: j.z }, !!mine && jetEars.cockpit, { vx: j.vel.x, vy: j.vel.y, vz: j.vel.z, fx: f.x, fy: f.y, fz: f.z, sp: j.vel.length(), me: !!mine }); }
     else if (j.voice) { j.voice.stop(); j.voice = null; }
-    if (j.firing || j.cvoice) { if (!j.cvoice) j.cvoice = cannonVoice(); j.cvoice?.set(j.firing, Math.min(1, 900 / (200 + d)), { x: j.x, y: j.y, z: j.z }); }
+    if (j.firing || j.cvoice) { if (!j.cvoice) j.cvoice = cannonVoice(j.type); j.cvoice?.set(j.firing, Math.min(1, 900 / (200 + d)), { x: j.x, y: j.y, z: j.z }, !!mine); }
     if (j.hp < 450 && Math.random() < dt * 12) puff(j.x, j.y, j.z + 0, j.hp < 200 ? 0x1e1c1a : 0x55504a, 1.4, 3, 0, 0.5, 0);
   }
   if (!client) {

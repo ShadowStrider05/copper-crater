@@ -39,6 +39,7 @@ button.ghost{background:transparent;border:1px solid #6b6450}
 #load .foot{position:relative;display:flex;flex-wrap:wrap;gap:8px 22px;justify-content:center;padding:16px 20px 22px;font-size:13px;color:#cbbfa5;background:linear-gradient(transparent,rgba(0,0,0,.55))}
 #load .foot b{color:var(--ink);font-weight:600}
 #load .tools{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+#load .credits{flex-basis:100%;text-align:center;font-size:11px;color:#9c917b}
 #load .tools span{border:1px solid rgba(239,232,216,.25);border-radius:4px;padding:3px 9px;background:rgba(0,0,0,.25)}
 #err{color:#ffb39a;max-width:560px;font-size:14px}
 </style>
@@ -65,6 +66,7 @@ button.ghost{background:transparent;border:1px solid #6b6450}
   <div class="foot">
     <div>Made by <b>WildHavenGames Studio</b></div>
     <div class="tools"><span>three.js r160</span><span>WebGL 2</span><span>Web Audio API</span><span>Custom ballistics and movement</span><span>Built with Claude by Anthropic</span></div>
+    <div class="credits">A-10 sounds: GAU-8 cannon recorded by nicStage (CC BY 4.0), edit by SoundEffectsFactory · TF34 engine by soundfxstudio (Freesound)</div>
   </div>
 </div>
 
@@ -367,7 +369,7 @@ if (location.hostname === 'coppercrater.pages.dev' || location.hostname.endsWith
 addEventListener('error', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Something failed to load: ' + (e.message || e.target?.src || 'unknown error') + '. Try reloading the page.'; });
 addEventListener('unhandledrejection', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Error: ' + (e.reason?.message || e.reason); });
 </script>
-<script>window.CC_BUILD = '1798057021';</script>
+<script>window.CC_BUILD = '1798058921';</script>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
 </script>

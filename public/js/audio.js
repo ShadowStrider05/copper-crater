@@ -530,8 +530,11 @@ function crackle() {
   for (let i = 0; i < n;) { const amp = 0.3 + Math.abs(r()) * 0.7, len = 20 + ((Math.abs(r()) * 60) | 0); for (let k = 0; k < len && i + k < n; k++) d[i + k] += amp * r() * Math.exp(-k / (len * 0.3)); i += (sr / 70) * (0.2 + Math.abs(r()) * 1.6) | 0; }
   return (crackleBuf = b);
 }
-export function jetVoice() {
+// A-10 recordings are cut as seamless loops: the file holds PAD seconds either side, and the loop itself is this long
+const PAD = 0.1, LOOPS = { a10_engine: 14.9, a10_gun: 1.14, a10_strafe: 0.98 };
+export function jetVoice(kind = 'f35') {
   if (!ctx) return null;
+  const A10 = kind === 'a10' && !!one('a10_engine');
   // g: the engine; air: what the air between the jet and you does to it (highs die away with distance)
   const g = ctx.createGain(); g.gain.value = 0;
   const air = ctx.createBiquadFilter(); air.type = 'lowpass'; air.frequency.value = 18000; air.Q.value = 0.5; g.connect(air);
@@ -550,8 +553,9 @@ export function jetVoice() {
   wh.start(); rs.start(); lo.start(); cs.start(ctx.currentTime, Math.random() * 1.5); as.start(ctx.currentTime, Math.random());
   // the recordings (when they've loaded): the engine loop, and a roar on top for power and afterburner
   const rec = [];
-  const layer = (k) => { const b = one(k); if (!b) return null; const src = ctx.createBufferSource(); src.buffer = b; src.loop = true; src.loopStart = 0.06; src.loopEnd = b.duration - 0.06; const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 18000; const lg = ctx.createGain(); lg.gain.value = 0; src.connect(f); f.connect(lg); lg.connect(g); src.start(ctx.currentTime, Math.random() * (b.duration - 1)); const L = { src, f, g: lg }; rec.push(L); return L; };
-  const loopL = layer('jet_loop'), roarL = layer('jet_roar');
+  const layer = (k) => { const b = one(k); if (!b) return null; const src = ctx.createBufferSource(); src.buffer = b; src.loop = true; src.loopStart = LOOPS[k] ? PAD : 0.06; src.loopEnd = LOOPS[k] ? PAD + LOOPS[k] : b.duration - 0.06; const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 18000; const lg = ctx.createGain(); lg.gain.value = 0; src.connect(f); f.connect(lg); lg.connect(g); src.start(ctx.currentTime, Math.random() * (b.duration - 1)); const L = { src, f, g: lg }; rec.push(L); return L; };
+  // the A-10's two TF34s: one recording at full power, pitched down for low power, and a second copy of it for the roar
+  const loopL = layer(A10 ? 'a10_engine' : 'jet_loop'), roarL = layer(A10 ? 'a10_engine' : 'jet_roar');
   if (loopL) { wg.gain.value = 0.03; rg.gain.value = 0.25; }
   // where the jet has been: sound left it a moment ago, so you hear it where it was, not where it is
   const hist = []; let dead = false, lastT = ctx.currentTime, spool = 0, burner = 0, abWas = false, wasInside = null;
@@ -580,8 +584,13 @@ export function jetVoice() {
       } else if (at) { hist.length = 0; dist = Math.hypot(at.x - LIS.x, at.y - LIS.y, at.z - LIS.z); }
       const near = inside ? 1 : Math.min(1, 500 / (120 + dist)), fw = 0.6 + 0.8 * front, bk = 0.6 + 0.8 * rear, tc = inside === wasInside ? 0.08 : 0.01;
       wasInside = inside;
+      if (A10) { // a turbofan with no afterburner: the recording is full power, so it plays at its own pitch there
+        loopL.src.playbackRate.setTargetAtTime((0.68 + spool * 0.32) * dop, t, tc); loopL.g.gain.setTargetAtTime(1.7 * (0.45 + spool * 0.55) * (inside ? 1 : 0.5 + 0.5 * fw), t, 0.2); loopL.f.frequency.setTargetAtTime(inside ? 1400 : 16000, t, 0.2);
+        roarL.src.playbackRate.setTargetAtTime((0.7 + spool * 0.3) * dop * 0.98, t, tc); roarL.g.gain.setTargetAtTime(0.8 * spool * spool * (inside ? 0.6 : bk), t, 0.2); roarL.f.frequency.setTargetAtTime(inside ? 600 : 9000, t, 0.2);
+      } else {
       if (loopL) { loopL.src.playbackRate.setTargetAtTime((0.75 + spool * 0.45) * dop, t, tc); loopL.g.gain.setTargetAtTime(1.6 * (0.5 + spool * 0.5) * (inside ? 1 : 0.5 + 0.5 * fw), t, 0.2); loopL.f.frequency.setTargetAtTime(inside ? 1200 : 16000, t, 0.2); }
       if (roarL) { roarL.src.playbackRate.setTargetAtTime((0.85 + spool * 0.2) * dop, t, tc); roarL.g.gain.setTargetAtTime(1.4 * (spool * 0.6 + burner * 0.9) * (inside ? 1 : bk), t, 0.2); roarL.f.frequency.setTargetAtTime(inside ? 700 : 14000, t, 0.2); }
+      }
       wh.frequency.setTargetAtTime((700 + spool * 2400) * dop, t, tc); wf.frequency.setTargetAtTime((1400 + spool * 4200) * dop, t, tc);
       wg.gain.setTargetAtTime((loopL ? 0.03 : 0.12) * (inside ? 0.6 : fw), t, 0.2);
       rf.frequency.setTargetAtTime(inside ? 300 + spool * 500 : (500 + spool * 1600 + burner * 1800) * dop, t, tc);
@@ -604,9 +613,42 @@ export function jetVoice() {
     stop() { if (dead) return; dead = true; const t = ctx.currentTime; g.gain.setTargetAtTime(0, t, 0.3); ag.gain.setTargetAtTime(0, t, 0.3); setTimeout(() => { for (const o of [wh, rs, lo, cs, as, ...rec.map(r => r.src)]) try { o.stop(); } catch {} }, 1500); },
   };
 }
+// the A-10's GAU-8: a recorded burst, looped while the trigger is held, then the burst's own end.
+// From your own cockpit you hear the close recording; anyone else hears the strafing run, dulled by distance.
+function gau8Voice() {
+  const air = ctx.createBiquadFilter(); air.type = 'lowpass'; air.frequency.value = 18000; air.Q.value = 0.5;
+  const lg = ctx.createGain(); lg.gain.value = 0; lg.connect(air);
+  const pan = panned(air); const send = ctx.createGain(); send.gain.value = 0.3; air.connect(send); send.connect(echoIn);
+  let src = null, k = null, fb = null, dead = false;
+  return {
+    set(on, vol, at, near) {
+      if (dead) return; const t = ctx.currentTime;
+      // the recordings haven't loaded yet: the made-up cannon stands in
+      if (on && !src && !one('a10_gun')) fb = fb || cannonVoice();
+      if (fb) { fb.set(on, vol, at); if (!on) { fb.stop(); fb = null; } return; }
+      // from your own cockpit the gun is just ahead of you, under the nose
+      placePan(pan, near ? { x: LIS.x - Math.sin(LIS.yaw), y: LIS.y - 0.5, z: LIS.z - Math.cos(LIS.yaw) } : at, t);
+      const d = at && !near ? Math.hypot(at.x - LIS.x, at.y - LIS.y, at.z - LIS.z) : 0;
+      air.frequency.setTargetAtTime(near ? 18000 : Math.max(700, 18000 * 300 / (300 + d)), t, 0.1);
+      const v = (near ? 0.75 : 1.1) * vol;
+      if (on && !src) {
+        k = near || !one('a10_strafe') ? 'a10_gun' : 'a10_strafe';
+        src = ctx.createBufferSource(); src.buffer = one(k); src.loop = true; src.loopStart = PAD; src.loopEnd = PAD + LOOPS[k];
+        src.playbackRate.value = 0.97 + Math.random() * 0.06; src.connect(lg); src.start(t, PAD);
+        lg.gain.cancelScheduledValues(t); lg.gain.setValueAtTime(0, t); lg.gain.linearRampToValueAtTime(v, t + 0.015);
+      } else if (on) lg.gain.setTargetAtTime(v, t, 0.05);
+      else if (src) {
+        lg.gain.cancelScheduledValues(t); lg.gain.setTargetAtTime(0, t, 0.025); src.stop(t + 0.25); src = null;
+        const e = one(k + '_end'); if (e) play(t, e, v, air);
+      }
+    },
+    stop() { if (dead) return; dead = true; if (fb) fb.stop(); lg.gain.setTargetAtTime(0, ctx.currentTime, 0.05); if (src) try { src.stop(ctx.currentTime + 0.3); } catch {} },
+  };
+}
 // a rotary cannon: a 55 Hz buzz-saw with a crackle on top
-export function cannonVoice() {
+export function cannonVoice(kind) {
   if (!ctx) return null;
+  if (kind === 'a10') return gau8Voice();
   const g = ctx.createGain(); g.gain.value = 0;
   const o = ctx.createOscillator(); o.type = 'square'; o.frequency.value = 55; const of = ctx.createBiquadFilter(); of.type = 'lowpass'; of.frequency.value = 900; o.connect(of); of.connect(g);
   const n = ctx.createBufferSource(); n.buffer = noiseBuf; n.loop = true; const nf = ctx.createBiquadFilter(); nf.type = 'bandpass'; nf.frequency.value = 700; nf.Q.value = 0.8;
