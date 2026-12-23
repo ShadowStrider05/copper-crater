@@ -1,12 +1,20 @@
 // Terrain height data: 7 x 7 km maps (10 x 10 km for Korvan Delta), with mountains round the edge. Pure JS, no three.js.
-// ---------------- maps. The map is picked from the page address (#pass, #coast, #delta) before anything is built.
+// ---------------- maps. The map is picked from the page address (#pass, #coast, #delta), or else the last map played, before anything is built.
 export const MAPS = {
   valley: { name: 'Kessel Valley', blurb: 'Rolling farmland, woods and a river, with a terraced copper mine.' },
   pass: { name: 'Highland Pass', blurb: 'A mountain road climbing through pine forest to a dam, with snow on the peaks.' },
   coast: { name: 'Saltmarsh Coast', blurb: 'Flat hedged fields, canals and a marsh running down to the sea and a harbour.' },
   delta: { name: 'Korvan Delta', blurb: '10 x 10 km border region: a port city where the river fans out into the sea, farmland and towns, and hills with an airfield. Built for Operations.' },
 };
-const pickId = () => { try { const h = location.hash.slice(1); return MAPS[h] ? h : 'valley'; } catch { return 'valley'; } };
+// a map in the address wins (links, joining a match); otherwise the map you last played, saved in this browser; otherwise Kessel Valley
+const LAST_MAP = 'cc-map';
+const pickId = () => {
+  try { const h = location.hash.slice(1); if (MAPS[h]) return h; } catch {}
+  try { const s = globalThis.localStorage?.getItem(LAST_MAP); if (MAPS[s]) return s; } catch {}
+  return 'valley';
+};
+// called once a map has finished building, so a map that fails to load is never the one picked next time
+export function rememberMap() { try { globalThis.localStorage?.setItem(LAST_MAP, MAPID); } catch {} }
 // the map's size and everything else map-specific is set by setMap(); the world can be rebuilt for another map in place
 export let MAPID, MAP, BIG, SX, SZ, X0, Z0, NX, NZ, PLAYX, PLAYZ, PLAY, RIVER_W, CHANNELS, H;
 export const STEP = 5;

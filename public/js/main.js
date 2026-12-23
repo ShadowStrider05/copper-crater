@@ -1,6 +1,6 @@
 // Copper Crater: boot, input, camera, HUD, menus and the main loop.
 import * as THREE from 'three';
-import { generateAsync, heightAt, MAP, MAPS, MAPID, setMap } from './terrain.js';
+import { generateAsync, heightAt, MAP, MAPS, MAPID, setMap, rememberMap } from './terrain.js';
 import { buildLayout, props, TDM } from './layout.js';
 import { scene, sky, followSun, buildTerrain, buildVegetation, buildProps, updateGrass, resetGrass, updateTargets, updateLOD, wind, gfx, sun, disposeWorld } from './world.js';
 import { resetCollide } from './collide.js';
@@ -1403,6 +1403,7 @@ async function loadMap(id, onDone) {
     setMap(id); resetMap();
     try { history.replaceState(null, '', '#' + id); } catch {}
     await buildWorld(say);
+    rememberMap();
     startRange(); placeCamera(0.016); updateLOD(P.x, P.z); updateGrass(P.x, P.z);
     try { renderer.compile(scene, camera); } catch {}
   } catch (e) { reportOnce('loading the map', e); }
@@ -1422,6 +1423,7 @@ function mapStatus() {
 globalThis.__cc = { loadMap: (id, f) => loadMap(id, f), get loading() { return mapLoading; } };
 async function boot(saved) {
   await buildWorld((t, k) => step(t, k));
+  rememberMap();
   makeMe(); initModes(ME); initNet(ME, netUI); startRange();
   GAME.opsNow = opsNow; GAME.afterSpawn = () => equip(ME);
   const opsDo = m => { if (isClient()) { netOps(m); return 'Sent'; } return opsAct(ME, m); };
