@@ -144,7 +144,12 @@ export function initAudio() {
   const ringO2 = ctx.createOscillator(); ringO2.frequency.value = 4718; ringO.connect(ringG); ringO2.connect(ringG); ringG.connect(comp); ringO.start(); ringO2.start();
   earsG.connect(natural); natural.connect(comp);
   earsG.connect(pre); pre.connect(mhp); mhp.connect(mlo); mlo.connect(mpk); mpk.connect(clip); clip.connect(mlp); mlp.connect(mic); mic.connect(comp);
-  comp.connect(ctx.destination); setMicStyle(audio.mic);
+  // the last stage: a fast limiter that holds the peaks under full scale, then a gentle clip for anything it misses,
+  // so a pile of blasts at once gets squeezed instead of breaking up
+  const lim = ctx.createDynamicsCompressor(); lim.threshold.value = -3; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.001; lim.release.value = 0.12;
+  const soft = ctx.createWaveShaper(); const sc = new Float32Array(2049); for (let i = 0; i < sc.length; i++) { const x = i / 1024 - 1, a = Math.abs(x); sc[i] = Math.sign(x) * (a < 0.8 ? a : 0.8 + 0.19 * Math.tanh((a - 0.8) / 0.19)); } soft.curve = sc;
+  comp.connect(lim); lim.connect(soft); soft.connect(ctx.destination); setMicStyle(audio.mic);
+  watchState();
   noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
   const nd = noiseBuf.getChannelData(0); for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
   crackBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.004), ctx.sampleRate);
@@ -219,6 +224,8 @@ let refl = 0.5;
 const tailFade = (d = 0) => refl > 0.72 ? 0 : 0.1 + refl * 1.1 + Math.min(0.4, d / 900);
 export const reflectivity = () => refl;
 export function setListener(x, y, z, yaw, dt) {
+  if (!(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) && Number.isFinite(yaw))) return; // a bad frame: keep the last good place
+  if (ctx && ctx.state !== 'running') audio.kick?.();
   // how fast the listener is moving (a jump of hundreds of metres in a frame is a respawn or a seat change, not speed)
   if (dt > 0.001) {
     let vx = (x - LIS.x) / dt, vy = (y - LIS.y) / dt, vz = (z - LIS.z) / dt;
@@ -271,11 +278,11 @@ function noise(t, dur, freq, q, gain, type = 'bandpass', dest = master, attack =
   const f = ctx.createBiquadFilter(); f.type = type; f.frequency.setValueAtTime(freq, t); f.Q.value = q;
   if (sweepTo) f.frequency.exponentialRampToValueAtTime(sweepTo, t + dur);
   const g = ctx.createGain(); env(g, t, attack, gain, dur);
-  s.connect(f); f.connect(g); g.connect(dest); s.start(t, Math.random()); s.stop(t + dur + attack + 0.05);
+  s.connect(f); f.connect(g); g.connect(dest); s.start(t, Math.random()); s.stop(t + dur + attack + 0.05); track(s, g, t + dur + attack + 0.05);
 }
 function tone(t, dur, f0, f1, gain, type = 'sine', dest = master) {
   const o = ctx.createOscillator(); o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
-  const g = ctx.createGain(); env(g, t, 0.002, gain, dur); o.connect(g); g.connect(dest); o.start(t); o.stop(t + dur + 0.05);
+  const g = ctx.createGain(); env(g, t, 0.002, gain, dur); o.connect(g); g.connect(dest); o.start(t); o.stop(t + dur + 0.05); track(o, g, t + dur + 0.05);
 }
 // play a buffer: direct, plus sends into the tail, the room and the echoes
 function play(t, b, gain, dest, { rate = 1, lp = 0, verb = 0, echo = 0, room = 0, fade = 0 } = {}) {
@@ -284,10 +291,12 @@ function play(t, b, gain, dest, { rate = 1, lp = 0, verb = 0, echo = 0, room = 0
   if (lp) { const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = lp; f.Q.value = 0.6; n.connect(f); n = f; }
   const g = ctx.createGain(); g.gain.value = gain; n.connect(g); g.connect(dest);
   // a recording's own tail cut short where there's nothing to echo off
-  if (fade) { g.gain.setValueAtTime(gain, t + 0.16); g.gain.setTargetAtTime(0.0001, t + 0.16, fade); }
+  // (and stopped once it has faded below hearing, so it doesn't hold a voice)
+  let end = t + b.duration / Math.max(0.05, rate) + 0.05;
+  if (fade) { g.gain.setValueAtTime(gain, t + 0.16); g.gain.setTargetAtTime(0.0001, t + 0.16, fade); const e2 = t + 0.16 + fade * 7; if (e2 < end) end = e2; }
   const sendTo = (node, lvl) => { if (lvl > 0.001) { const sg = ctx.createGain(); sg.gain.value = lvl; n.connect(sg); sg.connect(node); } };
   sendTo(verbIn, verb); sendTo(echoIn, echo); sendTo(roomIn, room);
-  s.start(t);
+  s.start(t); if (fade) s.stop(end); track(s, g, end);
 }
 // where a sound comes from, relative to your head: x right, y up, z back (Web Audio's own axes)
 function localDir(at) {
@@ -335,23 +344,79 @@ function route(n0, opt, head) {
   let n = n0;
   if (dir.fwd < -0.2) { const f = ctx.createBiquadFilter(); f.type = 'highshelf'; f.frequency.value = 3500; f.gain.value = 9 * dir.fwd; n.connect(f); n = f; }
   if (ctx.createPanner && !opt.cheap) {
-    const p = ctx.createPanner(); p.panningModel = 'HRTF'; p.distanceModel = 'linear'; p.rolloffFactor = 0; p.refDistance = 1; p.maxDistance = 1e6;
+    const p = ctx.createPanner(); p.panningModel = wantHrtf ? 'HRTF' : 'equalpower'; if (cur && wantHrtf) cur.pans.push(p); p.distanceModel = 'linear'; p.rolloffFactor = 0; p.refDistance = 1; p.maxDistance = 1e6;
     if (p.positionX) { p.positionX.value = dir.x; p.positionY.value = dir.y; p.positionZ.value = dir.z; } else p.setPosition(dir.x, dir.y, dir.z);
     n.connect(p); p.connect(master);
   } else if (ctx.createStereoPanner) { const pn = ctx.createStereoPanner(); pn.pan.value = dir.x; n.connect(pn); pn.connect(master); }
   else n.connect(master);
   return head;
 }
+// ---------------- the voice budget. A browser mixes sound on one thread, and when a fight asks for more than it can
+// mix in time the whole output stutters and drops out: every positioned sound takes nodes, and head-related (HRTF)
+// panning is the costliest part. So: at most VOICES.max world sounds play at once, only the VOICES.hrtf loudest of them
+// get HRTF panning (the rest a cheap left/right panner), and when the budget is full the quietest sound gives way.
+const VOICES = { max: 32, hrtf: 10 };
+const active = []; let cur = null, wantHrtf = true;
+function track(src, g, end) { if (!cur) return; cur.srcs.push(src); if (g) cur.gains.push(g); if (end > cur.end) cur.end = end; }
+// roughly how loud a sound reaches you (explosions and launches count extra: they're what the fight is about)
+function loudness(name, opt) {
+  let d = opt.dist ?? 0; if (opt.x !== undefined) d = Math.hypot(opt.x - LIS.x, opt.z - LIS.z);
+  switch (name) {
+    case 'boom': return 3 * Math.min(2, 120 * Math.sqrt(opt.big || 1) / (60 + d));
+    case 'rocket': case 'gl': return 2 * Math.min(1, 60 / (60 + d));
+    case 'shot': return Math.min(1, Math.pow(10 / (d + 4), 0.9)) * (opt.loud ?? 1) * 1.4;
+    case 'crack': return Math.min(1.8, 1.3 / Math.pow(Math.max(0.15, opt.miss ?? d ?? 1), 1.1));
+    case 'impact': case 'flesh': return 1.6 / (d + 1);
+    default: return (opt.vol ?? 0.6) * 10 / (10 + d);
+  }
+}
+function admit(name, opt, t) {
+  const now = ctx.currentTime, lvl = loudness(name, opt);
+  for (let i = active.length - 1; i >= 0; i--) if (active[i].end <= now) active.splice(i, 1);
+  if (active.length >= VOICES.max) {
+    let q = null; for (const v of active) if (!q || v.lvl < q.lvl) q = v;
+    if (!q || q.lvl >= lvl) return false; // quieter than everything playing: you wouldn't hear it under the rest
+    steal(q, now);
+  }
+  // HRTF for the loudest few; a quieter one already playing hands its HRTF over and carries on with the cheap panner
+  const hr = active.filter(v => v.hrtf);
+  wantHrtf = lvl > 0.05 && hr.length < VOICES.hrtf;
+  if (!wantHrtf && lvl > 0.05) { let q = null; for (const v of hr) if (!q || v.lvl < q.lvl) q = v; if (q && q.lvl < lvl) { q.hrtf = false; for (const p of q.pans) try { p.panningModel = 'equalpower'; } catch {} wantHrtf = true; } }
+  cur = { lvl, end: t + 0.1, srcs: [], gains: [], pans: [], hrtf: wantHrtf };
+  active.push(cur);
+  return true;
+}
+// a sound giving way: a quick fade (no click), then its sources stop
+function steal(v, now) {
+  const i = active.indexOf(v); if (i >= 0) active.splice(i, 1);
+  for (const g of v.gains) { try { g.gain.cancelScheduledValues(now); g.gain.setTargetAtTime(0, now, 0.012); } catch {} }
+  for (const s of v.srcs) { try { s.stop(now + 0.06); } catch {} }
+}
+let warned = 0; function warnOnce(e) { if (warned++ < 3) console.warn('sound:', e); }
+// a voice that keeps running (an engine, a jet, a rotor) must never stop the game if it's handed a bad number
+function safe(o) { for (const k of Object.keys(o)) if (typeof o[k] === 'function') { const f = o[k]; o[k] = function (...a) { try { return f.apply(this, a); } catch (e) { warnOnce(e); } }; } return o; }
+// browsers can suspend or interrupt sound (another tab, a call, a device change): pick it back up
+let resumeT = 0;
+function watchState() {
+  const kick = () => { if (ctx && ctx.state !== 'running' && ctx.state !== 'closed' && !(globalThis.document?.hidden)) { const now = Date.now(); if (now - resumeT > 1500) { resumeT = now; ctx.resume().catch(() => {}); } } };
+  ctx.onstatechange = kick; globalThis.document?.addEventListener?.('visibilitychange', kick); audio.kick = kick;
+}
 const pick = k => { const a = samples[k]; return a && a.length ? a[(Math.random() * a.length) | 0] : null; };
 const vari = () => (Math.random() * 3) | 0;
 
 export function sfx(name, opt = {}) {
   if (!ctx) return;
-  if (opt.vol !== undefined && opt.vol <= 0.01) return;
-  const t = ctx.currentTime + (opt.delay || 0);
+  try { sfxIn(name, opt); } catch (e) { warnOnce(e); } finally { cur = null; wantHrtf = true; }
+}
+function sfxIn(name, opt) {
+  if (opt.vol !== undefined && !(opt.vol > 0.01)) return;
+  if (!Number.isFinite(opt.delay || 0) || (opt.at && !(Number.isFinite(opt.at.x) && Number.isFinite(opt.at.z))) || (opt.x !== undefined && !(Number.isFinite(opt.x) && Number.isFinite(opt.z)))) return;
+  const t = ctx.currentTime + Math.max(0, opt.delay || 0);
   // a world position gives distance and direction for free
   if (opt.at && opt.dist === undefined && !opt.near) opt.dist = Math.hypot(opt.at.x - LIS.x, opt.at.z - LIS.z);
   if (opt.at && OCC.has(name)) opt.occ = true;
+  // sounds out in the world share a fixed number of voices: when they're all busy, a quiet one gives way to a louder one
+  if (opt.at || opt.x !== undefined) { if (!admit(name, opt, t)) return; }
   const out = (opt.vol !== undefined || opt.pan !== undefined || opt.at) ? bus(opt) : master;
   switch (name) {
     case 'shot': {
@@ -529,7 +594,7 @@ export function engineVoice() {
   const send = ctx.createGain(); send.gain.value = 0.15; g.connect(send); send.connect(echoIn);
   for (const o of [o1, o2, o3]) o.start(); rs.start();
   let dead = false;
-  return {
+  return safe({
     update(rpm01, load, speed, vol, at) {
       if (dead) return;
       const t = ctx.currentTime, hz = 26 + rpm01 * 95;
@@ -537,14 +602,16 @@ export function engineVoice() {
       f.frequency.setTargetAtTime(220 + load * 700 + rpm01 * 500, t, 0.08);
       g.gain.setTargetAtTime(vol * (0.07 + load * 0.07 + rpm01 * 0.05), t, 0.08);
       rg.gain.setTargetAtTime(vol * Math.min(0.12, speed * 0.006), t, 0.1);
-      if (pan && at) { const d = localDir(at); if (pan.positionX) { pan.positionX.setTargetAtTime(d.x, t, 0.05); pan.positionY.setTargetAtTime(d.y, t, 0.05); pan.positionZ.setTargetAtTime(d.z, t, 0.05); } else pan.setPosition(d.x, d.y, d.z); }
+      if (pan && at) { const d = localDir(at); hrtfFor(pan, d.d * 4); if (pan.positionX) { pan.positionX.setTargetAtTime(d.x, t, 0.05); pan.positionY.setTargetAtTime(d.y, t, 0.05); pan.positionZ.setTargetAtTime(d.z, t, 0.05); } else pan.setPosition(d.x, d.y, d.z); }
     },
     stop() { if (dead) return; dead = true; const t = ctx.currentTime; g.gain.setTargetAtTime(0, t, 0.1); rg.gain.setTargetAtTime(0, t, 0.1); setTimeout(() => { for (const o of [o1, o2, o3, rs]) try { o.stop(); } catch {} }, 600); },
-  };
+  });
 }
 // a jet engine: turbine whine over a broad roar; afterburner adds a deep rumble and a crackle. Positioned like the 4x4's engine.
+// an engine far off doesn't need head-related panning (it's the costly kind): left/right is enough out there
+function hrtfFor(pan, d) { const m = d < 250 ? 'HRTF' : d > 320 ? 'equalpower' : pan.panningModel; if (pan.panningModel !== m) pan.panningModel = m; }
 function panned(g) { if (!ctx.createPanner) { g.connect(master); return null; } const pan = ctx.createPanner(); pan.panningModel = 'HRTF'; pan.distanceModel = 'linear'; pan.rolloffFactor = 0; g.connect(pan); pan.connect(master); return pan; }
-function placePan(pan, at, t) { if (!pan || !at) return; const d = localDir(at); if (pan.positionX) { pan.positionX.setTargetAtTime(d.x, t, 0.05); pan.positionY.setTargetAtTime(d.y, t, 0.05); pan.positionZ.setTargetAtTime(d.z, t, 0.05); } else pan.setPosition(d.x, d.y, d.z); }
+function placePan(pan, at, t) { if (!pan || !at) return; const d = localDir(at); hrtfFor(pan, d.d); if (pan.positionX) { pan.positionX.setTargetAtTime(d.x, t, 0.05); pan.positionY.setTargetAtTime(d.y, t, 0.05); pan.positionZ.setTargetAtTime(d.z, t, 0.05); } else pan.setPosition(d.x, d.y, d.z); }
 // the camera is in the cockpit (the engine heard through the airframe) or outside it (the chase view)
 export const jetEars = { cockpit: true };
 const C_AIR = 343;
@@ -589,7 +656,7 @@ export function jetVoice(kind = 'f35', cold = false) {
   let wake = cold ? 0 : 1; // 0..1 through an A-10 engine start
   // where the jet has been: sound left it a moment ago, so you hear it where it was, not where it is
   const hist = []; let dead = false, lastT = ctx.currentTime, spool = 0, burner = 0, abWas = false, wasInside = null;
-  return {
+  return safe({
     // rpm 0..1, ab 0/1, vol (before distance), at = where the jet is, inside = you're in its cockpit,
     // info = { vx, vy, vz (velocity), fx, fy, fz (nose direction), sp (airspeed), me (it's your own jet) }
     update(rpm, ab, vol, at, inside, info) {
@@ -653,7 +720,7 @@ export function jetVoice(kind = 'f35', cold = false) {
       }
       g.gain.setTargetAtTime(0, t, 0.3); setTimeout(() => { for (const o of [wh, rs, lo, cs, as, ...rec.map(r => r.src)]) try { o.stop(); } catch {} }, 1500);
     },
-  };
+  });
 }
 // ---------- the MV-22B Osprey, made up from what makes its sound (no recording we could use; see README):
 // two 11.6 m three-bladed proprotors at 397 rpm in a hover (a deep beat of about 20 blade passes a second, each one
@@ -697,7 +764,7 @@ export function ospreyVoice() {
   const pan = panned(air); const send = ctx.createGain(); send.gain.value = 0.25; air.connect(send); send.connect(echoIn);
   for (const o of [hs, am, t1, t2, gb, rs]) o.start(ctx.currentTime, o.buffer ? Math.random() : 0);
   let dead = false, last = ctx.currentTime, spool = 0, wasIn = null;
-  return {
+  return safe({
     real: true,
     // rpm 0..1, coll 0..1 (power), nac (degrees, 90 up), at = where it is, inside = you're in it,
     // info = { vx, vy, vz (velocity), fx, fy, fz (nose), sp, me }
@@ -723,7 +790,7 @@ export function ospreyVoice() {
       if (inside) placePan(pan, { x: LIS.x + Math.sin(LIS.yaw) * -1, y: LIS.y, z: LIS.z - Math.cos(LIS.yaw) }, t); else placePan(pan, at, t);
     },
     stop() { if (dead) return; dead = true; const t = ctx.currentTime; g.gain.setTargetAtTime(0, t, 0.5); setTimeout(() => { for (const o of [hs, am, t1, t2, gb, rs, ...rot.map(r => r.src)]) try { o.stop(); } catch {} }, 3000); },
-  };
+  });
 }
 // the A-10's GAU-8: a recorded burst, looped while the trigger is held, then the burst's own end.
 // From your own cockpit you hear the close recording; anyone else hears the strafing run, dulled by distance.
@@ -732,7 +799,7 @@ function gau8Voice() {
   const lg = ctx.createGain(); lg.gain.value = 0; lg.connect(air);
   const pan = panned(air); const send = ctx.createGain(); send.gain.value = 0.3; air.connect(send); send.connect(echoIn);
   let src = null, k = null, fb = null, dead = false;
-  return {
+  return safe({
     set(on, vol, at, near) {
       if (dead) return; const t = ctx.currentTime;
       // the recordings haven't loaded yet: the made-up cannon stands in
@@ -755,7 +822,7 @@ function gau8Voice() {
       }
     },
     stop() { if (dead) return; dead = true; if (fb) fb.stop(); lg.gain.setTargetAtTime(0, ctx.currentTime, 0.05); if (src) try { src.stop(ctx.currentTime + 0.3); } catch {} },
-  };
+  });
 }
 // a rotary cannon: a 55 Hz buzz-saw with a crackle on top
 export function cannonVoice(kind) {
@@ -769,7 +836,7 @@ export function cannonVoice(kind) {
   const pan = panned(g); const send = ctx.createGain(); send.gain.value = 0.35; g.connect(send); send.connect(echoIn);
   o.start(); n.start(); lfo.start();
   let dead = false;
-  return {
+  return safe({
     set(on, vol, at) {
       if (dead) return; const t = ctx.currentTime, b = one('cannon_shot');
       g.gain.setTargetAtTime(on ? (b ? 0.12 : 0.35) * vol : 0, t, on ? 0.01 : 0.05); placePan(pan, at, t);
@@ -777,7 +844,7 @@ export function cannonVoice(kind) {
       else this.next = 0;
     },
     stop() { if (dead) return; dead = true; g.gain.setTargetAtTime(0, ctx.currentTime, 0.05); setTimeout(() => { for (const x of [o, n, lfo]) try { x.stop(); } catch {} }, 600); },
-  };
+  });
 }
 export const listenerPos = () => LIS;
 export const hasSound = k => !!one(k);
@@ -813,7 +880,8 @@ export function setMicStyle(on) { audio.mic = !!on; if (!ctx || !mic) return; co
 export function setEars(muffle, ring, dead = false) {
   if (!ctx || !earsLP) return;
   const t = ctx.currentTime, m = Math.max(0, Math.min(1, muffle));
-  earsLP.frequency.setTargetAtTime(dead ? 200 : 20000 * Math.pow(1 - m, 2.2) + 280, t, 0.05);
-  earsG.gain.setTargetAtTime(dead ? 0 : 1 - m * 0.82, t, dead ? 0.12 : 0.05);
+  // a blast dulls your hearing and makes it ring, but you still hear the fight (it used to drop to near silence)
+  earsLP.frequency.setTargetAtTime(dead ? 200 : 20000 * Math.pow(1 - m, 2.2) + 700, t, 0.05);
+  earsG.gain.setTargetAtTime(dead ? 0 : 1 - m * 0.45, t, dead ? 0.12 : 0.05);
   ringG.gain.setTargetAtTime(dead ? 0 : Math.max(0, Math.min(1, ring)) * 0.05, t, 0.08);
 }
