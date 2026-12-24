@@ -764,18 +764,18 @@ function buildBridges() {
 }
 
 // ---------- vegetation: dense woods with brushy edges, open fields between
-const forest = (x, z) => fbm(x * 0.0024 + 40, z * 0.0024 - 12, 4) + fbm(x * 0.012, z * 0.012, 2) * 0.25;
+export const forest = (x, z) => fbm(x * 0.0024 + 40, z * 0.0024 - 12, 4) + fbm(x * 0.012, z * 0.012, 2) * 0.25;
 function treeOk(x, z, h) {
   return h > WATER + 1.2 && riverDist(x, z) > 16 && !inCrater(x, z) && !onLane(x, z, 26) && !isClear(x, z, 3) && roadDist(x, z) > 2 && normalAt(x, z).y > 0.74 && !paved(x, z) && !(HUGE && townEdge(x, z) > -40);
 }
 function growForests(r) {
   const LX = PLAYX + 220, LZ = PLAYZ + 220;
   const conifer = MAPID === 'pass' ? 0.6 : MAPID === 'coast' ? -0.45 : MAPID === 'delta' ? -0.25 : 0;
-  for (let k = 0; k < (HUGE ? 9000000 : BIG ? 4200000 : 2600000) && trees.length < (HUGE ? 300000 : BIG ? 230000 : 190000); k++) {
+  for (let k = 0; k < (HUGE ? 9000000 : BIG ? 4200000 : 2600000) && trees.length < (HUGE ? 300000 : BIG ? 280000 : MAPID === 'pass' ? 340000 : 260000); k++) {
     const x = (r() * 2 - 1) * LX, z = (r() * 2 - 1) * LZ, f = forest(x, z);
     const edge = Math.abs(x) > PLAYX - 20 || Math.abs(z) > PLAYZ - 20;
     // (the 20 km map has fewer, thicker woods, so its trees don't spread thin over the whole map)
-    const dens = HUGE ? (edge ? 0.3 : f > 0.27 ? 0.97 : f > 0.2 ? 0.45 : f > 0.12 ? 0.05 : 0.003) : edge ? 0.5 : f > 0.2 ? 0.95 : f > 0.12 ? 0.45 : f > 0.05 ? 0.08 : 0.006;
+    const dens = HUGE ? (edge ? 0.3 : f > 0.27 ? 0.97 : f > 0.2 ? 0.45 : f > 0.12 ? 0.05 : 0.003) : MAPID === 'pass' ? (edge ? 0.6 : f > 0.1 ? 0.97 : f > 0.02 ? 0.6 : f > -0.06 ? 0.12 : 0.01) : edge ? 0.5 : f > 0.2 ? 0.95 : f > 0.12 ? 0.45 : f > 0.05 ? 0.08 : 0.006; // (Highland Pass: mountain forest over most of it)
     if (r() > dens) continue;
     const h = heightAt(x, z); if (!treeOk(x, z, h)) continue;
     const pine = fbm(x * 0.006, z * 0.006, 2) + (h > 40 ? 0.35 : 0) + conifer > -0.05;

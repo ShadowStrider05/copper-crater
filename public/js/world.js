@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { H, NX, NZ, STEP, X0, Z0, SX, SZ, WATER, heightAt, normalAt, riverDist, inCrater, onLane, fbm, rng, PLAYX, PLAYZ, CRATER, roadDist, MAPID, grassCover, HUGE, paved } from './terrain.js';
-import { trees, bushes, rocks, props, targets, signs } from './layout.js';
+import { trees, bushes, rocks, props, targets, signs, forest } from './layout.js';
 import { buildRealVeg, updateRealVeg, disposeRealVeg } from './realveg.js';
 import { buildCityDraw, updateCity, disposeCity } from './citydraw.js';
 import { STREAM } from './terrain.js';
@@ -114,7 +114,7 @@ export function buildEnvironment(renderer, on = true) {
 sky.frustumCulled = false; sky.renderOrder = -1; scene.add(sky);
 
 // ---------- terrain colours
-const COL = { grass: C(0x6d7d3a), grass2: C(0x8a8a45), dry: C(0x9a8f58), dirt: C(0x806a4a), mud: C(0x5f4f3a), sand: C(0xb4a273), rock: C(0x857d70), rock2: C(0x6b665e), copper: C(0xa8603a), copper2: C(0x7a5a46), gravel: C(0xa49c88), road: C(0x8c7c62), snow: C(0xb9b4a6), reed: C(0x6f7440), asph: C(0x4a4a48) };
+const COL = { grass: C(0x6d7d3a), wood: C(0x2c3b22), needles: C(0x3e3426), grass2: C(0x8a8a45), dry: C(0x9a8f58), dirt: C(0x806a4a), mud: C(0x5f4f3a), sand: C(0xb4a273), rock: C(0x857d70), rock2: C(0x6b665e), copper: C(0xa8603a), copper2: C(0x7a5a46), gravel: C(0xa49c88), road: C(0x8c7c62), snow: C(0xb9b4a6), reed: C(0x6f7440), asph: C(0x4a4a48) };
 const _c2 = new THREE.Color();
 export function groundColor(x, z, h, ny, out) {
   const n1 = fbm(x * 0.02, z * 0.02, 2), n2 = fbm(x * 0.004 + 30, z * 0.004, 2);
@@ -122,6 +122,8 @@ export function groundColor(x, z, h, ny, out) {
   const rd = riverDist(x, z);
   if (rd < 30) out.lerp(COL.dirt, (1 - rd / 30) * 0.6);
   if (h < WATER + 0.9) out.copy(COL.sand).lerp(COL.mud, Math.min(1, Math.max(0, (WATER + 0.3 - h) * 0.7)));
+  // the floor of the woods: dark, needles and moss (and from far off, where the trees aren't drawn, a wooded slope)
+  if (!HUGE && h > WATER + 1.2 && ny > 0.74) { const f = forest(x, z); const f0 = MAPID === 'pass' ? 0.02 : 0.1; if (f > f0) { out.lerp(_c2.copy(COL.wood).lerp(COL.needles, Math.max(0, n1) * 0.6), Math.min(0.85, (f - f0) * 5)); } }
   if (ny < 0.86) out.lerp(COL.rock, Math.min(1, (0.86 - ny) * 6));
   if (ny < 0.7) out.lerp(COL.rock2, 0.6);
   const cr = Math.hypot(x - CRATER.x, z - CRATER.z);
@@ -237,14 +239,18 @@ function trunk(r0, r1, h, col, seg = 7) { const g = colored(new THREE.CylinderGe
 function branch(len, r, y, ay, tilt, col) { const g = colored(new THREE.CylinderGeometry(r * 0.5, r, len, 5).translate(0, len / 2, 0), col); g.rotateZ(tilt); g.rotateY(ay); g.translate(0, y, 0); return g; }
 function blob(r, x, y, z, col, seed, sq = 0.85) { return colored(jitter(new THREE.IcosahedronGeometry(r, 1), r * 0.28, seed).scale(1, sq, 1).translate(x, y, z), col); }
 const GEO = {
-  pine: () => { const p = [trunk(0.27, 0.09, 8.5, 0x5a4330)];
-    [[2.5, 2.2, 2.4], [2.2, 2.2, 3.6], [1.9, 2.0, 4.7], [1.55, 1.9, 5.8], [1.2, 1.7, 6.8], [0.85, 1.5, 7.7], [0.45, 1.3, 8.5]].forEach(([r, h, y], i) =>
-      p.push(colored(jitter(new THREE.ConeGeometry(r, h, 9, 1).translate(0, y, 0), 0.3, 11 + i), [0x34502e, 0x3b5732, 0x415f36, 0x46653a, 0x4b6b3d, 0x527242, 0x5a7a46][i])));
-    return mergeGeometries(p); },
-  spruce: () => { const p = [trunk(0.24, 0.08, 9.5, 0x4e3a2a)];
-    for (let i = 0; i < 9; i++) { const y = 1.6 + i * 0.95, r = 1.75 * (1 - i / 10) + 0.2; p.push(colored(jitter(new THREE.ConeGeometry(r, 1.6, 8, 1).translate(0, y, 0), 0.22, 30 + i), i % 2 ? 0x2c4630 : 0x324e34)); }
-    return mergeGeometries(p); },
-  pineLo: () => mergeGeometries([colored(new THREE.CylinderGeometry(0.2, 0.25, 2, 4).translate(0, 1, 0), 0x5a4330), colored(new THREE.ConeGeometry(2.2, 7.4, 6, 1).translate(0, 5, 0), 0x3f5a36)]),
+  // a mountain pine: a tall bare trunk, then ragged, drooping tiers of branches that thin out towards the top
+  pine: () => { const p = [trunk(0.34, 0.08, 15.5, 0x5a4330)], N = 12;
+    for (let i = 0; i < N; i++) { const t = i / (N - 1), y = 5.2 + t * 9.8, r = 2.5 * (1 - t) ** 0.85 + 0.35, h = 2.6 - t * 1.2;
+      const g = jitter(new THREE.ConeGeometry(r, h, 7, 2).rotateY(i * 1.3).translate(0, y, 0), r * 0.32, 11 + i);
+      p.push(colored(g, [0x2f4a2b, 0x34502e, 0x3a5631, 0x3f5c34, 0x456338, 0x4a693b][Math.min(5, Math.floor(t * 6))])); }
+    return mergeGeometries(p.map(g => g.toNonIndexed ? (g.index ? g.toNonIndexed() : g) : g)); },
+  // a spruce: branches nearly to the ground, dense, narrow and dark, with a spire
+  spruce: () => { const p = [trunk(0.3, 0.07, 17, 0x4e3a2a)], N = 15;
+    for (let i = 0; i < N; i++) { const t = i / (N - 1), y = 1.8 + t * 14.6, r = 2.2 * (1 - t) ** 0.95 + 0.18, h = 2.0 - t * 0.8;
+      p.push(colored(jitter(new THREE.ConeGeometry(r, h, 8, 1).rotateY(i * 0.9).translate(0, y, 0), r * 0.25, 30 + i), i % 2 ? 0x26402b : 0x2d4a30)); }
+    return mergeGeometries(p.map(g => g.index ? g.toNonIndexed() : g)); },
+  pineLo: () => mergeGeometries([colored(new THREE.CylinderGeometry(0.2, 0.3, 4, 4).translate(0, 2, 0), 0x5a4330), colored(new THREE.ConeGeometry(2.4, 13, 6, 1).translate(0, 9.5, 0), 0x34502f)]),
   broad: () => mergeGeometries([trunk(0.34, 0.2, 4.2, 0x5e4a36),
     branch(2.2, 0.13, 3.0, 0.4, 0.75, 0x5e4a36), branch(2.0, 0.12, 3.4, 2.6, 0.8, 0x5e4a36), branch(1.8, 0.11, 3.2, 4.6, 0.7, 0x5e4a36),
     blob(2.1, 0, 5.4, 0, 0x5a7636, 3), blob(1.6, 1.6, 4.9, 0.6, 0x67833e, 4), blob(1.5, -1.5, 5.0, -0.6, 0x52702f, 5),
