@@ -119,7 +119,7 @@ function drawDecals(g, ox, oy) {
   const tape = (bg, txt, col) => (w, h) => { g.fillStyle = bg; g.fillRect(0, 0, w, h); g.fillStyle = col; g.font = `bold ${h * 0.62 | 0}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(txt, w / 2, h / 2 + 3); border(w, h, '#2a261e', 5); };
   R('usTape', tape('#a39672', 'U.S. ARMY', '#1d1b17'));
   R('usName', tape('#a39672', 'PSYCHO', '#1d1b17'));
-  R('caTape', tape('#5e6543', 'CANADA', '#14160f'));
+  R('caTape', tape('#5e6543', 'OPERA', '#14160f'));
 }
 let atlasTex = null, tileCanvas = null;
 function atlas(doc = globalThis.document) {
