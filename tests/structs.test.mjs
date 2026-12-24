@@ -28,8 +28,8 @@ const alive = b => b.cells.filter(c => c.alive).length;
 test('a block stands when cut up, takes a rocket hole, and comes down when its ground floor is blown out', () => {
   S.clearStructs();
   const x = 300, z = 300, { b, g } = block(x, z), n0 = C.boxes.length;
-  // a grenade against concrete does nothing
-  assert.equal(S.structBlast(x - 3, g + 1.2, z - 4.2, 10, 175, 'frag', true), null);
+  // a grenade against concrete chips it but breaks nothing
+  assert.ok(!(S.structBlast(x - 3, g + 1.2, z - 4.2, 10, 175, 'frag', true) || []).some(o => o.killed.length));
   // an RPG into the middle storey: a hole, nothing else falls
   const r = S.structBlast(x - 3, g + 4.5, z - 4.16, 15, 260, 'heat');
   assert.ok(r[0].killed.length >= 1 && r[0].killed.length <= 8, `rpg killed ${r[0].killed.length}`);
@@ -59,10 +59,12 @@ test('a block stands when cut up, takes a rocket hole, and comes down when its g
   assert.equal(b.cells.map(c => +c.alive).join(''), snap);
 });
 
-test('blast strength: bombs reach further than rockets, a hand grenade barely scratches', () => {
-  const rpg = S.structPower(15, 260, 'heat'), bomb = S.structPower(56, 420, 'rocket'), nade = S.structPower(10, 175, 'frag', true);
-  assert.ok(bomb.rs > rpg.rs * 3 && bomb.s > rpg.s);
-  assert.ok(nade.s < 60);
+test('blast strength: bombs and missiles reach much further than rockets, a hand grenade only splinters wood', () => {
+  const rpg = S.structPower(15, 260, 'heat'), bomb = S.structPower(56, 420, 'rocket', false, S.heavyOf('GBU-12')), agm = S.structPower(24, 520, 'rocket', false, S.heavyOf('AGM-65')), nade = S.structPower(10, 175, 'frag', true);
+  assert.equal(S.heavyOf('Mk-82'), 'bomb'); assert.equal(S.heavyOf('Hydra 70'), 'missile'); assert.equal(S.heavyOf('RPG-7'), null); assert.equal(S.heavyOf('Artillery'), null);
+  assert.ok(bomb.rs > rpg.rs * 6 && bomb.s > rpg.s * 4);
+  assert.ok(agm.rs > rpg.rs * 2 && agm.s > rpg.s * 2);
+  assert.ok(nade.s * 1.3 > 70 && nade.s < 150); // more than a wooden piece holds, less than concrete
 });
 
 test('with buildings set to "can\'t be damaged", nothing breaks and nothing is recorded', () => {

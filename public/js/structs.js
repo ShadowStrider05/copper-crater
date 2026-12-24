@@ -52,18 +52,24 @@ const TAKE = { concrete: 1, wood: 1.3, steel: 0.8, sand: 0.6, hay: 2, rock: 0.35
 
 // ---------- blasts: the strength and reach against structures, from the blast that hurts people
 // R, D: the blast's radius and damage against people; kind: frag | gl | rocket | heat | tbx; hand: a hand grenade
-export function structPower(R, D, kind, hand) {
-  if (hand) return { rs: 0.9, s: 45 };
-  const rs = Math.max(0.5, 0.15 * R) * (kind === 'heat' ? 0.85 : 1);
+// heavy: 'bomb' (GBU, Mk-82, cluster bomblets) or 'missile' (AGM-65, Hydra, APKWS, AIM-9/120, SAM): they take far more down
+export function structPower(R, D, kind, hand, heavy) {
+  // a hand grenade: enough to splinter wood and wreck hay, a scorch and a chip on concrete
+  if (hand) return { rs: 1.6, s: 70 };
+  let rs = Math.max(0.5, 0.15 * R) * (kind === 'heat' ? 0.85 : 1);
   const mul = kind === 'heat' ? 1.3 : kind === 'tbx' ? 1.2 : kind === 'frag' ? 0.8 : kind === 'gl' ? 0.9 : 1;
   // the biggest blasts (bombs, a full ammo truck) bring down whole buildings
-  return { rs, s: D * mul * (1 + Math.min(0.8, Math.max(0, (R - 20) / 40))) };
+  let s = D * mul * (1 + Math.min(0.8, Math.max(0, (R - 20) / 40)));
+  if (heavy === 'bomb') { rs *= 2.2; s *= 2.5; } else if (heavy === 'missile') { rs *= 1.8; s *= 2; }
+  return { rs, s };
 }
+// which weapons count as bombs and missiles, by the name the blast carries
+export const heavyOf = name => /GBU|Mk-?82|CBU|bomb/i.test(name || '') ? 'bomb' : /AGM|Maverick|Hydra|APKWS|AIM|SAM|missile/i.test(name || '') ? 'missile' : null;
 const r2 = v => Math.round(v * 100) / 100, r1 = v => Math.round(v * 10) / 10;
 // the host (or an offline game) calls this for every blast; returns what changed, or null
-export function structBlast(x, y, z, R, D, kind, hand) {
+export function structBlast(x, y, z, R, D, kind, hand, wname) {
   if (!SOPT.on) return null;
-  const { rs, s } = structPower(R, D, kind, hand);
+  const { rs, s } = structPower(R, D, kind, hand, heavyOf(wname));
   if (s < 5) return null;
   const e = [r2(x), r2(y), r2(z), r1(rs), r1(s)];
   if (!anyNear(e)) return null;

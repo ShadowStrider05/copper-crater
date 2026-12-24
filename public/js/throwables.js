@@ -68,7 +68,7 @@ function blast(n) {
   if (kind === 'tbx') { for (let k = 0; k < 3; k++) explosionFx(x + (Math.random() - .5) * 6, y + 1 + Math.random() * 2, z + (Math.random() - .5) * 6, 1.6); }
   VEH.blast?.(x, y, z, R, D, n.owner, n.kind || 'frag', n.hitVeh || null, W);
   // buildings: walls and floors break (the host decides; joiners get the result)
-  if (!NETF.client) { crushBy = { owner: n.owner, wname: n.wname }; structBlast(x, y, z, R, D, kind, handFrag); }
+  if (!NETF.client) { crushBy = { owner: n.owner, wname: n.wname }; structBlast(x, y, z, R, D, kind, handFrag, n.wname); }
   blastBodies(x, y, z, Math.min(R, 14), D, L || 4);
   if (handFrag) { fragGrenade(n, x, y, z, room); thooks.onBlast?.(x, y, z, 8, n.owner); return; }
   for (const a of actors) {
