@@ -109,6 +109,12 @@ function roster(teamSize, skill, hostTeam = 'A') {
 }
 function spawnAI(a, x, z, yaw) { if (a.remote) { spawnActor(a, x, z, yaw); return; } spawnActor(a, x, z, yaw); a.ammo.forEach(m => m.reserve *= 2); a.ai.reset(); }
 
+// ---------------- campaign (Harrow Reach): you start at the headquarters, Fort Albion, with vehicles beside it
+export function startCamp() {
+  resetWorld(); GAME.mode = 'camp'; GAME.state = 'play'; GAME.clock = 0; player.team = 'A'; player.lives = Infinity;
+  respawnAt(SPAWN.x, SPAWN.z, SPAWN.yaw);
+  if (!NETF.client) for (let k = 0; k < 3; k++) { const s = vehicleSpot(SPAWN.x + 14 + k * 6, SPAWN.z + 14, 20, k === 2 ? 4.2 : 3); spawnVehicle('A', s.x, s.z, SPAWN.yaw, k === 2 ? 'truck' : 'ranger'); }
+}
 // ---------------- range
 export function startRange() { resetWorld(); GAME.mode = 'range'; player.team = 'A'; respawnAt(SPAWN.x, SPAWN.z, SPAWN.yaw); if (!NETF.client) { const s = vehicleSpot(SPAWN.x + 14, SPAWN.z + 14, 20); spawnVehicle('A', s.x, s.z, SPAWN.yaw); const t = vehicleSpot(SPAWN.x - 16, SPAWN.z + 16, 24, 4.2); spawnVehicle('A', t.x, t.z, SPAWN.yaw, 'truck'); } }
 // one vehicle for each side at the start of every match, near where that side starts
@@ -382,7 +388,7 @@ export function updateMode(dt) {
   replaceVehicles(dt); updateCrates(dt);
   for (const f of GAME.feed) f.t -= dt;
   while (GAME.feed.length && GAME.feed[GAME.feed.length - 1].t <= 0) GAME.feed.pop();
-  if (GAME.mode === 'range') { if (!player.alive && (GAME.respawnT -= dt) <= 0) respawnPlayer(); return; }
+  if (GAME.mode === 'range' || GAME.mode === 'camp') { if (!player.alive && (GAME.respawnT -= dt) <= 0) respawnPlayer(); return; }
   if (GAME.state !== 'play') return;
   GAME.clock += dt;
   if (!player.alive) GAME.respawnT -= dt;

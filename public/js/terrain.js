@@ -1,4 +1,7 @@
 // Terrain height data: 7 x 7 km maps (10 x 10 km for Korvan Delta), with mountains round the edge. Pure JS, no three.js.
+// Harrow Reach (the campaign's 60 km world) is different: its land comes from reach.js and is streamed in tiles around
+// the players by stream.js, so heightAt() asks the stream there instead of one big height grid.
+import { initWorld, riverDistW, inSeaW, townEdgeW, RIVERS, worldHeight } from './reach.js';
 // ---------------- maps. The map is picked from the page address (#pass, #coast, #delta), or else the last map played, before anything is built.
 export const MAPS = {
   valley: { name: 'Kessel Valley', blurb: 'Rolling farmland, woods and a river, with a terraced copper mine.' },
@@ -6,9 +9,12 @@ export const MAPS = {
   coast: { name: 'Saltmarsh Coast', blurb: 'Flat hedged fields, canals and a marsh running down to the sea and a harbour.' },
   delta: { name: 'Korvan Delta', blurb: '10 x 10 km border region: a port city where the river fans out into the sea, farmland and towns, and hills with an airfield. Built for Operations.' },
   basin: { name: 'Calder Basin', blurb: '20 x 20 km valley with the city of Calder in the middle: about 3 km of streets and multi-storey buildings on both banks of a river, villages, farms, forest and hills, an airstrip for each side. Operations only.', ops: true },
+  reach: { name: 'Harrow Reach', blurb: 'The campaign\'s world: one 60 x 60 km map with nine cities, 34 towns and 84 villages, three rivers, lakes, a coast and mountains, streamed in around you. Campaign only, made for the WildHavenGames launcher on PC.', camp: true },
 };
+// the campaign's map: only the campaign is played there
+export const campOnly = id => !!MAPS[id]?.camp;
 // maps that only Operations can be played on
-export const opsOnly = id => !!MAPS[id]?.ops;
+export const opsOnly = id => !!MAPS[id]?.ops || !!MAPS[id]?.camp;
 // a map in the address wins (links, joining a match); otherwise the map you last played, saved in this browser; otherwise Kessel Valley
 const LAST_MAP = 'cc-map';
 const pickId = () => {
@@ -20,7 +26,10 @@ const pickId = () => {
 export function rememberMap() { try { globalThis.localStorage?.setItem(LAST_MAP, MAPID); } catch {} }
 // the map's size and everything else map-specific is set by setMap(); the world can be rebuilt for another map in place
 export let MAPID, MAP, BIG, HUGE, SX, SZ, X0, Z0, NX, NZ, PLAYX, PLAYZ, PLAY, RIVER_W, CHANNELS, H;
-export let STEP = 5; // metres between height samples (10 on the 20 km map)
+export let STEP = 5; // metres between height samples (10 on the 20 km map; on Harrow Reach H is only the far-off 32 m grid)
+// streaming (Harrow Reach): heightAt() asks the stream for the close-up tiles, which falls back to the 32 m grid
+export let STREAM = false;
+export const STREAMH = { get: null, coarse: null };
 export const WATER = 0;
 
 export const SITES = {};
@@ -50,6 +59,14 @@ if (MAPID === 'valley') {
     dspawn: [{ x: -2180, z: 200 }, { x: -1230, z: 380 }, { x: -230, z: 160 }, { x: 760, z: 320 }, { x: 1680, z: 420 }, { x: 2790, z: 40 }],
     tdm: { zone: { x0: -700, x1: -170, z0: -140, z1: 330 }, A: { x: -660, z: 260 }, B: { x: -210, z: -90 } },
   });
+} else if (MAPID === 'reach') {
+  // the campaign fills these in from the war (where each side holds); a placeholder until then
+  CRATER.x = 99999; CRATER.r = 0;
+  const W = initWorld(), P = W.bases.P || { x: -20000, z: -19000 }, E = W.bases.E || { x: 20000, z: 3000 };
+  Object.assign(RANGE, { x0: P.x - 12, x1: P.x + 868, z: P.z + 26 }); // (no range here: this only places the start, inside the HQ)
+  const points = W.cities.slice(0, 6).map(c => ({ x: c.x, z: c.z, n: c.n, r: 200, kind: 'city' }));
+  Object.assign(SITES, { start: { x: P.x, z: P.z }, points, dspawn: points.map(q => ({ x: q.x + 300, z: q.z })), ops: [], defHQ: { x: E.x, z: E.z },
+    tdm: { zone: { x0: P.x - 260, x1: P.x + 260, z0: P.z - 230, z1: P.z + 230 }, A: { x: P.x - 240, z: P.z }, B: { x: P.x + 240, z: P.z } } });
 } else if (MAPID === 'basin') {
   CRATER.x = 99999; CRATER.r = 0;
   Object.assign(RANGE, { x0: -8000, x1: -7120, z: -6900 });
@@ -160,6 +177,7 @@ const brOff = x => 1300 * smooth(SPLIT, -4300, x);
 function chDist(c, x, z) { const z0 = c.z(x), dz = (c.z(x + 1) - c.z(x - 1)) / 2; return Math.abs(z - z0) / Math.sqrt(1 + dz * dz); }
 // distance to the river; a narrower channel counts as farther away, so it's carved narrower
 export function riverDist(x, z) {
+  if (STREAM) return riverDistW(x, z);
   if (MAPID !== 'delta') { const z0 = riverZ(x), dz = (riverZ(x + 1) - riverZ(x - 1)) / 2; return Math.abs(z - z0) / Math.sqrt(1 + dz * dz); }
   let best = chDist(CHANNELS[0], x, z);
   if (x < SPLIT + 20) for (let i = 1; i < 3; i++) { const c = CHANNELS[i]; best = Math.min(best, chDist(c, x, z) * RIVER_W / c.w); }
@@ -229,6 +247,7 @@ function deltaHeight(x, z) {
 // the city's outline: a wobbly ring about 3 km across. townEdge > 0 inside, in metres from the edge
 export const TOWN = { x: 0, z: 0 };
 export function townEdge(x, z) {
+  if (STREAM) return townEdgeW(x, z);
   const dx = x - TOWN.x, dz = z - TOWN.z, a = Math.atan2(dz, dx);
   return 1420 + 240 * Math.sin(2 * a + 0.7) + 160 * Math.sin(3 * a + 2.1) + 100 * Math.sin(5 * a + 0.4) - Math.hypot(dx, dz);
 }
@@ -254,18 +273,22 @@ function basinHeight(x, z) {
 }
 // pavement in towns (roads, pavements, squares, building floors), 1 m cells: no grass or trees grow there
 // (and rects: runways and aprons, code 1)
-export const PAVE = { m: null, x0: 0, z0: 0, w: 0, h: 0, rects: [] };
+// (Harrow Reach keeps its pavement in 256 m tiles, made as each town is laid out: PAVE.tiles)
+export const PAVE = { m: null, x0: 0, z0: 0, w: 0, h: 0, rects: [], tiles: null };
+export const paveKey = (i, j) => (i + 512) * 1024 + (j + 512);
 export function paved(x, z) {
   for (const r of PAVE.rects) if (x > r.x0 && x < r.x1 && z > r.z0 && z < r.z1) return 1;
+  if (PAVE.tiles) { const fx = Math.floor(x), fz = Math.floor(z), t = PAVE.tiles.get(paveKey(fx >> 8, fz >> 8)); if (!t) return 0; const v = t[(fx & 255) + ((fz & 255) << 8)]; return v === 6 ? 0 : v; } // 6: gardens and parks, grass
   const m = PAVE.m; if (!m) return 0;
   const i = Math.floor(x - PAVE.x0), j = Math.floor(z - PAVE.z0);
   return i >= 0 && j >= 0 && i < PAVE.w && j < PAVE.h ? m[i + j * PAVE.w] : 0;
 }
 export const nearField = (x, z, pad = 120) => FIELDS.some(f => x > f.x0 - pad && x < f.x1 + pad && Math.abs(z - f.z) < f.half + pad);
-export function inSea(x, z) { return MAPID === 'coast' ? z < seaZ(x) + 20 : MAPID === 'delta' ? x < seaX(z) + 20 : false; }
+export function inSea(x, z) { return STREAM ? inSeaW(x, z) : MAPID === 'coast' ? z < seaZ(x) + 20 : MAPID === 'delta' ? x < seaX(z) + 20 : false; }
 const flatTargets = [];
 function flatten() {
   flatTargets.length = 0;
+  if (STREAM) { FIELDS.length = 0; return; }
   for (const s of [...SITES.points, ...(SITES.ops || [])]) flatTargets.push({ x: s.x, z: s.z, r: s.r, h: Math.max(baseHeight(s.x, s.z), 2.5) });
   FIELDS.length = 0;
   if (MAPID === 'delta') {
@@ -280,6 +303,7 @@ function flatten() {
   RANGE.h = baseHeight(RANGE.x0 + 10, RANGE.z);
 }
 function rawHeight(x, z) {
+  if (STREAM) return worldHeight(x, z);
   let h = baseHeight(x, z);
   for (const f of flatTargets) {
     const d = Math.hypot(x - f.x, z - f.z); if (d > f.r + 80) continue;
@@ -313,13 +337,14 @@ function rawHeight(x, z) {
 }
 
 export function setMap(id) {
-  MAPID = MAPS[id] ? id : 'valley'; MAP = MAPS[MAPID]; HUGE = MAPID === 'basin'; BIG = MAPID === 'delta' || HUGE;
-  STEP = HUGE ? 10 : 5;
-  SX = HUGE ? 21000 : BIG ? 10900 : 7900; SZ = SX; X0 = -SX / 2; Z0 = -SZ / 2; NX = SX / STEP + 1; NZ = SZ / STEP + 1;
-  PLAYX = HUGE ? 10000 : BIG ? 5000 : 3500; PLAYZ = PLAYX; PLAY = PLAYZ;
+  MAPID = MAPS[id] ? id : 'valley'; MAP = MAPS[MAPID]; STREAM = MAPID === 'reach'; HUGE = MAPID === 'basin'; BIG = MAPID === 'delta' || HUGE || STREAM;
+  STEP = STREAM ? 32 : HUGE ? 10 : 5;
+  SX = STREAM ? 60800 : HUGE ? 21000 : BIG ? 10900 : 7900; SZ = SX; X0 = -SX / 2; Z0 = -SZ / 2; NX = SX / STEP + 1; NZ = SZ / STEP + 1;
+  PLAYX = STREAM ? 29000 : HUGE ? 10000 : BIG ? 5000 : 3500; PLAYZ = PLAYX; PLAY = PLAYZ;
+  PAVE.tiles = STREAM ? new Map() : null;
   RIVER_W = MAPID === 'pass' ? 0.6 : MAPID === 'delta' ? 1.5 : HUGE ? 1.3 : 1; // the mountain stream is narrower, the delta river wider
   PAVE.m = null; PAVE.rects.length = 0;
-  CHANNELS = MAPID === 'pass' ? [] : MAPID !== 'delta' ? [{ z: riverZ, w: RIVER_W }] : [
+  CHANNELS = MAPID === 'pass' ? [] : STREAM ? RIVERS.map(c => ({ z: c.z, w: c.w, x1: c.src, name: c.name })) : MAPID !== 'delta' ? [{ z: riverZ, w: RIVER_W }] : [
   { z: riverZ, w: 1.5 },
   { z: x => riverZ(x) - brOff(x) + 70 * Math.sin(x * 0.003) * smooth(SPLIT, SPLIT - 600, x), w: 1.0, x1: SPLIT },
   { z: x => riverZ(x) + brOff(x) * 0.9 + 60 * Math.sin(x * 0.0037 + 2) * smooth(SPLIT, SPLIT - 600, x), w: 1.0, x1: SPLIT },
@@ -333,6 +358,7 @@ export function setMap(id) {
 export async function generateAsync(onRow, yieldFn, saved = null) {
   flatten();
   if (saved && saved.length === H.length) { H.set(saved); return true; }
+  if (STREAM && STREAMH.coarse) { await STREAMH.coarse(H, onRow, yieldFn); return false; }
   let t = performance.now();
   for (let j = 0; j < NZ; j++) {
     const z = Z0 + j * STEP;
@@ -349,7 +375,17 @@ export function generate(onRow) {
     if (onRow && j % 40 === 0) onRow(j / NZ);
   }
 }
+// the 32 m grid on Harrow Reach (stream.js uses it where no close-up tile is loaded)
+export function gridHeight(x, z) {
+  let fx = (x - X0) / STEP, fz = (z - Z0) / STEP;
+  fx = Math.min(NX - 1.0001, Math.max(0, fx)); fz = Math.min(NZ - 1.0001, Math.max(0, fz));
+  const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j;
+  const k = i + j * NX, h00 = H[k], h10 = H[k + 1], h01 = H[k + NX], h11 = H[k + NX + 1];
+  if (u + v <= 1) return h00 + (h10 - h00) * u + (h01 - h00) * v;
+  return h11 + (h01 - h11) * (1 - u) + (h10 - h11) * (1 - v);
+}
 export function heightAt(x, z) {
+  if (STREAM) return STREAMH.get(x, z);
   let fx = (x - X0) / STEP, fz = (z - Z0) / STEP;
   fx = Math.min(NX - 1.0001, Math.max(0, fx)); fz = Math.min(NZ - 1.0001, Math.max(0, fz));
   const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j;

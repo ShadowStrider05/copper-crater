@@ -1,0 +1,254 @@
+// Harrow Reach (the campaign's 60 km map): the land, roads, bridges, woods and towns as tiles stream in and out.
+//
+// The land is drawn at three levels: 2 km patches of the 64 m grid far away, 512 m patches of the 32 m grid within
+// about 2 km, and the streamed 256 m tiles (a height every 4 m) within about 600 m. Each level has skirts so no gaps
+// show where they meet. What stands on a tile is added by stream layers here: the solid buildings and street
+// furniture of the towns (urban.js), bridges where a road crosses a river, the woods, bushes and rocks, and the
+// drawing of the streets and the country roads.
+import * as THREE from 'three';
+import { H, NX, NZ, STEP, X0, Z0, heightAt, normalAt, roads, fbm, rng, WATER, riverDist, roadDist, paved, CHANNELS, townEdge, inSea } from './terrain.js';
+import { addLayer, tiles, TILE, TS, TN, tkey } from './stream.js';
+import { terrainMat, GEO, vegMat } from './world.js';
+import { landColor as landCol, forest } from './landcolor.js';
+import { tileBuildings, solidify, unsolidify, tileStreet, dropStreet, placesNear, layoutPlace, URBAN } from './urban.js';
+import { urbanAttach, updateUrban, streetMesh, disposeUrban } from './urbandraw.js';
+import { realVegInit, addVegCell, dropVegCell, updateRealVeg } from './realveg.js';
+import { addBox, removeBox, addCyl, removeCyl } from './collide.js';
+import { WORLD, initWorld, placeAt } from './reach.js';
+import { buildSite, dropSite, paveSites } from './sites.js';
+
+let WG = null;
+// pavement over the land's colour (the ground under streets, squares and buildings is grey)
+const ASPH = [0.29, 0.29, 0.28], GRAV = [0.64, 0.61, 0.53];
+const paveCol = (x, z, o) => { const pv = paved(x, z); if (!pv) return false; const c = pv === 1 || pv === 5 ? ASPH : GRAV; o[0] = c[0]; o[1] = c[1]; o[2] = c[2]; return true; };
+
+// ---------------------------------------------------------------- the land
+// a patch of land (n x n quads, step apart) with skirts; sample(x, z) its height, colour(a, b, x, z, h, o) its colour
+const _o = [0, 0, 0];
+function patchGeo(x0, z0, n, step, sample, skirt, colour) {
+  const pos = [], col = [], idx = [];
+  const v = (x, z, drop, a, b) => { const h = sample(x, z); pos.push(x, h - drop, z); colour(a, b, x, z, h, _o); col.push(_o[0], _o[1], _o[2]); return pos.length / 3 - 1; };
+  for (let b = 0; b <= n; b++) for (let a = 0; a <= n; a++) v(x0 + a * step, z0 + b * step, 0, a, b);
+  for (let b = 0; b < n; b++) for (let a = 0; a < n; a++) { const p = a + b * (n + 1), q = p + 1, r = p + n + 1, s = r + 1; idx.push(p, r, q, q, r, s); }
+  const edge = list => { for (let k = 0; k < list.length - 1; k++) { const [a1, b1] = list[k], [a2, b2] = list[k + 1], t1 = a1 + b1 * (n + 1), t2 = a2 + b2 * (n + 1);
+    const d1 = v(x0 + a1 * step, z0 + b1 * step, skirt, a1, b1), d2 = v(x0 + a2 * step, z0 + b2 * step, skirt, a2, b2); idx.push(t1, t2, d1, t2, d2, d1, t1, d1, t2, t2, d1, d2); } };
+  const L = []; for (let a = 0; a <= n; a++) L.push([a, 0]); edge(L); L.length = 0; for (let a = 0; a <= n; a++) L.push([a, n]); edge(L); L.length = 0;
+  for (let b = 0; b <= n; b++) L.push([0, b]); edge(L); L.length = 0; for (let b = 0; b <= n; b++) L.push([n, b]); edge(L);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setIndex(idx); g.computeVertexNormals(); g.computeBoundingSphere();
+  const m = new THREE.Mesh(g, terrainMat); m.receiveShadow = true; m.matrixAutoUpdate = false; return m;
+}
+const gridAt = (x, z) => { const i = Math.round((x - X0) / STEP), j = Math.round((z - Z0) / STEP); return H[Math.min(NX - 1, Math.max(0, i)) + Math.min(NZ - 1, Math.max(0, j)) * NX]; };
+// far patches: the colour from the grid's own slope
+const gridCol = (a, b, x, z, h, o) => { const e = STEP, hx = (gridAt(x + e, z) - gridAt(x - e, z)) / (2 * e), hz = (gridAt(x, z + e) - gridAt(x, z - e)) / (2 * e); landCol(x, z, h, 1 / Math.sqrt(1 + hx * hx + hz * hz), o); if (h > 0.5) paveCol(x, z, o); };
+const BIGP = 2048, MIDP = 512, bigs = new Map(), mids = new Map();
+const pk = (x, z, s) => (Math.floor(x / s) + 64) * 256 + (Math.floor(z / s) + 64);
+function bigPatch(i, j) { const k = (i + 64) * 256 + (j + 64); let p = bigs.get(k); if (!p) bigs.set(k, p = { i, j, x: (i + 0.5) * BIGP, z: (j + 0.5) * BIGP, m: null }); return p; }
+function midPatch(i, j) { const k = (i + 64) * 256 + (j + 64); let p = mids.get(k); if (!p) mids.set(k, p = { i, j, x: (i + 0.5) * MIDP, z: (j + 0.5) * MIDP, m: null }); return p; }
+const tileMesh = new Map(); // tile key -> mesh of the close-up land
+function nearTileMesh(t) {
+  const sample = (x, z) => { const a = Math.round((x - t.x0) / TS), b = Math.round((z - t.z0) / TS); return t.h[Math.min(TN - 1, Math.max(0, a)) + Math.min(TN - 1, Math.max(0, b)) * TN]; };
+  const colour = (a, b, x, z, h, o) => { const k = (a + b * TN) * 3; o[0] = t.c[k] / 255; o[1] = t.c[k + 1] / 255; o[2] = t.c[k + 2] / 255; if (h > 0.5) paveCol(x, z, o); };
+  return patchGeo(t.x0, t.z0, TN - 1, TS, sample, 3, colour);
+}
+export const landStats = { big: 0, mid: 0, near: 0 };
+const VIEW = { far: 9000, mid: 1900, near: 560 };
+let buildBudget = 0;
+function updateLand(px, pz) {
+  buildBudget = 2;
+  let nb = 0, nm = 0, nn = 0;
+  const bd = (x, z, s) => Math.max(0, Math.hypot(x - px, z - pz) - s * 0.71);
+  const ri = Math.ceil(VIEW.far / BIGP) + 1, ci = Math.floor(px / BIGP), cj = Math.floor(pz / BIGP);
+  for (let i = ci - ri; i <= ci + ri; i++) for (let j = cj - ri; j <= cj + ri; j++) {
+    if (Math.abs((i + 0.5) * BIGP) > 30400 || Math.abs((j + 0.5) * BIGP) > 30400) continue;
+    const p = bigPatch(i, j), d = bd(p.x, p.z, BIGP);
+    if (d > VIEW.far) { if (p.m) p.m.visible = false; continue; }
+    const split = d < VIEW.mid;
+    if (!split) {
+      if (!p.m) { p.m = patchGeo(i * BIGP, j * BIGP, BIGP / 64, 64, gridAt, 12, gridCol); WG.add(p.m); }
+      if (p.m) { p.m.visible = true; nb++; }
+      continue;
+    }
+    if (p.m) p.m.visible = false;
+    // within reach: its sixteen middle patches, each split into its four tiles close up
+    for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) {
+      const mi = i * 4 + a, mj = j * 4 + b, q = midPatch(mi, mj), dm = bd(q.x, q.z, MIDP);
+      const near = dm < VIEW.near && [0, 1].every(u => [0, 1].every(v => { const t = tiles.get(tkey(mi * 2 + u, mj * 2 + v)); return t && t.h; }));
+      if (near) {
+        for (let u = 0; u < 2; u++) for (let v = 0; v < 2; v++) { const tk = tkey(mi * 2 + u, mj * 2 + v), t = tiles.get(tk); if (!tileMesh.has(tk) && buildBudget-- > 0) { const m = nearTileMesh(t); m.visible = false; WG.add(m); tileMesh.set(tk, m); t.data.land = m; } }
+        const all = [0, 1].every(u => [0, 1].every(v => tileMesh.has(tkey(mi * 2 + u, mj * 2 + v))));
+        for (let u = 0; u < 2; u++) for (let v = 0; v < 2; v++) { const m = tileMesh.get(tkey(mi * 2 + u, mj * 2 + v)); if (m) m.visible = all; }
+        if (all) { if (q.m) q.m.visible = false; nn += 4; continue; }
+      }
+      for (let u = 0; u < 2; u++) for (let v = 0; v < 2; v++) { const m = tileMesh.get(tkey(mi * 2 + u, mj * 2 + v)); if (m) m.visible = false; }
+      if (!q.m) { q.m = patchGeo(mi * MIDP, mj * MIDP, MIDP / STEP, STEP, gridAt, 6, gridCol); WG.add(q.m); }
+      if (q.m) { q.m.visible = true; nm++; }
+    }
+  }
+  // free middle patches and close-up land well out of reach
+  for (const [k, q] of mids) if (q.m && bd(q.x, q.z, MIDP) > VIEW.mid + 900) { WG.remove(q.m); q.m.geometry.dispose(); q.m = null; mids.delete(k); }
+  for (const [k, m] of tileMesh) { const t = tiles.get(k); if (!t || bd(t.cx, t.cz, TILE) > VIEW.near + 500) { WG.remove(m); m.geometry.dispose(); tileMesh.delete(k); if (t) t.data.land = null; } }
+  landStats.big = nb; landStats.mid = nm; landStats.near = nn;
+  return buildBudget < 0;
+}
+
+// ---------------------------------------------------------------- bridges where roads cross rivers
+let BRIDGES = null;
+function findBridges() {
+  BRIDGES = [];
+  for (const rd of WORLD.roads) for (let k = 0; k < rd.pts.length - 1; k++) {
+    const a = rd.pts[k], b = rd.pts[k + 1];
+    for (const ch of CHANNELS) {
+      if (Math.max(a.x, b.x) > ch.x1 - 40) continue;
+      const s0 = Math.sign(a.z - ch.z(a.x)), s1 = Math.sign(b.z - ch.z(b.x)); if (s0 === s1) continue;
+      let lo = 0, hi = 1; for (let n = 0; n < 24; n++) { const m = (lo + hi) / 2, x = a.x + (b.x - a.x) * m, z = a.z + (b.z - a.z) * m; if (Math.sign(z - ch.z(x)) === s0) lo = m; else hi = m; }
+      const x = a.x + (b.x - a.x) * lo, zr = ch.z(x);
+      if (inSea(x, zr) || BRIDGES.some(o => Math.hypot(o.x - x, o.z - zr) < 60)) continue;
+      BRIDGES.push({ x: Math.round(x), z: zr, w: rd.w, half: Math.round(20 * ch.w), road: rd, ch });
+    }
+  }
+}
+// a bridge runs north-south across the river (rivers here flow west), a deck at road level with ramps down each bank
+function buildBridge(br, made) {
+  const { x, z: zr, half } = br, w = Math.max(3, br.w), CONC = 0x8e8a82;
+  const gnd = z => Math.max(heightAt(x - w, z), heightAt(x + w, z), heightAt(x, z));
+  const deckH = Math.max(3.2, gnd(zr - half), gnd(zr + half)) + 0.1;
+  const B = (a, b, c, d, e, f, col, o) => { const bx = addBox({ x0: a, x1: b, y0: c, y1: d, z0: e, z1: f, mat: 'concrete', col, ...o }); made.boxes.push(bx); return bx; };
+  for (let dz = -half; dz < half; dz += 2) B(x - w, x + w, deckH - 0.4, deckH, zr + dz, zr + dz + 2, CONC, { deck: true });
+  for (const s of [-1, 1]) for (let k = 0; k < 60; k++) { const z = zr + s * (half + k + 0.5), g = gnd(z), top = deckH - (k + 1) * 0.12; if (top <= g + 0.04) break; B(x - w, x + w, Math.min(g - 0.4, top - 0.3), top, z - 0.5, z + 0.5, CONC); }
+  for (const s of [-1, 1]) B(x + s * w - 0.25, x + s * w + 0.25, deckH, deckH + 1.05, zr - half, zr + half, 0x9a968c, { noClimb: true });
+  for (const dz of [-half * 0.5, 0, half * 0.5]) B(x - w + 0.4, x + w - 0.4, -7, deckH - 0.4, zr + dz - 0.8, zr + dz + 0.8, CONC, { noClimb: true });
+  made.roads.push(roads.push({ ax: x, az: zr - half - 60, bx: x, bz: zr + half + 60, w, bridge: true }) - 1);
+}
+
+// ---------------------------------------------------------------- roads drawn as ribbons on the land
+const TAR = new THREE.Color(0x55534e), DIRT = new THREE.Color(0x8a7a60), VERGE = new THREE.Color(0x7a6e56), LINE = new THREE.Color(0xd8d4c4);
+const roadMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, flatShading: true, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
+function roadMesh(t) {
+  const x0 = t.x0, x1 = x0 + TILE, z0 = t.z0, z1 = z0 + TILE, P = [], N = [], C = [], idx = [];
+  const quad = (a, b, c, d, col) => { const o = P.length / 3; P.push(...a, ...b, ...c, ...d); for (let k = 0; k < 4; k++) { N.push(0, 1, 0); C.push(col.r, col.g, col.b); } idx.push(o, o + 1, o + 2, o, o + 2, o + 3); };
+  for (const r of roads) {
+    if (r.city || r.bridge) continue;
+    if (Math.max(r.ax, r.bx) < x0 - 10 || Math.min(r.ax, r.bx) > x1 + 10 || Math.max(r.az, r.bz) < z0 - 10 || Math.min(r.az, r.bz) > z1 + 10) continue;
+    const L = Math.hypot(r.bx - r.ax, r.bz - r.az); if (L < 1) continue;
+    const dx = (r.bx - r.ax) / L, dz = (r.bz - r.az) / L, nx = -dz, nz = dx, n = Math.ceil(L / 4), w = r.w + 0.3, c = r.w >= 3.4 ? TAR : DIRT;
+    for (let k = 0; k < n; k++) {
+      const t0 = k * L / n, t1 = Math.min(L, (k + 1) * L / n + 0.3), ax = r.ax + dx * t0, az = r.az + dz * t0, bx = r.ax + dx * t1, bz = r.az + dz * t1, mx = (ax + bx) / 2, mz = (az + bz) / 2;
+      if (mx < x0 || mx >= x1 || mz < z0 || mz >= z1) continue;
+      if (paved(mx, mz) === 1 && r.join !== true) continue;
+      const p = (x, z, up) => [x, heightAt(x, z) + up, z];
+      quad(p(ax - nx * (w + 0.9), az - nz * (w + 0.9), 0.06), p(ax + nx * (w + 0.9), az + nz * (w + 0.9), 0.06), p(bx + nx * (w + 0.9), bz + nz * (w + 0.9), 0.06), p(bx - nx * (w + 0.9), bz - nz * (w + 0.9), 0.06), VERGE);
+      quad(p(ax - nx * w, az - nz * w, 0.09), p(ax + nx * w, az + nz * w, 0.09), p(bx + nx * w, bz + nz * w, 0.09), p(bx - nx * w, bz - nz * w, 0.09), c);
+      if (r.w >= 4.4 && k % 3 === 0) quad(p(ax - nx * 0.1, az - nz * 0.1, 0.11), p(ax + nx * 0.1, az + nz * 0.1, 0.11), p(bx + nx * 0.1, bz + nz * 0.1, 0.11), p(bx - nx * 0.1, bz - nz * 0.1, 0.11), LINE);
+    }
+  }
+  if (!P.length) return null;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+  g.setIndex(idx); g.computeBoundingSphere();
+  const m = new THREE.Mesh(g, roadMat); m.receiveShadow = true; m.matrixAutoUpdate = false; return m;
+}
+
+// ---------------------------------------------------------------- woods, bushes and rocks of a tile
+function treeOK(x, z, h) { return h > WATER + 1.2 && riverDist(x, z) > 16 && roadDist(x, z) > 2.5 && normalAt(x, z).y > 0.74 && !paved(x, z) && townEdge(x, z) < -30; }
+function growTile(t) {
+  const r = rng(t.i * 7919 + t.j * 104729 + 99), trees = [], bushes = [], rocks = [], cyls = [];
+  for (let k = 0; k < 1400; k++) {
+    const x = t.x0 + r() * TILE, z = t.z0 + r() * TILE, f = forest(x, z);
+    const dens = f > 0.27 ? 0.95 : f > 0.2 ? 0.42 : f > 0.12 ? 0.05 : 0.004;
+    if (r() > dens) continue;
+    const h = heightAt(x, z); if (!treeOK(x, z, h)) continue;
+    const pine = fbm(x * 0.006, z * 0.006, 2) + (h > 70 ? 0.35 : 0) > -0.05, s = 0.7 + r() * 0.8, q = r();
+    const kind = pine ? (q < 0.45 ? 'spruce' : 'pine') : (q < 0.22 ? 'birch' : q < 0.25 ? 'dead' : 'broad');
+    const tr = { x, y: h, z, s, rot: r() * 6.28, pine, kind, tint: r() }; trees.push(tr);
+    cyls.push(addCyl({ x, z, r: 0.26 * s + 0.06, y0: h - 1, y1: h + (pine ? 3.2 : 3.6) * s, mat: 'wood', tree: true }));
+  }
+  for (let k = 0; k < 900; k++) {
+    const x = t.x0 + r() * TILE, z = t.z0 + r() * TILE, f = forest(x, z), rd = riverDist(x, z);
+    const dens = f > 0.05 && f < 0.24 ? 0.75 : f >= 0.24 ? 0.25 : rd < 45 ? 0.35 : 0.03;
+    if (r() > dens) continue;
+    const h = heightAt(x, z); if (h < WATER + 0.4 || roadDist(x, z) < 1.2 || normalAt(x, z).y < 0.8 || paved(x, z) || townEdge(x, z) > -30) continue;
+    bushes.push({ x, y: h, z, s: 0.6 + r() * 1.0, rot: r() * 6.28, tint: r(), bush: true });
+  }
+  for (let k = 0; k < 320; k++) {
+    const x = t.x0 + r() * TILE, z = t.z0 + r() * TILE, h = heightAt(x, z), n = normalAt(x, z);
+    if (r() > (n.y < 0.85 ? 0.5 : 0.02) || h < WATER + 0.3 || roadDist(x, z) < 2 || paved(x, z) || townEdge(x, z) > -30) continue;
+    const s = 0.5 + Math.pow(r(), 2.5) * 3.4; rocks.push({ x, y: h, z, s, rot: r() * 6.28 });
+    if (s > 0.8) cyls.push(addCyl({ x, z, r: s * 0.85, y0: h - 1, y1: h + s * 0.75, mat: 'rock', walk: s > 1.4 }));
+  }
+  // the trees planted along the streets and in the parks and gardens
+  for (const p of placesNear(t.x0, t.x0 + TILE, t.z0, t.z0 + TILE)) for (const tr of layoutPlace(p).trees) if (tr.x >= t.x0 && tr.x < t.x0 + TILE && tr.z >= t.z0 && tr.z < t.z0 + TILE) trees.push({ x: tr.x, y: p.h, z: tr.z, s: tr.s, rot: (tr.x * 7.1 + tr.z) % 6.28, pine: tr.kind === 'pine', kind: tr.kind, tint: (tr.x * 3.7) % 1 });
+  t.data.veg = { cell: addVegCell(t.cx, t.cz, trees, bushes), cyls, rocks: rocks.length ? rockMesh(rocks, trees.filter(q => q.kind === 'dead')) : null };
+  if (t.data.veg.rocks) WG.add(t.data.veg.rocks);
+}
+let ROCK = null, DEAD = null;
+function rockMesh(rocks, dead) {
+  ROCK ||= GEO.rock(); DEAD ||= GEO.dead();
+  const g = new THREE.Group(), o = new THREE.Object3D(), c = new THREE.Color(1, 1, 1);
+  const m = new THREE.InstancedMesh(ROCK, vegMat, rocks.length);
+  rocks.forEach((t, i) => { o.position.set(t.x, t.y - t.s * 0.25, t.z); o.rotation.set(t.rot * 0.3, t.rot, 0); o.scale.setScalar(t.s); o.updateMatrix(); m.setMatrixAt(i, o.matrix); m.setColorAt(i, c); });
+  m.castShadow = true; m.receiveShadow = true; m.computeBoundingSphere(); g.add(m);
+  if (dead.length) { const d = new THREE.InstancedMesh(DEAD, vegMat, dead.length); dead.forEach((t, i) => { o.position.set(t.x, t.y - 0.2, t.z); o.rotation.set(0, t.rot, 0); o.scale.setScalar(t.s); o.updateMatrix(); d.setMatrixAt(i, o.matrix); d.setColorAt(i, c); }); d.castShadow = true; d.computeBoundingSphere(); g.add(d); }
+  return g;
+}
+function dropGrow(t) {
+  const v = t.data.veg; if (!v) return;
+  dropVegCell(v.cell); for (const c of v.cyls) removeCyl(c);
+  if (v.rocks) { WG.remove(v.rocks); v.rocks.traverse(o => { if (o.isInstancedMesh) o.dispose(); }); }
+  t.data.veg = null;
+}
+
+// ---------------------------------------------------------------- the layers
+let registered = false;
+function registerLayers() {
+  if (registered) return; registered = true;
+  // 1: the towns: buildings solid, kerbs, lamps and street trees
+  addLayer({ name: 'urban', order: 10,
+    add: t => { const recs = tileBuildings(t, TILE); for (const rec of recs) solidify(rec); t.data.bld = recs; t.data.street = tileStreet(t, TILE); },
+    drop: t => { for (const rec of t.data.bld || []) unsolidify(rec); if (t.data.street) dropStreet(t.data.street); t.data.bld = null; t.data.street = null; } });
+  // 2: bridges
+  addLayer({ name: 'bridges', order: 15,
+    add: t => { if (!BRIDGES) findBridges(); const made = { boxes: [], roads: [] }; for (const br of BRIDGES) if (br.x >= t.x0 && br.x < t.x0 + TILE && br.z >= t.z0 && br.z < t.z0 + TILE) buildBridge(br, made); t.data.bridge = made; },
+    drop: t => { const m = t.data.bridge; if (!m) return; for (const b of m.boxes) removeBox(b); t.data.bridge = null; } });
+  // 2b: headquarters, airfields, depots, outposts
+  addLayer({ name: 'sites', order: 16,
+    add: t => { t.data.sites = []; for (const st of WORLD.sites) if (st.x >= t.x0 && st.x < t.x0 + TILE && st.z >= t.z0 && st.z < t.z0 + TILE) { const m = buildSite(st); if (m.mesh) WG.add(m.mesh); t.data.sites.push(m); } },
+    drop: t => { for (const m of t.data.sites || []) dropSite(m); t.data.sites = null; } });
+  // 3: woods, bushes, rocks
+  addLayer({ name: 'veg', order: 20, add: growTile, drop: dropGrow });
+  // 4: drawing the streets and the country roads
+  addLayer({ name: 'draw', order: 30,
+    add: t => { const s = streetMesh(t, TILE, placesNear); const rm = roadMesh(t); t.data.draw = [s.ground, s.solid, rm].filter(Boolean); for (const m of t.data.draw) { m.receiveShadow = true; WG.add(m); } if (s.solid) s.solid.castShadow = true; },
+    drop: t => { for (const m of t.data.draw || []) { WG.remove(m); m.geometry.dispose(); } t.data.draw = null; } });
+}
+// ---------------------------------------------------------------- building, updating, freeing
+let water = null;
+export function buildReach(group) {
+  WG = group; initWorld(); registerLayers(); urbanAttach(group); realVegInit(group); paveSites(WORLD);
+  const wg = new THREE.PlaneGeometry(61000, 61000, 1, 1); wg.rotateX(-Math.PI / 2);
+  water = new THREE.Mesh(wg, new THREE.MeshStandardMaterial({ color: 0x3f6a6e, roughness: 0.15, metalness: 0.1, transparent: true, opacity: 0.84 }));
+  water.position.y = WATER - 0.05; water.receiveShadow = true; group.add(water);
+  bigs.clear(); mids.clear(); tileMesh.clear();
+}
+// lay out the settlements within sight (one a call, nearest first) so their skylines show from afar
+let layT = 0;
+function layoutNear(px, pz, dt) {
+  layT -= dt; if (layT > 0) return; layT = 0.5;
+  const todo = WORLD.places.filter(p => !URBAN.places.has(p.id) && Math.hypot(p.x - px, p.z - pz) < 7000 + p.r).sort((a, b) => Math.hypot(a.x - px, a.z - pz) - Math.hypot(b.x - px, b.z - pz));
+  if (todo[0]) layoutPlace(todo[0]);
+}
+const THROTTLE = { t: 9, x: 1e9, z: 1e9, v: 1, busy: true };
+export function updateReach(px, pz, view = 1, dt = 0.016) {
+  if (!WG) return 0;
+  layoutNear(px, pz, dt);
+  // the land and building scans walk every cell, so run them when the eye has moved, every 0.2 s, or while work is pending
+  const T = THROTTLE; T.t += dt;
+  if (T.busy || T.t > 0.2 || Math.hypot(px - T.x, pz - T.z) > 6 || view !== T.v) {
+    T.t = 0; T.x = px; T.z = pz; T.v = view;
+    T.busy = updateLand(px, pz) | updateUrban(px, pz, view);
+  }
+  return updateRealVeg(px, pz, view, performance.now() / 1000);
+}
+export function disposeReach() { disposeUrban(); bigs.clear(); mids.clear(); tileMesh.clear(); WG = null; water = null; BRIDGES = null; }
+export { forest, placeAt };

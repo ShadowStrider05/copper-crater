@@ -5,6 +5,9 @@ import { H, NX, NZ, STEP, X0, Z0, SX, SZ, WATER, heightAt, normalAt, riverDist, 
 import { trees, bushes, rocks, props, targets, signs } from './layout.js';
 import { buildRealVeg, updateRealVeg, disposeRealVeg } from './realveg.js';
 import { buildCityDraw, updateCity, disposeCity } from './citydraw.js';
+import { STREAM } from './terrain.js';
+import { buildReach, updateReach, disposeReach } from './reachdraw.js';
+import { clearStream } from './stream.js';
 
 export const scene = new THREE.Scene();
 const C = h => new THREE.Color(h);
@@ -40,7 +43,7 @@ sky.frustumCulled = false; sky.renderOrder = -1; scene.add(sky);
 // ---------- terrain colours
 const COL = { grass: C(0x6d7d3a), grass2: C(0x8a8a45), dry: C(0x9a8f58), dirt: C(0x806a4a), mud: C(0x5f4f3a), sand: C(0xb4a273), rock: C(0x857d70), rock2: C(0x6b665e), copper: C(0xa8603a), copper2: C(0x7a5a46), gravel: C(0xa49c88), road: C(0x8c7c62), snow: C(0xb9b4a6), reed: C(0x6f7440), asph: C(0x4a4a48) };
 const _c2 = new THREE.Color();
-function groundColor(x, z, h, ny, out) {
+export function groundColor(x, z, h, ny, out) {
   const n1 = fbm(x * 0.02, z * 0.02, 2), n2 = fbm(x * 0.004 + 30, z * 0.004, 2);
   out.copy(COL.grass).lerp(COL.grass2, Math.max(0, n1 * 0.9 + 0.3)).lerp(COL.dry, Math.max(0, n2) * 0.9);
   const rd = riverDist(x, z);
@@ -89,6 +92,7 @@ function chunkGeo(ci, cj, st) {
 export const terrainColours = () => COLS;
 // `saved`: this map's ground colours as they were made before; used as they are when they fit. Returns true then.
 export async function buildTerrain(progress, yieldFn, saved = null) {
+  if (STREAM) { buildReach(WG); return true; } // the campaign's 60 km map draws its land as it streams in (reachdraw.js)
   const fromSaved = !!saved && saved.length === NX * NZ * 3;
   COLS = fromSaved ? saved : new Uint8Array(NX * NZ * 3); const c = new THREE.Color(); // a byte per channel (the 20 km map has 4.4 million points)
   let t = performance.now();
@@ -181,6 +185,7 @@ function chunked(list, geo, place, size, range, shadow) {
   for (const b of bucket(list, size)) { b.items.forEach(t => t.place = place); small.push({ x: b.x, z: b.z, size, range, shadow, m: inst(geo, b.items, false, true) }); }
 }
 export function buildVegetation() {
+  if (STREAM) return;
   // Calder Basin uses the realistic trees and bushes (realveg.js); its dead trees and rocks are drawn as on other maps
   if (HUGE) {
     buildRealVeg(WG, trees, bushes);
@@ -210,10 +215,13 @@ export function buildVegetation() {
 }
 // distance-based detail for terrain, vegetation and buildings
 export const gfx = { grassRadius: 90, grassDensity: 1, view: 1 };
+// the campaign map: land, towns and woods, every frame around the camera
+export function updateStreamWorld(px, pz, dt) { if (STREAM) lodStats.veg = updateReach(px, pz, gfx.view, dt); }
 export const lodStats = { veg: 0 };
 const show = (m, v) => { m.visible = v; return v ? 1 : 0; };
 let lodX = 1e9, lodZ = 1e9;
 export function updateLOD(px, pz) {
+  if (STREAM) return; // the campaign map is updated every frame (updateStreamWorld)
   // a big jump (a respawn, the first frame): build everything nearby at once instead of a little each frame
   const jump = Math.hypot(px - lodX, pz - lodZ) > 250; lodX = px; lodZ = pz;
   // terrain: close-up patches near you (a couple built per frame, nearest first), simple ones further out
@@ -362,6 +370,7 @@ function boxGeo(b, BOX) {
   return g;
 }
 export function buildProps() {
+  if (STREAM) return;
   const groups = new Map(), unit = new THREE.BoxGeometry(1, 1, 1);
   const tint = (geo, color) => { const c = new THREE.Color(color), n = geo.attributes.position.count, a = new Float32Array(n * 3); for (let i = 0; i < n; i++) { a[i * 3] = c.r; a[i * 3 + 1] = c.g; a[i * 3 + 2] = c.b; } geo.setAttribute('color', new THREE.BufferAttribute(a, 3)); return geo; };
   // each prop remembers where its vertices sit in its batch, so a broken building's boxes can be hidden (destruct.js)
@@ -422,7 +431,7 @@ export function hideProps(list, on = true) {
   }
   for (const a of touched) a.needsUpdate = true;
 }
-export { batchMatte, batchSteel, roofGeo, gableGeo, WG };
+export { batchMatte, batchSteel, roofGeo, gableGeo, WG, GEO, vegMat, terrainMat };
 // pitched roof: two sloped planes along the ridge, and the triangular gable ends in wall colour
 function tri(pos) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals(); g.setAttribute('uv', new THREE.Float32BufferAttribute(new Array(pos.length / 3 * 2).fill(0), 2)); return g; }
 function roofGeo(r) {
@@ -458,7 +467,7 @@ export function hitTarget(t, power = 1) { t.swingV += 5 * power; t.hits++; if (!
 
 // free the current map's terrain, trees, buildings and signs (shared materials stay)
 export function disposeWorld() {
-  resetGrass(); disposeRealVeg(); disposeCity();
+  resetGrass(); disposeRealVeg(); disposeCity(); clearStream(); disposeReach();
   WG.traverse(o => { if (o.geometry && !o.geometry.userData?.keep) o.geometry.dispose(); if (o.isInstancedMesh) o.dispose(); if (o.material?.map) { o.material.map.dispose(); o.material.dispose(); } });
   WG.clear();
   tchunks.length = 0; cells.length = 0; small.length = 0; pchunks.length = 0; COLS = null; lodX = lodZ = 1e9;

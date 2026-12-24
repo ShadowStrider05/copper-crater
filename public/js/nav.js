@@ -5,7 +5,7 @@ import { boxes, cyls, near } from './collide.js';
 
 function makeGrid(x0, z0, w, h, cs) { return { x0, z0, w, h, cs, cost: new Uint8Array(w * h) }; }
 // the 10 km map uses 6 m cells to keep the grid (and the search buffers) the same size, the 20 km map 12 m cells
-const coarseFor = () => { const CS = PLAYX > 6000 ? 12 : PLAYX > 4000 ? 6 : 4; return makeGrid(-PLAYX - 40, -PLAYZ - 40, Math.ceil((PLAYX + 40) * 2 / CS), Math.ceil((PLAYZ + 40) * 2 / CS), CS); };
+const coarseFor = () => { if (PLAYX > 20000) return makeGrid(-200, -200, 100, 100, 4); /* the campaign map: routes are worked out in windows around the fighting (later) */ const CS = PLAYX > 6000 ? 12 : PLAYX > 4000 ? 6 : 4; return makeGrid(-PLAYX - 40, -PLAYZ - 40, Math.ceil((PLAYX + 40) * 2 / CS), Math.ceil((PLAYZ + 40) * 2 / CS), CS); };
 export let COARSE = coarseFor();
 export let FINE = null;
 let MAXN = Math.max(COARSE.w * COARSE.h, 900 * 900);

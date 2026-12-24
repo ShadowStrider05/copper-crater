@@ -1,9 +1,10 @@
 // Copper Crater: boot, input, camera, HUD, menus and the main loop.
 import * as THREE from 'three';
-import { generateAsync, heightAt, MAP, MAPS, MAPID, setMap, rememberMap, opsOnly, PLAYX, H } from './terrain.js';
+import { generateAsync, heightAt, MAP, MAPS, MAPID, setMap, rememberMap, opsOnly, campOnly, PLAYX, H, STREAM } from './terrain.js';
 import { loadBytes, saveBytes, floats, saved as mapsSaved } from './mapcache.js';
-import { buildLayout, props, TDM } from './layout.js';
-import { scene, sky, followSun, buildTerrain, terrainColours, buildVegetation, buildProps, updateGrass, resetGrass, updateTargets, updateLOD, wind, gfx, sun, disposeWorld } from './world.js';
+import { buildLayout, props, TDM, SPAWN } from './layout.js';
+import { scene, sky, followSun, buildTerrain, terrainColours, buildVegetation, buildProps, updateGrass, resetGrass, updateTargets, updateLOD, wind, gfx, sun, disposeWorld, updateStreamWorld } from './world.js';
+import { setFoci, updateStream, settleStream } from './stream.js';
 import { resetCollide } from './collide.js';
 import { clearVnav } from './vnav.js';
 import { resetMap } from './bigmap.js';
@@ -25,7 +26,7 @@ import { rearmPulse } from './supplies.js';
 import { EYES } from './rangermodel.js';
 import { toggleMap, updateMap, mapOpen, initMapUI } from './bigmap.js';
 import { tickAI, indexFoliage, aiCfg, clearIntel } from './ai.js';
-import { GAME, initModes, startRange, startTDM, startFront, startOpsMode, opsCommander, refreshCommanders, lobbyLeader, castVote, placeRally, spawnOptions, teamLives, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
+import { GAME, initModes, startRange, startCamp, startTDM, startFront, startOpsMode, opsCommander, refreshCommanders, lobbyLeader, castVote, placeRally, spawnOptions, teamLives, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
 import { rideCall, opsView, setUsing, drawOps, OTYPES, R_USE, R_HOLD, T as OPT, DIFFS, LIVES, BUDGETS } from './ops.js';
 import { initOpsUI, openOpsScreen, closeOpsScreen, opsScreenOpen, updateOpsScreen, opsAnswer, objLine } from './opsui.js';
 import { buildNav } from './nav.js';
@@ -299,6 +300,11 @@ $('resume').onclick = resume;
 $('destr').value = S.destr === false ? '0' : '1';
 $('destr').onchange = () => { S.destr = $('destr').value === '1'; saveS(); };
 const setDestr = on => { SOPT.on = on !== false; };
+$('goCamp').onclick = () => {
+  if (MAPID !== 'reach') { loadMap('reach', () => $('goCamp').onclick()); return; }
+  netOff(); setDestr(S.destr); applyLoadout(); startCamp(); started = true; equip(ME); hudMode(); resume();
+  msg(`Campaign · ${MAP.name} · Fort Albion. Explore: the war itself is still being built`, 5);
+};
 $('goRange').onclick = () => { netOff(); setDestr(S.destr); applyLoadout(); startRange(); started = true; equip(ME); hudMode(); resume(); msg(`${MAP.name} · firing range`, 2.5); };
 $('goTdm').onclick = () => {
   if (isClient()) leave();
@@ -1369,6 +1375,7 @@ function frameBody(now) {
   updateTargets(dt);
   updateGrass(SPEC.on ? SPEC.x : P.x, SPEC.on ? SPEC.z : P.z);
   if ((lodT -= dt) <= 0) { lodT = 0.25; updateLOD(camera.position.x, camera.position.z); }
+  if (STREAM) { setFoci(streamFoci()); updateStream(dt); updateStreamWorld(camera.position.x, camera.position.z, dt); }
   }
   renderer.info.reset(); renderer.clear();
   renderWorld(renderer, scene, camera, ME);
@@ -1674,6 +1681,20 @@ async function buildWorld(say) {
   buildVegetation();
   await say('Placing buildings and cover', 0.9);
   buildProps();
+  // the campaign's 60 km map: load the land and what stands on it around where you start
+  mapView();
+  if (STREAM) { setFoci([{ x: SPAWN.x, z: SPAWN.z }]); await settleStream(k => say('Loading the land around you', 0.9 + k * 0.09, true), yieldNow, 900); }
+}
+// the campaign map is seen much further (the land and the cities' outlines out to about 10 km)
+function mapView() {
+  const far = STREAM ? 12000 : 6000; if (camera.far !== far) { camera.far = far; camera.updateProjectionMatrix(); }
+  if (scene.fog) { scene.fog.near = STREAM ? 2600 : 1400; scene.fog.far = STREAM ? 10500 : 4800; }
+}
+// the places the campaign map keeps loaded: you (the camera) and, on the host, every other player
+function streamFoci() {
+  const f = [{ x: camera.position.x, z: camera.position.z }];
+  for (const a of actors) if (a !== ME && a.alive && (a.isPlayer || a.remote)) f.push({ x: a.p.x, z: a.p.z });
+  return f;
 }
 export let mapLoading = null; // { id, k, text } while a new map is being made
 async function loadMap(id, onDone) {
@@ -1706,7 +1727,10 @@ function mapStatus() {
   const b = document.getElementById('lbStart'); if (b && NET.role !== 'client') b.disabled = !!mapLoading || !lobbyMapsReady();
   document.querySelectorAll('.modes button, #goRange').forEach(x => { x.disabled = !!mapLoading; });
   // maps made only for Operations (Calder Basin): Frontline and Team Deathmatch can't be started on them
-  for (const id of ['goFront', 'goTdm']) { const b = $(id); if (!b) continue; const no = opsOnly(MAPID); b.disabled ||= no; b.title = no ? `${MAP.name} is for Operations only` : ''; b.textContent = no ? 'Operations only' : 'Deploy'; }
+  for (const id of ['goFront', 'goTdm']) { const b = $(id); if (!b) continue; const no = opsOnly(MAPID); b.disabled ||= no; b.title = no ? `${MAP.name} is for ${campOnly(MAPID) ? 'the campaign' : 'Operations'} only` : ''; b.textContent = no ? (campOnly(MAPID) ? 'Campaign only' : 'Operations only') : 'Deploy'; }
+  // the campaign map: only the campaign (and the other maps: everything but the campaign, which loads its own map)
+  { const b = $('goOps'); if (b) { const no = campOnly(MAPID); b.disabled ||= no; b.textContent = no ? 'Campaign only' : 'Deploy'; } }
+  { const b = $('goCamp'); if (b) { b.textContent = MAPID === 'reach' ? 'Deploy' : 'Load Harrow Reach'; } const n = $('campNote'); if (n) n.textContent = globalThis.WHG ? '' : 'In a browser this map needs a fast computer with plenty of memory; the launcher is the way to play it.'; }
 }
 globalThis.__cc = { loadMap: (id, f) => loadMap(id, f), get loading() { return mapLoading; } };
 async function boot(saved) {

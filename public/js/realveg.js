@@ -115,6 +115,22 @@ function buildBush(s) {
   }
   return out;
 }
+// the campaign map streams its trees in: one cell a tile, added and freed with the tile
+export function realVegInit(group) {
+  if (WG === group && full) return;
+  WG = group; models(); cells = []; fullSet = new Set(); lastFull = { x: 1e9, z: 1e9, t: 0 }; full = [];
+  for (const sp of ['oak', 'pine']) M.full[sp].forEach((parts, v) => { for (const [g, mat] of parts) { const m = new THREE.InstancedMesh(g, mat, 400); m.count = 0; m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; m.matrixAutoUpdate = false; WG.add(m); full.push({ sp, v, m }); } });
+}
+export function addVegCell(x, z, trees, bushes) {
+  const tr = trees.filter(t => t.kind !== 'dead');
+  const cell = { x, z, cards: tr.length ? cardsFor(tr) : [], subs: [{ x, z, trees: tr, bushes, light: null, cards: null, bush: null }], live: true };
+  cells.push(cell); return cell;
+}
+export function dropVegCell(cell) {
+  if (!cell || !cell.live) return; cell.live = false;
+  freeAll(cell.cards); for (const s of cell.subs) { if (s.light) freeLight(s); if (s.cards) freeAll(s.cards); if (s.bush) freeAll(s.bush); for (const t of s.trees) fullSet.delete(t); }
+  const k = cells.indexOf(cell); if (k >= 0) { cells[k] = cells[cells.length - 1]; cells.pop(); }
+}
 export const vegStats = { n: 0, full: 0 };
 export function updateRealVeg(px, pz, view = 1, now = 0) {
   if (!WG) return 0;

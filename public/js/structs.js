@@ -41,6 +41,17 @@ export function bldEnd() {
 // a drawn prop (layout's box/vbox/roof) that belongs to the open building
 export function bldProp(p) { if (open) { open.props.push(p); p.bld = open; } }
 collideHooks.onAdd = b => { if (open && !b.cell && !b.rubble) { b.bld = open; open.parts.push(b); } };
+// the campaign map frees buildings far from everyone: take one out (its pieces, rubble and drawing; the caller takes out
+// the boxes it added). Its slot in BLD stays (marked gone) so other buildings keep their numbers.
+export function bldDrop(b) {
+  if (!b || b.gone) return;
+  if (b.cells) { for (const c of b.cells) if (c.alive) removeBox(c.box); for (const t of b.rub.values()) if (t.box) removeBox(t.box); }
+  SH.onReset?.(b);
+  for (let i = Math.floor(b.x0 / GB); i <= Math.floor(b.x1 / GB); i++) for (let j = Math.floor(b.z0 / GB); j <= Math.floor(b.z1 / GB); j++) {
+    const a = bgrid.get(bk(i, j)); if (!a) continue; const k = a.indexOf(b); if (k >= 0) a.splice(k, 1);
+  }
+  b.cells = null; b.rub = null; b.storeys = null; b.gone = true; b.parts = []; b.props = [];
+}
 // a new map: forget the old one's buildings (the collision world is cleared separately)
 export function clearStructs() { SH.onClear?.(); BLD.length = 0; bgrid.clear(); LOG.length = 0; open = null; }
 
@@ -278,7 +289,7 @@ function rubble(b, killed, fell) {
 export function resetStructs() {
   LOG.length = 0;
   for (const b of BLD) {
-    if (!b.cells) continue;
+    if (!b.cells || b.gone) continue;
     for (const c of b.cells) if (c.alive) removeBox(c.box);
     for (const t of b.rub.values()) if (t.box) removeBox(t.box);
     for (const p of b.parts) if (!p.base) addBox(p);

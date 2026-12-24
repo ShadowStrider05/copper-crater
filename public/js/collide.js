@@ -5,7 +5,7 @@ export const boxes = [];   // {x0,x1,y0,y1,z0,z1,mat, target?}
 export const cyls = [];    // {x,z,r,y0,y1,mat}
 const GC = 8, grid = new Map();
 let stamp = 1;
-const key = (i, j) => (i + 2048) * 8192 + (j + 2048); // room for the 20 km map (8 m cells, ±16 km)
+const key = (i, j) => (i + 4096) * 16384 + (j + 4096); // room for the 60 km campaign map (8 m cells, ±32 km)
 
 function insert(o, x0, x1, z0, z1) {
   for (let i = Math.floor(x0 / GC); i <= Math.floor(x1 / GC); i++)
@@ -28,7 +28,18 @@ export function removeBox(b) {
     }
   return true;
 }
-export function addCyl(c) { c.kind = 'cyl'; c.s = 0; cyls.push(c); insert(c, c.x - c.r, c.x + c.r, c.z - c.r, c.z + c.r); return c; }
+export function addCyl(c) { c.kind = 'cyl'; c.s = 0; c.ci = cyls.length; cyls.push(c); insert(c, c.x - c.r, c.x + c.r, c.z - c.r, c.z + c.r); return c; }
+// take a cylinder (a tree, a rock) out of the world again (the campaign map frees what's far from everyone)
+export function removeCyl(c) {
+  if (cyls[c.ci] !== c) return false;
+  const last = cyls.pop(); if (last !== c) { cyls[c.ci] = last; last.ci = c.ci; }
+  c.ci = -1;
+  for (let i = Math.floor((c.x - c.r) / GC); i <= Math.floor((c.x + c.r) / GC); i++)
+    for (let j = Math.floor((c.z - c.r) / GC); j <= Math.floor((c.z + c.r) / GC); j++) {
+      const a = grid.get(key(i, j)); if (!a) continue; const k = a.indexOf(c); if (k >= 0) { a[k] = a[a.length - 1]; a.pop(); }
+    }
+  return true;
+}
 
 const tmp = [];
 export function near(x0, z0, x1, z1) {

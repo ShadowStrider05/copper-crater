@@ -1,5 +1,6 @@
 // Map layout: settlements at each objective, scattered farms, roads, forests, hedgerows, the firing range. Pure JS.
-import { heightAt, normalAt, fbm, rng, riverDist, riverZ, inCrater, onLane, RANGE, CRATER, PLAYX, PLAYZ, WATER, SITES, roads, roadDist, MAPID, inSea, VALLEYS, CHANNELS, SPLIT, seaX, AIRSTRIP, BIG, HUGE, raiseRoads, FIELDS, nearField, townEdge, paved, PAVE } from './terrain.js';
+import { heightAt, normalAt, fbm, rng, riverDist, riverZ, inCrater, onLane, RANGE, CRATER, PLAYX, PLAYZ, WATER, SITES, roads, roadDist, MAPID, inSea, VALLEYS, CHANNELS, SPLIT, seaX, AIRSTRIP, BIG, HUGE, raiseRoads, FIELDS, nearField, townEdge, paved, PAVE, STREAM } from './terrain.js';
+import { WORLD, initWorld } from './reach.js';
 import { addBox, addCyl } from './collide.js';
 import { buildCity, CITY } from './basin.js';
 import { bldBegin, bldEnd, bldProp, bldOpen, clearStructs } from './structs.js';
@@ -52,6 +53,7 @@ function gbox(x, z, w, d, h, mat, color, opts) {
 
 export function buildLayout(progress) {
   resetLayout();
+  if (STREAM) return reachLayout();
   const r = rng(7331);
   addClear({ x: SPAWN.x, z: SPAWN.z, r: 30 }, { x: SITES.start.x, z: SITES.start.z, r: 30 });
   for (const d of SITES.dspawn) addClear({ x: d.x, z: d.z, r: 16 });
@@ -83,6 +85,14 @@ export function buildLayout(progress) {
   progress?.(0.85);
   TDM.goals.push(...SITES.points[2].goals || [], ...siteGoals(SITES.points[2], 200));
   buildArenas();
+}
+// the campaign's 60 km map: only its road network and its places are known up front; what stands on the land is
+// made as each tile streams in (reachdraw.js, urban.js)
+function reachLayout() {
+  initWorld();
+  for (const rd of WORLD.roads) for (let k = 0; k < rd.pts.length - 1; k++) { const a = rd.pts[k], b = rd.pts[k + 1]; roads.push({ ax: a.x, az: a.z, bx: b.x, bz: b.z, w: rd.w, kind: rd.kind }); }
+  for (const p of WORLD.places) TOWNS.push({ x: p.x, z: p.z, n: p.n, r: p.r, kind: p.kind, place: p, goals: siteGoals(p, Math.min(200, p.r * 0.5)) });
+  for (const p of WORLD.places) spot('vip', p.x, p.z, p.n);
 }
 // the attackers' own airstrip (Korvan Delta): runway, apron, two hangars, a small tower, a road from HQ
 function southfield(f) {

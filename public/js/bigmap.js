@@ -1,6 +1,7 @@
 // The map (M): the whole valley, you, your teammates, your vehicle, the objectives,
 // and enemies only while someone on your side can see them.
-import { heightAt, roadDist, PLAYX, PLAYZ, WATER, MAP, paved } from './terrain.js';
+import { heightAt, roadDist, PLAYX, PLAYZ, WATER, MAP, paved, STREAM, gridHeight } from './terrain.js';
+import { WORLD } from './reach.js';
 import { BUILDINGS } from './basin.js';
 import { trees, FRONT, TDM } from './layout.js';
 import { boxes, segment } from './collide.js';
@@ -13,17 +14,33 @@ import { TEAMS } from './data.js';
 import { OTYPES } from './ops.js';
 import { crates, TRUCK_FULL } from './vehicles.js';
 
-let PX = PLAYX > 6000 ? 10 : 5; // metres per pixel of the background (10 on the 20 km map, so the picture stays 2000 px)
+let PX = PLAYX > 20000 ? 30 : PLAYX > 6000 ? 10 : 5; // metres per pixel of the background (10 on the 20 km map, so the picture stays 2000 px)
 let bg = null, wrap = null, cv = null, open = false, drawT = 0;
 let W = Math.round(PLAYX * 2 / PX), H = Math.round(PLAYZ * 2 / PX);
 export const toC = (x, z) => [(x + PLAYX) / PX, (z + PLAYZ) / PX];
 export const fromC = (cx, cz) => [cx * PX - PLAYX, cz * PX - PLAYZ];
 export let MAPW = W, MAPH = H;
 // a new map: a new background, at the new size
-export function resetMap() { PX = PLAYX > 6000 ? 10 : 5; W = MAPW = Math.round(PLAYX * 2 / PX); H = MAPH = Math.round(PLAYZ * 2 / PX); bg = null; if (cv) { cv.width = W; cv.height = H; } if (mv) mv.mpp = 0; }
+export function resetMap() { PX = PLAYX > 20000 ? 30 : PLAYX > 6000 ? 10 : 5; W = MAPW = Math.round(PLAYX * 2 / PX); H = MAPH = Math.round(PLAYZ * 2 / PX); bg = null; if (cv) { cv.width = W; cv.height = H; } if (mv) mv.mpp = 0; }
 
+// the campaign's 60 km map: the land from the 32 m grid, the towns' outlines, the roads
+function reachBackground() {
+  const g = bg.getContext('2d'), img = g.createImageData(W, H), D = img.data;
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    const x = -PLAYX + i * PX, z = -PLAYZ + j * PX, h = gridHeight(x, z), k = (j * W + i) * 4, sh = Math.max(-1, Math.min(1, (gridHeight(x - PX, z - PX) - h) * 0.12));
+    let r, gg, b; if (h < WATER) { r = 58; gg = 92; b = 112; } else { const t = Math.min(1, Math.max(0, h / 300)); r = 92 + t * 70; gg = 104 + t * 46; b = 64 + t * 60; }
+    const l = 1 + sh * 0.35; D[k] = r * l; D[k + 1] = gg * l; D[k + 2] = b * l; D[k + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  g.strokeStyle = 'rgba(190,170,120,0.9)';
+  for (const rd of WORLD.roads) { g.lineWidth = rd.kind === 'highway' ? 2 : 1; g.beginPath(); rd.pts.forEach((p, n) => { const [a, c] = toC(p.x, p.z); if (n) g.lineTo(a, c); else g.moveTo(a, c); }); g.stroke(); }
+  for (const p of WORLD.places) { g.fillStyle = p.kind === 'city' ? 'rgba(70,60,52,0.85)' : 'rgba(90,78,66,0.8)'; g.beginPath(); for (let a = 0; a <= 6.3; a += 0.2) { let rr = p.r; while (rr > 0 && p.edge(p.x + Math.cos(a) * rr, p.z + Math.sin(a) * rr) < 0) rr -= 10; const [cx, cz] = toC(p.x + Math.cos(a) * rr, p.z + Math.sin(a) * rr); if (a) g.lineTo(cx, cz); else g.moveTo(cx, cz); } g.fill(); }
+  g.font = 'bold 13px sans-serif'; g.textAlign = 'center'; g.fillStyle = '#f2ead8';
+  for (const p of WORLD.places) { if (p.kind === 'village') continue; const [cx, cz] = toC(p.x, p.z); g.font = p.kind === 'city' ? 'bold 15px sans-serif' : '11px sans-serif'; g.fillText(p.n, cx, cz - (p.kind === 'city' ? p.r / PX + 4 : p.r / PX + 2)); }
+}
 function buildBackground() {
   bg = document.createElement('canvas'); bg.width = W; bg.height = H;
+  if (STREAM) return reachBackground();
   const g = bg.getContext('2d'), img = g.createImageData(W, H), D = img.data;
   for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
     const x = -PLAYX + i * PX, z = -PLAYZ + j * PX, h = heightAt(x, z), k = (j * W + i) * 4;
