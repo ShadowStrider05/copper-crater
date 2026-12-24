@@ -6,12 +6,12 @@
 // its centre. Side missions (in the spirit of Ghost Recon Wildlands): take out an officer, blow up a weapons cache,
 // steal plans, free a prisoner. For now the war is kept in this browser; the shared save comes in a later stage.
 import { WORLD, initWorld } from './reach.js';
-import { heightAt, WATER } from './terrain.js';
+import { heightAt, WATER, paved } from './terrain.js';
 import { actors, makeActor, spawnActor, NETF } from './actors.js';
 import { Brain, aiCfg } from './ai.js';
-import { navWindow, navWindowAt, buildFine } from './nav.js';
-import { spawnVehicle, removeVehicle } from './vehicles.js';
-import { isFree } from './collide.js';
+import { navWindow, navWindowAt, buildFine, findPath } from './nav.js';
+import { spawnVehicle, removeVehicle, vehicleSpot } from './vehicles.js';
+import { isFree, segment } from './collide.js';
 import { disposeTree } from './bake.js';
 import { NAMES, RANKS } from './data.js';
 import { sfx } from './audio.js';
@@ -115,14 +115,25 @@ function newSoldier(team, role, tag, name) {
   const a = makeActor({ team, role, name: name || `${RANKS[ni % RANKS.length]} ${NAMES[(ni * 7) % NAMES.length]}` }); ni++;
   new Brain(a); a.camp = tag; return a;
 }
-function spot(c, spread) {
-  for (let k = 0; k < 30; k++) {
-    const x = c.x + (Math.random() - .5) * spread, z = c.z + (Math.random() - .5) * spread, g = heightAt(x, z);
-    if (g < WATER + 0.3 || !isFree(x, z, 0.45, g + 0.4, g + 1.8)) continue;
-    return { x, z };
+// somewhere to stand out in the open: on dry ground, clear of walls, with open sky above (so nobody ends up shut
+// inside a building that can't be entered, where they could never be found)
+export function openSpot(x, z) {
+  const g = heightAt(x, z);
+  return g > WATER + 0.3 && isFree(x, z, 0.45, g + 0.4, g + 1.8) && !segment(x, g + 0.6, z, x, g + 40, z);
+}
+// in a town: out on the street (roads, pavements and squares all join up, where a back yard may be walled in)
+const STREET = new Set([1, 2, 4]);
+const town = c => c && (c.kind === 'city' || c.kind === 'town' || c.kind === 'village');
+function spot(c, spread, tries = 40) {
+  const street = town(c);
+  for (let pass = street ? 0 : 1; pass < 2; pass++) for (let k = 0; k < tries; k++) {
+    const x = c.x + (Math.random() - .5) * spread, z = c.z + (Math.random() - .5) * spread;
+    if (pass === 0 && !STREET.has(paved(x, z))) continue;
+    if (openSpot(x, z)) return { x, z };
   }
   return null;
 }
+export const _spot = spot;
 function put(a, c, spread, face) { const s = spot(c, spread) || spot(c, spread * 2); if (!s) return false; spawnActor(a, s.x, s.z, face ? yawTo(s.x, s.z, face.x, face.z) : Math.random() * 6.28); a.ammo.forEach(m => m.reserve *= 2); a.ai.reset(); return true; }
 function removeActor(a) { a.alive = false; a.body?.root.parent?.remove(a.body.root); if (a.body) disposeTree(a.body.root); const i = actors.indexOf(a); if (i >= 0) actors.splice(i, 1); }
 const ROLES = ['rifleman', 'rifleman', 'gunner', 'medic', 'marksman', 'at', 'smg', 'rifleman'];
@@ -137,12 +148,25 @@ function topUp(n) {
   const team = n.own === 'P' ? 'A' : 'B', here = count(a => a.camp.node === n);
   const max = team === 'B' ? Math.min(n.kind === 'city' || n.kind === 'hq' ? 14 : n.kind === 'town' || n.kind === 'airfield' ? 10 : 6, MAXFOE - count(a => a.team === 'B')) : Math.min(5, MAXFRIEND - count(a => a.team === 'A'));
   const left = Math.floor(n.g) - here;
-  for (let k = 0; k < Math.min(max - here, left); k++) {
+  const want = Math.min(max - here, left);
+  for (let k = 0; k < want; k++) {
     const a = newSoldier(team, ROLES[(n.spawned++) % ROLES.length], { node: n });
     // the first few hold the centre, the rest come in from round about (reinforcements)
     const far = here + k > 6 ? zoneR(n) * 2.2 : zoneR(n) * 1.3;
-    if (!put(a, n, far, n)) { removeActor(a); break; }
+    if (!put(a, n, far, n) && !put(a, n, zoneR(n) * 4, n)) {
+      removeActor(a);
+      // nowhere to stand: the rest of this garrison can't turn up, so it doesn't count any more
+      if (team === 'B') n.g = Math.min(n.g, here + k);
+      break;
+    }
   }
+}
+function take(n) {
+  n.own = 'P'; n.g = Math.min(4, WAR.stock.man); WAR.stock.man -= n.g; n.hold = 0; n.stuck = 0;
+  const v = { city: 1500, town: 600, village: 250 }[n.kind] || 400;
+  xp(v, `Took ${n.n}`); say(`${n.n} is yours (+${v} XP)`, 7); sfx('win');
+  for (const a of [...actors]) if (a.camp?.node === n) removeActor(a);
+  topUp(n);
 }
 function unliven(n) {
   n.live = false;
@@ -214,12 +238,26 @@ const MT = {
   rescue: { name: 'Free the prisoner', icon: '⚑' },
 };
 let mid = 1;
+// where a mission's target goes: open ground inside the place (the streets of a town, the yard of a site). Only spots
+// whose ground is already loaded can be checked, so far-off missions get a spot when you come near (see missionLive)
+// With `from` (where you are), only a spot you can walk to from there (a street on the far side of a river, or behind a
+// block with no way through, is passed over).
+export function missionSpot(node, from) {
+  let first = null;
+  for (let k = 0; k < 10; k++) {
+    const s = spot(node, zoneR(node) * (k < 6 ? 1.4 : 2.5), 40); if (!s) continue;
+    first ||= s;
+    if (!from) return s;
+    const p = findPath(from.x, from.z, s.x, s.z); if (p && (p.found || p.gap < 4)) return s;
+  }
+  return first;
+}
 function newMission() {
   const types = Object.keys(MT), type = types[(Math.random() * types.length) | 0];
   const cand = WAR.nodes.filter(n => n.own === 'E' && n.kind !== 'hq' && !WAR.missions.some(m => m.node === n) && dist(n, player.p) > 1500 && dist(n, player.p) < 9000);
   if (!cand.length) return;
   const node = cand[(Math.random() * cand.length) | 0];
-  const sp = spot({ x: node.x + (Math.random() - .5) * zoneR(node), z: node.z + (Math.random() - .5) * zoneR(node) }, 20) || { x: node.x, z: node.z };
+  const sp = missionSpot(node); if (!sp) return;
   const officer = `Colonel ${NAMES[(Math.random() * NAMES.length) | 0]}`;
   const m = { id: mid++, type, node, x: sp.x, z: sp.z, officer, prisoner: `Pvt ${NAMES[(Math.random() * NAMES.length) | 0]}`, done: false, prog: 0 };
   m.text = type === 'officer' ? `${MT.officer.name}: ${officer} at ${node.n}` : type === 'cache' ? `${MT.cache.name} at ${node.n}` : type === 'intel' ? `${MT.intel.name} from ${node.n}` : `${MT.rescue.name} held at ${node.n}`;
@@ -227,8 +265,9 @@ function newMission() {
 }
 function missionLive(m) {
   m.live = true;
-  if (m.type === 'officer') { const a = newSoldier('B', 'marksman', { mission: m, officer: m }, m.officer); put(a, m, 8, null); m.who = a; }
-  if (m.type === 'cache' && !NETF.client) { m.truck = spawnVehicle('B', m.x, m.z, Math.random() * 6.28, 'truck'); }
+  { const s = missionSpot(m.node, player.p); if (s) { m.x = s.x; m.z = s.z; } } // (now its ground is loaded: a spot you can get to)
+  if (m.type === 'officer') { const a = newSoldier('B', 'marksman', { mission: m, officer: m }, m.officer); if (!put(a, m, 8, null) && !put(a, m, 40, null)) { a.camp = null; removeActor(a); m.done = true; m.void = true; } else m.who = a; }
+  if (m.type === 'cache' && !NETF.client) { const v = vehicleSpot(m.x, m.z, 24, 4.2); m.truck = spawnVehicle('B', v.x, v.z, Math.random() * 6.28, 'truck'); }
   // guards
   for (let k = 0; k < 4 && count(a => a.team === 'B') < MAXFOE; k++) { const a = newSoldier('B', ROLES[k], { mission: m, node: m.node }); put(a, m, 26, m); }
 }
@@ -273,20 +312,22 @@ function updateCapture(dt) {
   for (const n of WAR.nodes) {
     if (!n.live || n.own !== 'E') continue;
     const R = zoneR(n);
-    const foes = actors.filter(a => a.alive && a.team === 'B' && Math.hypot(a.p.x - n.x, a.p.z - n.z) < R * 1.6).length;
+    const foes = actors.filter(a => a.alive && a.team === 'B' && Math.hypot(a.p.x - n.x, a.p.z - n.z) < R * 1.6);
     const mine = actors.some(a => a.alive && a.downed <= 0 && a.team === 'A' && Math.hypot(a.p.x - n.x, a.p.z - n.z) < R);
-    if (Math.floor(n.g) > count(a => a.camp.node === n)) topUp(n); // reinforcements while the garrison lasts
-    if (mine && !foes && n.g < 1) {
+    // reinforcements while the garrison lasts (and there's room for more soldiers)
+    const here = count(a => a.camp.node === n), room = MAXFOE - count(a => a.team === 'B');
+    const coming = Math.floor(n.g) > here && room > 0;
+    if (coming) topUp(n);
+    n.left = foes.length; n.coming = coming;
+    if (mine && !foes.length && !coming) {
       n.hold = (n.hold || 0) + dt;
       if (GAMEref) GAMEref.msg = `Taking ${n.n}… ${Math.ceil(HOLD - n.hold)}`;
-      if (n.hold >= HOLD) {
-        n.own = 'P'; n.g = Math.min(4, WAR.stock.man); WAR.stock.man -= n.g; n.hold = 0;
-        const v = { city: 1500, town: 600, village: 250 }[n.kind] || 400;
-        xp(v, `Took ${n.n}`); say(`${n.n} is yours (+${v} XP)`, 7); sfx('win');
-        for (const a of [...actors]) if (a.camp?.node === n) removeActor(a);
-        topUp(n);
-      }
-    } else if (mine && foes) n.hold = Math.max(0, (n.hold || 0) - dt * 0.5);
+      if (n.hold >= HOLD) take(n);
+    } else if (mine && foes.length <= 2 && !coming) {
+      // the last one or two holed up somewhere: after a while they give up (they also show on screen, see objectives)
+      n.stuck = (n.stuck || 0) + dt;
+      if (n.stuck > 60) { for (const a of foes) removeActor(a); n.g = 0; n.stuck = 0; say(`The last of ${n.n}'s garrison gave up`, 5); }
+    } else { n.stuck = 0; if (mine && foes.length) n.hold = Math.max(0, (n.hold || 0) - dt * 0.5); }
   }
   // a battle group that marched in for real: it takes the place if the defenders are gone
   for (const g of [...WAR.groups]) {
@@ -396,3 +437,45 @@ export function drawWar(g, me, tc, label) {
 globalThis.addEventListener?.('pagehide', () => { if (WAR.on) saveWar(); });
 // for tests: a fresh war run for a while with nobody playing
 export function _runWar(pl, hours, step = 600) { player = pl; fresh(); const log = []; for (let t = 0; t < hours * 3600; t += step) { const g0 = WAR.groups.length; strategic(step); if (t % 21600 === 0) log.push([t / 3600, WAR.nodes.filter(n => n.own === "P").length, WAR.groups.map(g => g.side).join(""), Math.round(WAR.stock.man), Math.round(WAR.eStock.man)]); } return log; }
+
+// ---------------------------------------------------------------- what to do next, for the HUD tracker, the markers and the compass
+// [{ key, icon, text, sub, x, z, y?, kind, prog }] nearest and most pressing first; WAR.track (a key) goes to the top
+export function objectives(pl) {
+  if (!WAR.on || !pl) return [];
+  const P = pl.p, out = [];
+  const d = o => Math.hypot(o.x - P.x, o.z - P.z);
+  // the place you're taking, or the nearest OPERA place to take
+  const live = WAR.nodes.filter(n => n.live && n.own === 'E' && d(n) < zoneR(n) * 3).sort((a, b) => d(a) - d(b));
+  const next = live[0] || WAR.nodes.filter(n => n.own === 'E' && n.kind !== 'hq').sort((a, b) => d(a) - d(b))[0];
+  if (next) {
+    const inZ = d(next) < zoneR(next);
+    const sub = !next.live ? `${kindName(next)} held by OPERA · about ${Math.max(1, Math.round(next.g))} soldiers` : next.hold > 0 ? `Hold the centre · ${Math.ceil(HOLD - next.hold)} s` : next.left ? `${next.left} OPERA soldier${next.left > 1 ? 's' : ''} left${next.coming ? ' · more coming' : ''}${inZ ? '' : ' · get into the centre'}` : next.coming ? 'Reinforcements coming' : 'Get into the centre and hold it';
+    out.push({ key: 'take' + next.id, kind: 'take', icon: '⚑', text: `Take ${next.n}`, sub, x: next.x, z: next.z, prog: (next.hold || 0) / HOLD });
+    // the last few defenders, so they can be found
+    if (next.live && next.left && next.left <= 3 && !next.coming) for (const a of actors) if (a.alive && a.team === 'B' && Math.hypot(a.p.x - next.x, a.p.z - next.z) < zoneR(next) * 1.6) out.push({ key: 'foe' + a.id, kind: 'foe', icon: '✕', text: 'OPERA soldier', sub: '', x: a.p.x, z: a.p.z, y: a.p.y + 2.2, small: true });
+  }
+  // attacks on your places near you (everywhere while you have OPERA's plans)
+  for (const g of WAR.groups) {
+    if ((g.side || 'E') !== 'E') continue;
+    const t = WAR.byId.get(g.to); if (!t || !(WAR.intelT > 0 || d(t) < 4000)) continue;
+    const eta = Math.max(0, Math.hypot(g.x - t.x, g.z - t.z) - zoneR(t)) / 1.6;
+    out.push({ key: 'def' + g.id, kind: 'defend', icon: '⛨', text: `Defend ${t.n}`, sub: eta > 30 ? `About ${Math.round(g.n)} OPERA soldiers, there in ${Math.ceil(eta / 60)} min` : `Under attack by about ${Math.round(g.n)} OPERA soldiers`, x: t.x, z: t.z });
+  }
+  // side missions, nearest first
+  for (const m of WAR.missions) {
+    if (m.done) continue;
+    let x = m.x, z = m.z;
+    if (m.type === 'officer' && m.who?.alive) { x = m.who.p.x; z = m.who.p.z; }
+    if (m.type === 'cache' && m.truck?.alive) { x = m.truck.x; z = m.truck.z; }
+    const sub = m.type === 'officer' ? `${m.officer} · kill him` : m.type === 'cache' ? 'An ammunition truck · blow it up' : m.type === 'intel' ? `Stand at the marker for 5 s${m.prog > 0 ? ` · ${Math.ceil(5 - m.prog)} s` : ''}` : 'Clear the guards, then stand at the marker for 3 s';
+    out.push({ key: 'm' + m.id, kind: 'mission', icon: MT[m.type].icon, text: m.text.split(':')[0].replace(/ (at|from|held at) .*/, '') + ` · ${m.node.n}`, sub, x, z, prog: m.type === 'intel' ? m.prog / 5 : m.type === 'rescue' ? m.prog / 3 : 0 });
+  }
+  const main = out.filter(o => !o.small), rest = out.filter(o => o.small);
+  main.sort((a, b) => (a.key === WAR.track ? -1 : b.key === WAR.track ? 1 : 0) || (a.kind === 'defend' ? -1 : 0) - (b.kind === 'defend' ? -1 : 0) || d(a) - d(b));
+  // the place to take stays first unless you picked something else or one of your places is under attack
+  const ti = main.findIndex(o => o.kind === 'take'); if (ti > 0 && !WAR.track && main[0].kind !== 'defend') main.unshift(main.splice(ti, 1)[0]);
+  return main.concat(rest);
+}
+const kindName = n => ({ city: 'A city', town: 'A town', village: 'A village', hq: 'A headquarters', airfield: 'An airfield', depot: 'A depot', quarry: 'A quarry', outpost: 'An outpost', mast: 'A radio mast', works: 'Works' })[n.kind] || 'A place';
+// pick which objective leads the tracker (the next one each time), or null to go back to the nearest
+export function cycleTrack(pl) { const o = objectives(pl).filter(x => !x.small); if (!o.length) return null; const i = o.findIndex(x => x.key === WAR.track); WAR.track = o[(i + 1) % o.length].key; return o[(i + 1) % o.length]; }

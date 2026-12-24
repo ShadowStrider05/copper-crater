@@ -26,6 +26,7 @@ import { rearmPulse } from './supplies.js';
 import { EYES } from './rangermodel.js';
 import { toggleMap, updateMap, mapOpen, initMapUI } from './bigmap.js';
 import { tickAI, indexFoliage, aiCfg, clearIntel } from './ai.js';
+import { objectives as campObjectives, cycleTrack } from './campaign.js';
 import { GAME, initModes, startRange, startCamp, startTDM, startFront, startOpsMode, opsCommander, refreshCommanders, lobbyLeader, castVote, placeRally, spawnOptions, teamLives, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
 import { rideCall, opsView, setUsing, drawOps, OTYPES, R_USE, R_HOLD, T as OPT, DIFFS, LIVES, BUDGETS } from './ops.js';
 import { initOpsUI, openOpsScreen, closeOpsScreen, opsScreenOpen, updateOpsScreen, opsAnswer, objLine } from './opsui.js';
@@ -183,6 +184,7 @@ const FOOT_ACTIONS = [
   ['drag', 'Drag a downed teammate (press again to let go)', ['KeyY']],
   ['radio', 'Radio: call riders into your 4x4 · everyone out · ask for a pickup', ['KeyK']],
   ['osprey', 'Call the Osprey to pick you up (Operations)', ['KeyO']],
+  ['tracker', 'Objective tracker on / off (Campaign)', ['KeyL']], ['trackNext', 'Track the next objective (Campaign)', ['KeyP']],
 ];
 const CAR_ACTIONS = [
   ['cFwd', 'Drive forward', ['KeyW']], ['cBack', 'Brake · reverse', ['KeyS']], ['cLeft', 'Steer left', ['KeyA']], ['cRight', 'Steer right', ['KeyD']],
@@ -210,7 +212,7 @@ const OSPREY_ACTIONS = [
 const BIND_SETS = [['foot', 'On foot', FOOT_ACTIONS], ['car', 'Ranger 4x4 and ammo truck', CAR_ACTIONS], ['jet', 'Jets (F-35A and A-10C)', JET_ACTIONS], ['osprey', 'MV-22B Osprey', OSPREY_ACTIONS]];
 const ACTIONS = BIND_SETS.flatMap(([set, , list]) => list.map(([id, label, d]) => [id, label, d, set]));
 // on-foot keys that still work while you are in a vehicle, so a vehicle key on them does two things at once
-const IN_VEHICLE = ['board', 'map', 'command', 'radio'];
+const IN_VEHICLE = ['board', 'map', 'command', 'radio', 'tracker', 'trackNext'];
 // the 4x4 used the on-foot keys until it got its own; someone who moved those keeps their keys in the 4x4
 const CAR_FROM_FOOT = { cFwd: 'fwd', cBack: 'back', cLeft: 'left', cRight: 'right', cBrake: 'jump', cOut: 'use', cSeat1: 'slot1', cSeat2: 'slot2', cSeat3: 'slot3', cSeat4: 'plate' };
 const KB = {};
@@ -430,7 +432,8 @@ $('goCamp').onclick = () => {
   if (MAPID !== 'reach') { loadMap('reach', () => $('goCamp').onclick()); return; }
   netOff(); setDestr(S.destr); startCamp(); applyLoadout(); started = true; equip(ME); hudMode(); beginMatch(); resume();
   const lk = lockedIn(LO);
-  msg(GAME.msg || `Campaign · ${MAP.name} · Fort Albion. Your war map is on M${lk.length ? ` · ${lk.length} locked item${lk.length > 1 ? 's' : ''} swapped for your rank` : ''}`, 6);
+  const first = campObjectives(ME)[0], lock = lk.length ? ` · ${lk.length} locked item${lk.length > 1 ? 's' : ''} swapped for your rank` : '';
+  msg(GAME.msg || (first ? `${first.text}, ${fmtD(Math.hypot(first.x - ME.p.x, first.z - ME.p.z))} ${dirName(first.x - ME.p.x, first.z - ME.p.z)}. Follow the marker · ${kn('tracker')} tracker · ${kn('map')} war map${lock}` : `Campaign · ${MAP.name}${lock}`), 9);
 };
 $('again').onclick = () => {
   sfx('ui'); $('board').style.display = 'none'; $('aar').style.display = 'none';
@@ -669,6 +672,15 @@ function drawCompass(heading) {
     let dd = hd - heading; if (dd > 180) dd -= 360; if (dd < -180) dd += 360;
     if (Math.abs(dd) < 75) { c.fillStyle = a.downed > 0 ? '#ffd060' : '#7db4ec'; c.fillRect(w / 2 + dd * 3 - 2, 23, 4, 4); }
   }
+  // the campaign's objectives on the compass: the one you're tracking bigger
+  if (GAME.mode === 'camp') campObjs.forEach((o, i) => {
+    if (o.small) return;
+    let hd = Math.atan2(o.x - P.x, -(o.z - P.z)) * 180 / Math.PI; if (hd < 0) hd += 360;
+    let dd = hd - heading; if (dd > 180) dd -= 360; if (dd < -180) dd += 360;
+    const x = w / 2 + Math.max(-75, Math.min(75, dd)) * 3, s = i === 0 ? 6 : 4;
+    c.fillStyle = o.kind === 'take' ? '#ee7a5e' : o.kind === 'defend' ? '#7db4ec' : '#e8c070';
+    c.beginPath(); c.moveTo(x, 28 - s * 1.6); c.lineTo(x + s, 28); c.lineTo(x - s, 28); c.closePath(); c.fill();
+  });
   c.fillStyle = '#e39a5f'; c.fillRect(w / 2 - 1, 0, 2, 6);
 }
 const scopeX = $('scope').getContext('2d');
@@ -886,6 +898,7 @@ function updateHud(dt) {
   $('oob').style.display = ME.alive && ME.oobT > 0 ? 'grid' : 'none';
   if (ME.oobT > 0) setT('oobT', `${Math.max(0, 6 - ME.oobT).toFixed(0)} s`);
   if (GAME.mode === 'front' && GAME.front) drawObjective();
+  drawCamp();
   if (GAME.mode === 'ops') { const h2 = drawOpsHud(); if (h2 && !rt) { $('hint').style.display = 'block'; setT('hint', h2); } }
   // scoreboard
   const showBoard = GAME.state === 'end' || K('board');
@@ -899,6 +912,38 @@ function marker(id, x, y, z, html, cls) {
   const vis = _pv.z < 1 && Math.abs(_pv.x) < 1.1 && Math.abs(_pv.y) < 1.1 && !scoped(ME);
   el.style.display = vis ? 'block' : 'none';
   if (vis) { el.style.left = ((_pv.x + 1) / 2 * innerWidth) + 'px'; el.style.top = ((1 - _pv.y) / 2 * innerHeight) + 'px'; if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; } el.className = cls || ''; }
+}
+// ---------- the campaign on the HUD: markers over every objective (with how far), and the tracker (a key shows and hides it)
+let campObjs = [], campT = 0, trackerOn = true, campMk = 0;
+try { trackerOn = localStorage.getItem('cc-tracker') !== '0'; } catch {}
+function campKeys() {
+  if (GAME.mode !== 'camp') return;
+  if (KP('tracker')) { trackerOn = !trackerOn; try { localStorage.setItem('cc-tracker', trackerOn ? '1' : '0'); } catch {} msg(trackerOn ? 'Objective tracker on' : `Objective tracker off · ${kn('tracker')} to show it`, 1.6); }
+  if (KP('trackNext')) { const o = cycleTrack(ME); if (o) msg(`Tracking: ${o.text}`, 2); }
+}
+const dirName = (dx, dz) => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(((Math.atan2(dx, -dz) * 180 / Math.PI + 360) % 360) / 45) % 8];
+const fmtD = d => d < 1000 ? `${Math.round(d / 10) * 10} m` : `${(d / 1000).toFixed(1)} km`;
+function drawCamp() {
+  const box = $('ctrack');
+  if (GAME.mode !== 'camp' || !GAME.war?.on) { if (box.style.display !== 'none') box.style.display = 'none'; for (let i = 0; i < campMk; i++) { const el = document.getElementById('mk-c' + i); if (el) el.style.display = 'none'; } campObjs = []; return; }
+  if ((campT -= 1 / 30) <= 0) { campT = 0.25; campObjs = campObjectives(ME); }
+  // markers: every objective while the tracker is on, the one you're tracking when it's off; the last defenders always
+  let k = 0;
+  campObjs.forEach((o, i) => {
+    if (!trackerOn && i > 0 && !o.small) return;
+    const d = Math.hypot(o.x - P.x, o.z - P.z), y = o.y ?? heightAt(o.x, o.z) + (o.kind === 'take' ? 14 : 4);
+    const cls = (o.small ? 'cf' : o.kind === 'take' ? 'ct' : o.kind === 'defend' ? 'cd' : 'cm') + (i === 0 ? ' lead' : '');
+    marker('mk-c' + k++, o.x, y, o.z, o.small ? `<b>${o.icon}</b>` : `<b>${o.icon}</b><br>${esc(i === 0 || d < 400 ? o.text : '')}<small>${fmtD(d)}</small>`, cls);
+  });
+  for (let i = k; i < campMk; i++) { const el = document.getElementById('mk-c' + i); if (el) el.style.display = 'none'; }
+  campMk = Math.max(campMk, k);
+  // the tracker
+  box.style.display = trackerOn ? 'block' : 'none';
+  if (!trackerOn) return;
+  const main = campObjs.filter(o => !o.small).slice(0, 5);
+  const html = `<h4>Objectives</h4>` + (main.length ? main.map((o, i) => { const d = Math.hypot(o.x - P.x, o.z - P.z); return `<div class="o${i === 0 ? ' top' : ''}"><i>${o.icon}</i><b>${esc(o.text)}</b><em>${fmtD(d)} ${dirName(o.x - P.x, o.z - P.z)}</em><span>${esc(o.sub)}</span>${o.prog > 0 ? `<div class="bar"><i style="width:${Math.min(100, o.prog * 100)}%"></i></div>` : ''}</div>`; }).join('') : '<div class="o"><span>Nothing to do nearby</span></div>')
+    + `<div class="k">${kn('trackNext')} track the next one · ${kn('tracker')} hide · ${kn('map')} war map</div>`;
+  if (box.dataset.h !== html) { box.innerHTML = html; box.dataset.h = html; }
 }
 // ---------- Operations on the HUD: the objective list, markers, what Use does here, and progress
 const OPT_RD = 10;
@@ -1507,6 +1552,7 @@ function frameBody(now) {
     inp.holdingBreath = VM.holding;
     if (opsUseOn && (!ME.alive || GAME.mode !== 'ops')) { opsUseOn = false; if (isClient()) netOps({ a: 'use', on: false }); else setUsing(ME, false); }
     if (KP('command') && GAME.mode === 'ops') openOps(!ME.alive && ME.lives > 0 ? 'respawn' : 'command');
+    campKeys();
     if (!ME.alive) {
       if (KP('map')) openMap();
       if ((GAME.mode === 'ops' || GAME.mode === 'front') && ME.lives <= 0 && !ME.anim?.fall) spectate(dt); else SPEC.on = false;

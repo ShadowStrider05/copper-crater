@@ -163,6 +163,12 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
 #marks div{position:absolute;transform:translate(-50%,-100%);text-align:center;font-size:14px;font-weight:600;text-shadow:0 1px 2px #000;white-space:nowrap}
 #marks b{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;border:2px solid #e39a5f;background:rgba(0,0,0,.4);font-size:14px}
 #marks .r b{border-color:#6aa8e8;border-radius:4px}
+#marks .cm b{border-color:#e8c070;color:#e8c070}#marks .ct b{border-color:#ee7a5e;color:#ee7a5e}#marks .cd b{border-color:#6aa8e8;color:#6aa8e8}#marks .cf b{width:14px;height:14px;font-size:10px;border-color:#ff5a3c;color:#ff5a3c}#marks .lead b{width:30px;height:30px;font-size:17px;box-shadow:0 0 8px rgba(232,192,112,.7)}
+#marks small{display:block;font-weight:500;font-size:12px;opacity:.85}
+#ctrack{position:absolute;left:16px;top:120px;width:min(340px,40vw);display:none;background:var(--panel);border-radius:8px;padding:8px 10px;text-shadow:0 1px 2px #000}
+#ctrack h4{margin:0 0 4px;font-size:15px;color:var(--dim);font-weight:600}#ctrack .o{display:grid;grid-template-columns:22px 1fr auto;gap:2px 6px;padding:4px 0;border-top:1px solid rgba(255,255,255,.08)}
+#ctrack .o i{font-style:normal;text-align:center}#ctrack .o b{font-weight:600}#ctrack .o span{grid-column:2/4;font-size:13px;color:var(--dim)}#ctrack .o em{font-style:normal;font-size:13px;color:var(--dim)}
+#ctrack .o.top b{color:#e8c070}#ctrack .bar{grid-column:2/4;height:3px;background:rgba(255,255,255,.12)}#ctrack .bar i{display:block;height:100%;background:#e8c070}#ctrack .k{font-size:12px;color:var(--dim);margin-top:4px}
 #blackout{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none}
 #daze{position:absolute;inset:0;opacity:0;pointer-events:none;background:radial-gradient(ellipse at center,rgba(0,0,0,.25) 0%,rgba(0,0,0,.55) 35%,rgba(0,0,0,.92) 70%,#000 100%)}
 #eyeL,#eyeR{position:absolute;top:0;bottom:0;width:64%;opacity:0;pointer-events:none}
@@ -181,7 +187,7 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
   <div id="comp"><canvas id="compC" width="460" height="28"></canvas></div>
   <div id="score"><span class="a" id="scA">0</span><span class="t" id="scT">10:00</span><span class="b" id="scB">0</span></div>
   <div id="obj"><div class="h" id="objH"></div><div class="pts" id="objPts"></div><div class="meter"><i id="objB"></i></div><div class="s" id="objS"></div></div>
-  <div id="marks"></div>
+  <div id="marks"></div><div id="ctrack"></div>
   <div id="xh"><i></i><i></i><i></i><i></i></div><div id="hitm"></div>
   <div id="dirs"><i></i><i></i><i></i><i></i></div>
   <div id="feed"></div>
@@ -396,7 +402,7 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
           <span class="kick">CAMPAIGN</span>
           <span class="ttl">The War for<br>Harrow Reach</span>
           <span class="map">60 x 60 km · nine cities · never ends</span>
-          <span class="txt" id="campText">You start at Fort Albion with a squad of three, two 4x4s and an ammo truck. Kill a town's garrison and hold its centre to take it; OPERA sends battle groups to take places back, even while nobody is playing. Side missions are on the war map (M): officers, weapons caches, enemy plans and prisoners.</span>
+          <span class="txt" id="campText">You start at Fort Albion with a squad of three, two 4x4s and an ammo truck. Kill a town's garrison and hold its centre to take it; OPERA sends battle groups to take places back, even while nobody is playing. Side missions: officers, weapons caches, enemy plans and prisoners. Every objective is marked on screen with how far it is; L shows or hides the objective tracker and P picks the one to follow.</span>
           <span class="lk" id="campLocks"></span>
           <span class="lk" id="campNote"></span>
           <span class="cta" id="campCta">Deploy</span>
@@ -478,7 +484,7 @@ if (location.hostname === 'coppercrater.pages.dev' || location.hostname.endsWith
 addEventListener('error', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Something failed to load: ' + (e.message || e.target?.src || 'unknown error') + '. Try reloading the page.'; });
 addEventListener('unhandledrejection', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Error: ' + (e.reason?.message || e.reason); });
 </script>
-<script>window.CC_BUILD = '1798082500';</script>
+<script>window.CC_BUILD = '1798083410';</script>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
 </script>
