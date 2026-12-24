@@ -406,6 +406,16 @@ function clientMsg(m) {
     case 'bye': { const w = m.why || 'The host closed the match'; if (helloWait) { clearTimeout(helloWait.t); const e = new Error(w); e.upd = m.upd === 'old' || m.upd === 'host-old' ? m.upd : null; helloWait.reject(e); helloWait = null; leave(); } else leave(w); return; }
     case 'upd': UI.hostUpdating?.(String(m.b || '')); return; // the host is switching to a new build: follow it
     case 'roster': syncRoster(m.r || []); return;
+    case 'wear': { // what the match did to each soldier (host's tally): parts' damage, lost limbs, deaths
+      for (const r of Array.isArray(m.w) ? m.w.slice(0, 500) : []) {
+        const a = r?.[0] === NET.myId ? ME : puppets.get(r?.[0]); if (!a) continue;
+        const d = {}, lost = {};
+        for (const k of ['head', 'chest', 'belly', 'armL', 'armR', 'legL', 'legR']) { const v = num(r[1]?.[k]); if (v > 0) d[k] = Math.min(60, v); }
+        for (const k of ['head', 'legL', 'legR', 'shinL', 'shinR', 'armL', 'armR']) if (r[2]?.[k]) lost[k] = 1;
+        a.wear = { d, lost, deaths: Math.max(0, Math.min(999, num(r[3]) | 0)) };
+      }
+      UI.wear?.(); return;
+    }
     case 'lobby': {
       NET.lobbyView = m; NET.hostName = m.m?.find?.(x => x.host)?.name || NET.hostName;
       if (helloWait) { clearTimeout(helloWait.t); helloWait.resolve(m); helloWait = null; }
@@ -707,5 +717,7 @@ export function lobbyLaunch(plan) {
 }
 
 // the host is about to switch to a new build: tell everyone connected (lobby and match) so they follow and come back
+// the host's tally of what the match did to each soldier, sent once when it ends (for the squad photo)
+export function netWear(rows) { toAll({ t: 'wear', w: rows }); }
 export function netUpdating(b) { for (const r of NET.peers) send(r, { t: 'upd', b: String(b || '') }); }
 export function netDrag(t) { NET.peer?.send({ t: 'drag', id: t ? t.netId : 0 }); }
