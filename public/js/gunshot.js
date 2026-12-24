@@ -19,6 +19,7 @@ const keyOf = (id, att) => id + '|' + JSON.stringify(att || {});
 // a data URL of the gun's picture, or '' if it can't be drawn here
 export function gunPicture(renderer, id, att = {}, w = 360, h = 140) {
   if (!WEAPONS[id] || !renderer) return '';
+  if (/glstub/.test(location.search)) return 'preview-guns/' + id + '.png'; // PREVIEW ONLY: pictures drawn on a real graphics chip
   const k = keyOf(id, att) + '|' + w + 'x' + h; if (cache.has(k)) return cache.get(k);
   let url = '';
   try { url = draw(renderer, id, att, w, h); } catch (e) { console.warn('gun picture', id, e); }
