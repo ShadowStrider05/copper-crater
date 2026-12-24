@@ -647,7 +647,7 @@ function drawPhotos() {
     before.className = 'ph'; after.className = 'ph';
     box.querySelector('.phB').replaceChildren(before); box.querySelector('.phA').replaceChildren(after);
     box.style.display = '';
-  } catch (e) { reportOnce('squad photo', e); box.style.display = 'none'; }
+  } catch (e) { console.warn('squad photo', e); box.style.display = 'none'; } // the photo is a nice extra: if it can't be taken, the report goes on without it
 }
 function renderAAR() {
   const box = $('aar'); if (!box) return;

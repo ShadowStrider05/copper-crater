@@ -225,13 +225,21 @@ class Line {
 
 // ---------------------------------------------------------------- after a match: before and after, as old photos
 let photoLine = null;
-const photoRT = { rt: null, w: 0, h: 0 };
+const photoRT = { rt: null, w: 0, h: 0, msaa: false };
+const PHOTO = { msaa: true };
 function renderTo(renderer, scene, cam, w, h) {
-  if (!photoRT.rt || photoRT.w !== w || photoRT.h !== h) { photoRT.rt?.dispose(); photoRT.rt = new THREE.WebGLRenderTarget(w, h, renderer.capabilities.isWebGL2 ? { samples: 4 } : {}); photoRT.rt.texture.colorSpace = THREE.SRGBColorSpace; photoRT.w = w; photoRT.h = h; }
-  const prev = renderer.getRenderTarget(), ac = renderer.autoClear;
-  renderer.setRenderTarget(photoRT.rt); renderer.autoClear = true; renderer.clear(); renderer.render(scene, cam);
-  const px = new Uint8Array(w * h * 4); renderer.readRenderTargetPixels(photoRT.rt, 0, 0, w, h, px);
-  renderer.setRenderTarget(prev); renderer.autoClear = ac;
+  const msaa = PHOTO.msaa && renderer.capabilities.isWebGL2;
+  if (!photoRT.rt || photoRT.w !== w || photoRT.h !== h || photoRT.msaa !== msaa) { photoRT.rt?.dispose(); photoRT.rt = new THREE.WebGLRenderTarget(w, h, msaa ? { samples: 4 } : {}); photoRT.rt.texture.colorSpace = THREE.SRGBColorSpace; Object.assign(photoRT, { w, h, msaa }); }
+  const prev = renderer.getRenderTarget(), ac = renderer.autoClear, px = new Uint8Array(w * h * 4);
+  try {
+    renderer.setRenderTarget(photoRT.rt); renderer.autoClear = true; renderer.clear(); renderer.render(scene, cam);
+    renderer.readRenderTargetPixels(photoRT.rt, 0, 0, w, h, px);
+  } catch (e) {
+    if (!msaa) throw e;
+    PHOTO.msaa = false; photoRT.rt.dispose(); photoRT.rt = null; // some graphics drivers can't smooth an off-screen picture: take it without
+    renderer.setRenderTarget(prev); renderer.autoClear = ac;
+    return renderTo(renderer, scene, cam, w, h);
+  } finally { renderer.setRenderTarget(prev); renderer.autoClear = ac; }
   return px;
 }
 // members: [{ team, skin, gun, att, name, wear }], worn: false for "before", true for "after"
