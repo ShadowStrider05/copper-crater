@@ -2,7 +2,8 @@
 // Everything is worked out here from noise, so the game needs no photos or outside files. Run with node (needs pngjs),
 // then turn the two PNGs into WebP (quality 86) and keep only the WebP files in public/tex:
 //   node tools/maketex.mjs
-//   python3 -c "from PIL import Image; [Image.open(f'public/tex/detail-{k}.png').save(f'public/tex/detail-{k}.webp', 'WEBP', quality=86, method=6) for k in 'an']"
+//   python3 -c "from PIL import Image; Image.open('public/tex/detail-a.png').convert('RGB').save('public/tex/detail-a.webp', 'WEBP', quality=86, method=6); Image.open('public/tex/detail-n.png').save('public/tex/detail-n.webp', 'WEBP', quality=86, method=6)"
+//   (detail-a drops its height channel: the game doesn't use it, and browsers can spoil colour stored beside a low alpha)
 //   rm public/tex/detail-a.png public/tex/detail-n.png
 // Each picture is an atlas of 8 tiles (4 across, 2 down), 512 px each: 448 px of tileable surface with a 32 px border of
 // the same surface wrapped round, so the smaller copies the graphics card makes don't bleed one tile into the next.
