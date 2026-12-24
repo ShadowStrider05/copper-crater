@@ -41,6 +41,17 @@ button.ghost{background:transparent;border:1px solid #6b6450}
 #load .tools{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
 #load .credits{flex-basis:100%;text-align:center;font-size:11px;color:#9c917b}
 #load .tools span{border:1px solid rgba(239,232,216,.25);border-radius:4px;padding:3px 9px;background:rgba(0,0,0,.25)}
+#titleNav{display:none;flex-direction:column;gap:8px;margin-top:26px;width:min(340px,80vw)}
+#load.ready #titleNav{display:flex}#load.ready #bar,#load.ready #step{display:none}
+#titleNav button{width:100%;font-size:21px;letter-spacing:.14em;text-transform:uppercase;padding:13px 20px}
+#titleNav .tbtn{background:rgba(10,8,6,.55);border:1px solid rgba(239,232,216,.22)}#titleNav .tbtn:hover{background:rgba(200,116,63,.28);border-color:var(--cu2)}
+#tPanel{position:absolute;inset:0;z-index:5;display:grid;place-items:center;background:rgba(8,7,5,.72);backdrop-filter:blur(3px);padding:16px}
+#tPanel .tin{width:min(760px,100%);max-height:calc(100vh - 32px);overflow:auto;background:#1d1b16;border:1px solid #4a4334;border-radius:12px;padding:22px 24px;text-align:left}
+#tPanel h2{margin:0 0 10px;font-size:32px}#tPanel p{margin:6px 0;color:#d6c9ad}#tPanel .tpbtns{display:flex;gap:10px;justify-content:flex-end;margin-top:16px}
+#tPanel table{width:100%;border-collapse:collapse;font-size:14.5px;margin:8px 0}#tPanel th{text-align:left;color:var(--cu2);font:600 16px 'Barlow Condensed',sans-serif;letter-spacing:.04em;padding:6px 8px;border-bottom:1px solid #3d382c}
+#tPanel td{padding:7px 8px;border-bottom:1px solid #2f2b22;vertical-align:top}#tPanel td:first-child{font:600 16px 'Barlow Condensed',sans-serif;color:var(--ink);white-space:nowrap}
+#tPanel .mail{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0}#tPanel .mail a{font:600 22px 'Barlow Condensed',sans-serif;color:var(--cu2);letter-spacing:.03em}
+#tPanel .note{font-size:13px;color:var(--dim)}
 #err{color:#ffb39a;max-width:560px;font-size:14px}
 </style>
 <div id="load">
@@ -61,8 +72,18 @@ button.ghost{background:transparent;border:1px solid #6b6450}
     <div id="bar"><i></i></div>
     <div id="step">Loading three.js…</div>
     <div id="err"></div>
-    <button id="go">Deploy</button>
+    <nav id="titleNav" aria-label="Main menu">
+      <button id="go">Play</button>
+      <button class="tbtn" id="tSettings">Settings</button>
+      <button class="tbtn" id="tSpecs">Specifications</button>
+      <button class="tbtn" id="tSupport">Support</button>
+      <button class="tbtn" id="tQuit">Quit Game</button>
+    </nav>
   </div>
+  <div id="tPanel" role="dialog" aria-modal="true" aria-labelledby="tPanelH" style="display:none"><div class="tin">
+    <h2 id="tPanelH"></h2><div id="tPanelB"></div>
+    <div class="tpbtns"><button class="ghost" id="tPanelX">Back</button></div>
+  </div></div>
   <div class="foot">
     <div>Made by <b>WildHavenGames Studio</b></div>
     <div class="tools"><span>three.js r160</span><span>WebGL 2</span><span>Web Audio API</span><span>Custom ballistics and movement</span><span>Built with Claude by Anthropic</span></div>
@@ -208,28 +229,87 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
 </div>
 
 <style>
-#menu{position:fixed;inset:0;z-index:40;display:none;place-items:center;background:rgba(12,11,9,.78);backdrop-filter:blur(4px);padding:16px;overflow:auto}
-#menu .card{width:min(980px,100%);background:#1d1b16;border:1px solid #3d382c;border-radius:12px;padding:22px}
+/* ---------- main menu: full screen, header with tabs and your rank */
+#menu{position:fixed;inset:0;z-index:40;display:none;grid-template-rows:auto minmax(0,1fr) auto;background:linear-gradient(115deg,rgba(14,12,9,.94) 0%,rgba(18,15,11,.86) 55%,rgba(40,24,14,.78) 100%);backdrop-filter:blur(5px)}
+#menu .mhead{display:flex;align-items:center;gap:18px;padding:12px 22px;border-bottom:1px solid #3d382c;background:rgba(10,9,7,.55);flex-wrap:wrap}
+#menu .brand{display:grid;line-height:1}#menu .brand span{font:600 12px 'Barlow Condensed',sans-serif;color:var(--cu2);letter-spacing:.12em;text-transform:uppercase}
+#menu .brand b{font:700 30px 'Barlow Condensed',sans-serif;letter-spacing:.03em;color:#f3e6cc}
+#tabs{display:flex;gap:2px;flex-wrap:wrap;flex:1}
+#tabs button{background:transparent;border-radius:0;padding:10px 16px;font-size:18px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);border-bottom:3px solid transparent}
+#tabs button:hover{color:var(--ink);background:rgba(255,255,255,.04)}#tabs button.on{color:var(--ink);border-bottom-color:var(--cu);background:transparent}
+#rankBtn{display:flex;align-items:center;gap:10px;background:rgba(0,0,0,.35);border:1px solid #4a4334;border-radius:8px;padding:6px 12px 6px 8px;text-align:left;min-width:220px}
+#rankBtn:hover{border-color:var(--cu);background:rgba(0,0,0,.5)}
+.rk{display:grid;place-items:center;width:46px;height:46px;flex:none;clip-path:polygon(50% 0,100% 22%,100% 70%,50% 100%,0 70%,0 22%);background:linear-gradient(160deg,var(--cu2),#7a3f1c);font:700 15px 'Barlow Condensed',sans-serif;color:#1a120a;letter-spacing:.02em}
+.rk.big{width:84px;height:84px;font-size:26px}
+#rankBtn .rn{display:grid;gap:1px;min-width:0;flex:1}#rankBtn .rn b{font:600 16px 'Barlow Condensed',sans-serif;letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#rankBtn small{font:500 12.5px Barlow,sans-serif;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.xpbar{display:block;height:4px;background:rgba(255,255,255,.14);border-radius:2px;overflow:hidden;margin-top:3px}.xpbar i{display:block;height:100%;background:linear-gradient(90deg,var(--cu),var(--cu2))}
+#menu .mbody{overflow:auto;padding:20px 22px}
+#menu .mfoot{display:flex;gap:10px;align-items:center;padding:10px 22px;border-top:1px solid #3d382c;background:rgba(10,9,7,.5);font-size:13px;color:var(--dim)}
+#menu .mfoot .sp{flex:1}
 #menu h2{margin:0;font-size:34px;line-height:1.05}
-#menu .top{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:14px}
-#tabs{display:flex;gap:6px;flex-wrap:wrap}
-#tabs button{background:#2a271f;padding:8px 16px;font-size:16px}#tabs button.on{background:var(--cu)}
 .pane{display:none}.pane.on{display:block}
-.modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+.sec{margin:0 0 8px;font:700 15px 'Barlow Condensed',sans-serif;letter-spacing:.14em;text-transform:uppercase;color:var(--cu2)}
+.stepH{display:flex;align-items:center;gap:8px;margin:16px 0 8px;font:600 15px 'Barlow Condensed',sans-serif;letter-spacing:.1em;text-transform:uppercase;color:#cbbd9f}
+.stepH b{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--cu);color:#1a120a;font-size:13px;letter-spacing:0}
+/* play: the campaign tile on the left, everything else on the right */
+.phome{display:grid;grid-template-columns:minmax(300px,.9fr) minmax(0,1.4fr);gap:22px;align-items:start;max-width:1500px;margin:0 auto}
+#goCamp{position:relative;display:grid;align-content:end;gap:8px;min-height:460px;padding:26px;text-align:left;border-radius:10px;border:2px solid var(--cu);overflow:hidden;
+  background:linear-gradient(180deg,rgba(0,0,0,0) 30%,rgba(0,0,0,.78) 100%),radial-gradient(120% 90% at 80% 10%,#9a5a2c 0%,#4a2a16 40%,#1c140d 80%);box-shadow:0 10px 40px rgba(0,0,0,.45),inset 0 0 0 1px rgba(255,255,255,.06)}
+#goCamp:hover{border-color:var(--cu2);transform:translateY(-1px);box-shadow:0 14px 48px rgba(200,116,63,.28)}
+#goCamp svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#goCamp>*{position:relative}
+#goCamp .kick{font:700 14px 'Barlow Condensed',sans-serif;letter-spacing:.24em;color:var(--cu2)}
+#goCamp .ttl{font:700 clamp(44px,5vw,72px)/.92 'Barlow Condensed',sans-serif;color:#f6ead2;letter-spacing:.01em}
+#goCamp .map{font:600 22px 'Barlow Condensed',sans-serif;color:#e7d6b6;letter-spacing:.04em}
+#goCamp .txt{font:500 15px/1.45 Barlow,sans-serif;color:#d6c9ad;max-width:520px}
+#goCamp .cta{justify-self:start;margin-top:6px;background:var(--cu);color:#1a120a;border-radius:6px;padding:12px 30px;font:700 20px 'Barlow Condensed',sans-serif;letter-spacing:.1em}
+#goCamp:hover .cta{background:var(--cu2)}#goCamp .lk{font:500 13px Barlow,sans-serif;color:#f1c9a5}
+#goCamp:disabled{opacity:.6;cursor:wait}
+.mcards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.mcard{display:grid;gap:4px;text-align:left;background:#211e18;border:1px solid #3d382c;border-radius:8px;padding:14px 16px;min-height:110px;align-content:start}
+.mcard h4{margin:0;font:700 21px 'Barlow Condensed',sans-serif;letter-spacing:.03em}.mcard p{margin:0;font:400 13.5px/1.4 Barlow,sans-serif;color:var(--dim);letter-spacing:0}
+.mcard:hover{background:#2a261e;border-color:#6b6450}.mcard.on{border-color:var(--cu);background:#3a2a1e;box-shadow:inset 0 0 0 1px var(--cu)}
+.mcard:disabled{opacity:.45;cursor:not-allowed}
+.mcard .tag{font:600 11.5px Barlow,sans-serif;color:var(--cu2);letter-spacing:.04em}
+.goRow{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:16px}
+#createGame{font-size:21px;letter-spacing:.1em;padding:14px 40px;text-transform:uppercase}
 .mode{background:#26231c;border:1px solid #3d382c;border-radius:10px;padding:16px;display:grid;gap:8px}
 .mode h3{margin:0;font:700 24px 'Barlow Condensed',sans-serif}.mode p{margin:0;color:var(--dim)}
+.pausep{max-width:520px;margin:6vh auto 18px;display:grid;gap:10px;text-align:center}
+.pausep h3{margin:0 0 6px;font:700 44px 'Barlow Condensed',sans-serif;letter-spacing:.06em}
+.pausep button{font-size:20px;letter-spacing:.1em;text-transform:uppercase;padding:14px}
 #menu label{display:grid;grid-template-columns:120px minmax(0,1fr) 46px;align-items:center;gap:10px;margin:6px 0;font-size:15px}
 #menu input[type=range]{width:100%;accent-color:var(--cu);min-height:30px}
 #menu input[type=text]{font:16px Barlow,sans-serif;background:#2a271f;color:var(--ink);border:1px solid #4a4334;border-radius:6px;padding:6px 8px;min-height:40px;width:100%;box-sizing:border-box}
 #menu label.chk{display:flex;gap:10px;align-items:center}#menu label.chk input{width:20px;height:20px;accent-color:var(--cu)}
 #menu select{font:16px Barlow,sans-serif;background:#2a271f;color:var(--ink);border:1px solid #4a4334;border-radius:6px;padding:6px 8px;min-height:40px;width:100%}
 #menu table{width:100%;border-collapse:collapse;font-size:14px}#menu td{padding:4px 6px;border-bottom:1px solid #2f2b22}#menu td:first-child{color:var(--cu2);font-family:'Barlow Condensed',sans-serif;font-weight:600;font-size:15px;white-space:nowrap;width:140px}
-.lo{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:18px}
+/* loadouts: saved slots, then the gun list, then attachments and stats */
+.lo3{display:grid;grid-template-columns:240px minmax(0,1fr) minmax(0,1.2fr);gap:18px;max-width:1500px;margin:0 auto}
+.lslot{display:grid;gap:2px;text-align:left;background:#211e18;border:1px solid #3d382c;border-radius:8px;padding:10px 12px;margin-bottom:8px;width:100%}
+.lslot b{font:600 18px 'Barlow Condensed',sans-serif}.lslot small{font:400 12.5px Barlow,sans-serif;color:var(--dim);letter-spacing:0}
+.lslot.on{border-color:var(--cu);background:#3a2a1e}.lslot:hover{border-color:#6b6450}
+.lslot .lkw{color:#f1a27a;font:500 12px Barlow,sans-serif;letter-spacing:0}
 .guns{display:grid;gap:6px}
-.guns button{display:flex;justify-content:space-between;background:#26231c;border:1px solid #3d382c;text-align:left;font-size:17px;padding:10px 14px}
-.guns button span{color:var(--dim);font:500 14px Barlow,sans-serif}
+.guns button{display:flex;justify-content:space-between;gap:8px;background:#26231c;border:1px solid #3d382c;text-align:left;font-size:17px;padding:10px 14px}
+.guns button span{color:var(--dim);font:500 14px Barlow,sans-serif;text-align:right}
 .guns button.on{border-color:var(--cu);background:#3a2a1e}
+.guns button .lock,.lockTag{color:#f1a27a;font:600 12px Barlow,sans-serif;white-space:nowrap}
+/* armory */
+.arm{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px;margin-bottom:18px}
+.arm div{background:#211e18;border:1px solid #3d382c;border-radius:8px;padding:10px 12px;display:grid;gap:2px}
+.arm div b{font:600 17px 'Barlow Condensed',sans-serif}.arm div small{color:var(--dim);font-size:12.5px}
+.arm .open{border-color:#56683f}.arm .open em{color:#a9cf88}.arm .shut{opacity:.72}.arm .shut em{color:#f1a27a}
+.arm em{font:600 12.5px Barlow,sans-serif;font-style:normal}
+.acct{display:grid;grid-template-columns:minmax(280px,.8fr) minmax(0,1.2fr);gap:22px;max-width:1300px;margin:0 auto}
+.acct .me{display:flex;gap:16px;align-items:center}
+.ranks{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:4px 14px;font-size:14px}
+.ranks div{display:flex;justify-content:space-between;gap:8px;border-bottom:1px solid #2f2b22;padding:3px 0}.ranks .now{color:var(--cu2);font-weight:600}.ranks .done{color:var(--dim)}
 #supply{position:fixed;inset:0;z-index:30;background:rgba(14,12,9,.92);display:grid;place-items:center;font-family:Barlow,sans-serif;color:#e9dfc8}
+</style>
+<style>
+.guns{display:grid;gap:6px}
 #supply .sIn{width:min(1280px,96vw);height:min(820px,94vh);display:flex;flex-direction:column;gap:10px}
 #supply .sHead{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:1px solid #3d382c;padding-bottom:8px}
 #supply h2{margin:0;font:700 32px 'Barlow Condensed',sans-serif;color:var(--cu)}#supply h3{margin:6px 0;font:700 18px 'Barlow Condensed',sans-serif;letter-spacing:.5px;text-transform:uppercase;color:#cbbd9f}
@@ -274,6 +354,17 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
 #board .tm{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
 #board table{width:100%;border-collapse:collapse;font-size:15px}#board th{text-align:left;color:var(--dim);font-weight:500;padding:4px}#board td{padding:4px;border-top:1px solid #2f2b22}
 #board .me td{color:var(--cu2);font-weight:600}
+#aar{margin-top:14px;border-top:1px solid #3d382c;padding-top:14px}
+#aar .aarHead{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+#aar .aarK{font:600 13px 'Barlow Condensed',sans-serif;letter-spacing:.14em;text-transform:uppercase;color:var(--cu2)}
+#aar h3{margin:2px 0 6px;font:700 30px 'Barlow Condensed',sans-serif}
+#aar .aarBar{position:relative;height:10px;background:rgba(255,255,255,.12);border-radius:5px;overflow:hidden;max-width:520px}
+#aar .aarBar i{position:absolute;left:0;top:0;bottom:0;border-radius:5px}#aar .aarBar .old{background:#6b6450}#aar .aarBar .new{background:linear-gradient(90deg,var(--cu),var(--cu2));transition:width 1.6s cubic-bezier(.2,.7,.2,1)}
+#aar .aarTot{font:700 40px 'Barlow Condensed',sans-serif;color:var(--cu2);text-align:right;line-height:1}#aar .aarTot small{display:block;font:500 13px Barlow,sans-serif;color:var(--dim)}
+#aar .aarCols{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px;margin-top:14px}
+#aar h4{margin:0 0 6px;font:600 15px 'Barlow Condensed',sans-serif;letter-spacing:.12em;text-transform:uppercase;color:#cbbd9f}
+#aar table{width:100%;border-collapse:collapse;font-size:14.5px}#aar td{padding:3px 4px;border-bottom:1px solid #2f2b22}#aar td:last-child{text-align:right;color:var(--cu2);font-weight:600}
+#aar .aarU{margin:3px 0;padding:6px 10px;border:1px solid #56683f;border-radius:6px;background:#232a1b;color:#cfe5b8;font-weight:600}#aar .aarU.dim{border-color:#3d382c;background:#211e18;color:var(--dim)}
 #board .btns{display:none;justify-content:center;gap:10px;margin-top:14px}
 @media (max-width:640px){#board .tm{grid-template-columns:minmax(0,1fr)}}
 </style>
@@ -286,47 +377,56 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
   </div>
   <div class="sFoot"><b>In this 4x4:</b> <span id="sStock"></span></div>
 </div></div>
-<div id="board"><div class="in"><h2 id="bH">Scoreboard</h2><div class="tm"><div id="bA"></div><div id="bB"></div></div><div class="btns" id="bBtns"><button id="again">Play again</button><button class="ghost" id="toMenu">Main menu</button></div></div></div>
+<div id="board"><div class="in"><h2 id="bH">Scoreboard</h2><div class="tm"><div id="bA"></div><div id="bB"></div></div><div id="aar" style="display:none"></div><div class="btns" id="bBtns"><button id="again">Play again</button><button class="ghost" id="toMenu">Main menu</button></div></div></div>
 <div id="menu">
-  <div class="card">
-    <div class="top"><h2 id="mTitle">Copper Crater</h2><div id="tabs"><button data-t="play" class="on">Play</button><button data-t="loadout">Loadout</button><button data-t="settings">Settings</button><button data-t="controls">Controls</button></div></div>
+  <div class="mhead">
+    <div class="brand"><span>WildHavenGames Studio</span><b id="mTitle">Copper Crater</b></div>
+    <nav id="tabs"><button data-t="play" class="on">Play</button><button data-t="loadout">Loadouts</button><button data-t="armory">Armory</button><button data-t="settings">Settings</button><button data-t="controls">Controls</button></nav>
+    <button id="rankBtn" title="Your rank and account"><span class="rk" id="rkShort">PVT</span><span class="rn"><b id="rkName">Private</b><small id="rkUser">Player</small><i class="xpbar"><i id="rkBar" style="width:0"></i></i></span></button>
+  </div>
+  <div class="mbody">
     <div class="pane on" id="p-play">
-      <div class="btns" style="display:flex;gap:10px;margin-bottom:14px"><button id="resume" style="display:none">Resume</button></div>
-      <div id="vote" style="display:none;margin-bottom:14px" class="mode"><h3>Vote for your squad leader</h3><p>Only human attackers can vote or appear on the ballot. The leader can add rally spawns; HQ is always available.</p><div class="guns" id="voteList"></div></div>
-      <div id="lobbyBox" class="mode" style="display:none;margin-bottom:14px"></div>
-      <div class="mode" id="mapCard" style="margin-bottom:14px"><label>Map<select id="mapSel"></select><span></span></label><label>Buildings<select id="destr"><option value="1">Break under fire</option><option value="0">Can't be damaged</option></select><span></span></label><p class="note" id="mapBlurb"></p></div>
-      <div class="modes" id="modeCards">
-        <div class="mode" id="campCard"><h3>Campaign</h3><p>A war that never ends against an AI army on Harrow Reach, one 60 x 60 km map with nine cities, 34 towns and 84 villages. Made for the WildHavenGames launcher on PC. You start at Fort Albion with a squad of three, two 4x4s and an ammo truck. Kill a town's garrison and hold its centre to take it; OPERA sends battle groups to take places back, also while nobody is playing. Side missions are on the map (M): officers, weapons caches, enemy plans and prisoners. Bases and rebuilding come next.</p>
-          <p class="note" id="campNote"></p>
-          <button id="goCamp">Deploy</button></div>
-        <div class="mode"><h3>Operations</h3><p>Best on Korvan Delta. The attackers get 3 to 5 secret objectives (blow up a warehouse, rescue a hostage, steal documents, take out an officer…); the defenders see every possible target but not which ones are real. Each side's commander spends a budget on 4x4s, supply drops and spawn points, and appoints officers. Press J in the match for the command map.</p>
-          <label>Side<select id="oside"><option value="att">Attack</option><option value="def">Defend</option></select><span></span></label>
-          <label>Objectives<select id="oobj"><option value="easy">Easy · 3</option><option value="normal" selected>Normal · 4</option><option value="hard">Hard · 5</option></select><span></span></label>
-          <label>Lives each<select id="olives"><option value="1">1 (then spectate)</option><option value="2">2</option><option value="3">3</option><option value="5">5</option><option value="10" selected>10</option><option value="15">15</option><option value="20">20</option><option value="inf">Unlimited</option></select><span></span></label>
-          <label>Time limit<select id="otime"><option value="30">30 min</option><option value="45" selected>45 min</option><option value="60">60 min</option><option value="90">90 min</option></select><span></span></label>
-          <label>Starting budget<select id="obudget"><option value="0">0</option><option value="500">500</option><option value="1000">1000</option><option value="2000" selected>2000</option><option value="3000">3000</option><option value="5000">5000</option><option value="10000">10000</option></select><span></span></label>
-          <label>Bot skill<select id="odiff"><option value="0.75">Recruit</option><option value="1" selected>Regular</option><option value="1.3">Veteran</option></select><span></span></label>
-          <label>Team size<select id="osize"><option value="4">4 v 4</option><option value="6">6 v 6</option><option value="8" selected>8 v 8</option><option value="10">10 v 10</option><option value="12">12 v 12</option><option value="16">16 v 16</option><option value="20">20 v 20</option><option value="24">24 v 24</option><option value="32">32 v 32</option><option value="40">40 v 40</option><option value="48">48 v 48</option><option value="56">56 v 56</option><option value="64">64 v 64</option><option value="80">80 v 80</option><option value="100">100 v 100</option></select><span></span></label>
-          <button id="goOps">Deploy</button></div>
-        <div class="mode"><h3>Frontline</h3><p>Six capture points about a kilometre apart, from a farm to the far end of the map. Attackers must hold each point for 30 seconds in total, and time already held is kept if they're pushed off. Attackers get 25 lives each and respawn at HQ or a squad leader's rally. Defenders get 50 lives each and respawn behind the point.</p>
-          <label>Side<select id="fside"><option value="att">Attack</option><option value="def">Defend</option></select><span></span></label>
-          <label>Difficulty<select id="fdiff"><option value="0.75">Recruit</option><option value="1" selected>Regular</option><option value="1.3">Veteran</option></select><span></span></label>
-          <label>Team size<select id="fsize"><option value="4">4 v 4</option><option value="6">6 v 6</option><option value="8" selected>8 v 8</option><option value="10">10 v 10</option><option value="12">12 v 12</option><option value="16">16 v 16</option><option value="20">20 v 20</option><option value="24">24 v 24</option><option value="32">32 v 32</option><option value="40">40 v 40</option><option value="48">48 v 48</option><option value="56">56 v 56</option><option value="64">64 v 64</option><option value="80">80 v 80</option><option value="100">100 v 100</option></select><span></span></label>
-          <button id="goFront">Deploy</button></div>
-        <div class="mode"><h3>Team Deathmatch</h3><p>PSYCHO against OPERA, from 4 v 4 up to 100 v 100. You and your AI teammates fight the AI enemy around the village, farm and outposts. First team to the kill limit wins.</p>
-          <label>Difficulty<select id="diff"><option value="0.75">Recruit</option><option value="1" selected>Regular</option><option value="1.3">Veteran</option></select><span></span></label>
-          <label>Kill limit<select id="limit"><option>30</option><option selected>40</option><option>60</option><option>100</option></select><span></span></label>
-          <label>Team size<select id="tsize"><option value="4">4 v 4</option><option value="6">6 v 6</option><option value="8" selected>8 v 8</option><option value="10">10 v 10</option><option value="12">12 v 12</option><option value="16">16 v 16</option><option value="20">20 v 20</option><option value="24">24 v 24</option><option value="32">32 v 32</option><option value="40">40 v 40</option><option value="48">48 v 48</option><option value="56">56 v 56</option><option value="64">64 v 64</option><option value="80">80 v 80</option><option value="100">100 v 100</option></select><span></span></label>
-          <button id="goTdm">Deploy</button></div>
-        <div class="mode"><h3>Firing Range</h3><p>Steel targets from 25 to 800 m, a movement course, and a crate to refill ammo. Good for trying weapons and attachments.</p><button id="goRange">Go to the range</button></div>
+      <div id="pausePanel" class="pausep" style="display:none"><h3>Paused</h3><p class="note" id="pauseInfo"></p><button id="resume">Resume</button><button class="ghost" id="pauseLoad">Loadouts</button><button class="ghost" id="pauseSet">Settings</button><button class="ghost" id="leaveMatch">Leave match</button></div>
+      <div id="vote" style="display:none;margin-bottom:14px;max-width:900px;margin-inline:auto" class="mode"><h3>Vote for your squad leader</h3><p>Only human attackers can vote or appear on the ballot. The leader can add rally spawns; HQ is always available.</p><div class="guns" id="voteList"></div></div>
+      <div id="lobbyBox" class="mode" style="display:none;margin:0 auto 14px;max-width:1200px"></div>
+      <div class="phome" id="playHome">
+        <button id="goCamp" aria-describedby="campText">
+          <svg viewBox="0 0 600 460" preserveAspectRatio="xMidYMax slice" aria-hidden="true"><path d="M0 300 L70 250 L150 275 L230 205 L300 240 L380 180 L460 230 L540 195 L600 225 V460 H0Z" fill="#2b1a10" opacity=".9"/><path d="M0 350 L90 315 L180 335 L260 300 L350 325 L430 300 L520 330 L600 310 V460 H0Z" fill="#1d130c"/><g fill="#120c07"><rect x="70" y="330" width="16" height="30"/><rect x="92" y="318" width="22" height="42"/><rect x="120" y="326" width="12" height="34"/><rect x="430" y="322" width="18" height="38"/><rect x="452" y="306" width="14" height="54"/><rect x="470" y="328" width="24" height="32"/><rect x="0" y="358" width="600" height="102"/></g><circle cx="470" cy="96" r="38" fill="#e39a5f" opacity=".18"/></svg>
+          <span class="kick">CAMPAIGN</span>
+          <span class="ttl">The War for<br>Harrow Reach</span>
+          <span class="map">60 x 60 km · nine cities · never ends</span>
+          <span class="txt" id="campText">You start at Fort Albion with a squad of three, two 4x4s and an ammo truck. Kill a town's garrison and hold its centre to take it; OPERA sends battle groups to take places back, even while nobody is playing. Side missions are on the war map (M): officers, weapons caches, enemy plans and prisoners.</span>
+          <span class="lk" id="campLocks"></span>
+          <span class="lk" id="campNote"></span>
+          <span class="cta" id="campCta">Deploy</span>
+        </button>
+        <div>
+          <h3 class="sec">Multiplayer and training</h3>
+          <div class="stepH"><b>1</b>Game mode</div>
+          <div class="mcards" id="modeCards">
+            <button class="mcard" data-mode="tdm"><h4>Team Deathmatch</h4><p>PSYCHO against OPERA, 4 v 4 up to 100 v 100. First team to the kill limit wins.</p></button>
+            <button class="mcard" data-mode="front"><h4>Frontline</h4><p>Six capture points a kilometre apart. Attackers hold each for 30 seconds to push on.</p></button>
+            <button class="mcard" data-mode="ops"><h4>Operations</h4><p>Hidden objectives, a commander with a budget, 4x4s, supply drops and officers. Press J for the command map.</p><span class="tag">Best on Korvan Delta · Calder Basin is Operations only</span></button>
+            <button class="mcard" data-mode="range"><h4>Firing Range</h4><p>Steel targets from 25 to 800 m and a movement course. Try weapons and attachments.</p></button>
+          </div>
+          <div id="srvBox">
+            <div class="stepH"><b>2</b>Server</div>
+            <div class="mcards" id="srvCards">
+              <button class="mcard" data-srv="off"><h4>Offline</h4><p>Just you and AI soldiers. Nobody else can join.</p></button>
+              <button class="mcard" data-srv="host"><h4>Host online</h4><p>Your match is listed so others can join. It runs on your computer.</p></button>
+              <button class="mcard" data-srv="join"><h4>Server browser</h4><p>Join someone else's match. Players take the place of AI soldiers.</p></button>
+            </div>
+            <p class="note" id="onlineOff" style="margin-top:8px;display:none">Online play works on the game's website and in the WildHavenGames launcher, not here inside Claude.</p>
+          </div>
+          <div class="mode" id="mapCard" style="margin-top:14px;display:none"><label>Map<select id="mapSel"></select><span></span></label><label>Buildings<select id="destr"><option value="1">Break under fire</option><option value="0">Can't be damaged</option></select><span></span></label><p class="note" id="mapBlurb"></p></div>
+          <div class="mode" id="online" style="margin-top:14px;display:none"><h3>Server browser</h3>
+            <label>Your name<input type="text" id="pname" maxlength="18" placeholder="Player" autocomplete="off"><span></span></label>
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button id="refresh" class="ghost">Refresh list</button><span class="note" id="netStatus"></span></div>
+            <div class="guns" id="mlist"></div>
+          </div>
+          <div class="goRow" id="goRow"><button id="createGame">Create game</button><span class="note" id="createNote"></span></div>
+        </div>
       </div>
-      <div class="mode" id="online" style="margin-top:14px;display:none"><h3>Online</h3>
-        <p>Join someone else's match below. To host, press Deploy on a mode and tick "List this match" in the match setup: it shows up here for others straight away. People who join take the place of AI soldiers; the match runs on the host's computer.</p>
-        <label>Your name<input type="text" id="pname" maxlength="18" placeholder="Player" autocomplete="off"><span></span></label>
-        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button id="refresh" class="ghost">Refresh list</button><span class="note" id="netStatus"></span></div>
-        <div class="guns" id="mlist"></div>
-      </div>
-      <p class="note" id="onlineOff" style="margin-top:12px;display:none">Online play works on the game's website, not here inside Claude.</p>
     </div>
     <div class="pane" id="p-loadout">
       <div class="mode" id="cargoTools" style="display:none;margin-bottom:14px">
@@ -334,8 +434,11 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
         <div class="btns"><button id="cargoApply">Apply and resupply</button> <button class="ghost" id="cargoBack">Back to match</button></div>
         <p class="note" id="cargoStatus" role="status"></p>
       </div>
-      <div class="lo"><div><div class="guns" id="guns"></div><p class="note" id="loadoutNote">Pick a primary, an optional secondary (a launcher or a second gun) and a sidearm. Changes apply when you next spawn. On the range they apply right away.</p></div><div><div id="atts"></div><div class="stats" id="stats"></div></div></div>
+      <div class="lo3"><div><h3 class="sec">Saved loadouts</h3><div id="loSlots"></div><p class="note">Pick a loadout to use it. Changes save to the loadout you're on. Locked items are only locked in the campaign.</p></div>
+        <div><div class="guns" id="guns"></div><p class="note" id="loadoutNote">Pick a primary, an optional secondary (a launcher or a second gun) and a sidearm. Changes apply when you next spawn. On the range they apply right away.</p></div><div><div id="atts"></div><div class="stats" id="stats"></div></div></div>
     </div>
+    <div class="pane" id="p-armory"><div style="max-width:1500px;margin:0 auto"><div id="armory"></div></div></div>
+    <div class="pane" id="p-account"><div id="account"></div></div>
     <div class="pane" id="p-settings"><div class="cols"><div>
       <label>Mouse speed<input type="range" id="sens" min="0.2" max="3" step="0.05" value="1"><span id="sensV">1.0</span></label>
       <label>Aim speed<input type="range" id="asens" min="0.3" max="1.5" step="0.05" value="1"><span id="asensV">1.0</span></label>
@@ -363,8 +466,9 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
       <tr><td>T</td><td>Place a spawn point (squad leader, Frontline)</td></tr><tr><td>1 / 2 when dead</td><td>Pick a spawn point</td></tr><tr><td>Tab</td><td>Scoreboard</td></tr><tr><td>Esc</td><td>Pause</td></tr>
     </table></div></div>
   </div>
+  <div class="mfoot"><button class="ghost" id="mBack">Back to title</button><span class="sp"></span><span id="mFoot"></span></div>
 </div>
-
+<style>@media (max-width:980px){.phome,.lo3,.acct{grid-template-columns:minmax(0,1fr)}#goCamp{min-height:320px}}</style>
 <script>
 if (location.hostname === 'coppercrater.pages.dev' || location.hostname.endsWith('.coppercrater.pages.dev')) {
   window.CC_LOBBY ||= 'https://coppercrater-lobby.national-justice.workers.dev';
