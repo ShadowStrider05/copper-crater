@@ -48,7 +48,7 @@ const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 export const humans = () => { const h = player ? [player] : []; for (const a of actors) if (a.remote && a.team === 'A') h.push(a); return h; };
 const nearH = o => { let d = Infinity; for (const h of humans()) d = Math.min(d, Math.hypot(h.p.x - o.x, h.p.z - o.z)); return d; };
 // what joined players' games are told (netgame.js fills these in): rewards, news, a restock at an ammo crate
-export const WNET = { reward: null, say: null, restock: null, req: null, topRank: null, leader: null };
+export const WNET = { reward: null, say: null, restock: null, req: null, topRank: null, leader: null, me: null };
 function reward(h, xpN, money, why) { if (!h) return; if (h.remote) { WNET.reward?.(h, xpN, money, why); return; } if (xpN) xp(xpN, why); if (money) earn(money); }
 const everyone = (xpN, money, why) => { for (const h of humans()) reward(h, xpN, money, why); };
 
@@ -68,7 +68,7 @@ function fresh() {
   WAR.stock = { fuel: 40, ammo: 60, med: 30, mat: 40, man: 30 }; WAR.bank = 1500; WAR.order = 'follow';
   WAR.eStock = { fuel: 80, ammo: 120, med: 60, mat: 80, man: 120 };
   WAR.groups = []; WAR.missions = []; WAR.clock = 0; WAR.offT = 3600; WAR.offP = 5400; WAR.intelT = 0;
-  airFresh();
+  airFresh(); WAR.lastOrd = 0;
 }
 function load(given) {
   fresh();
@@ -76,8 +76,8 @@ function load(given) {
   if (!s || s.v !== 1) return 0;
   for (const [id, own, g, ruin] of s.own) { const n = WAR.byId.get(id); if (n) Object.assign(n, { own, g, ruin: ruin || 0 }); }
   Object.assign(WAR.stock, s.stock); Object.assign(WAR.eStock, s.eStock); WAR.bank = s.bank ?? 1500; loadBuilt(s.built);
-  WAR.groups = (s.groups || []).filter(g => WAR.byId.has(g.to)); WAR.offT = s.offT ?? 3600; WAR.offP = s.offP ?? 5400;
-  WAR.clock = s.clock || 0; airLoad(s.air);
+  WAR.groups = (s.groups || []).filter(g => WAR.byId.has(g.to)).map(g => ({ ...g, id: gid++ })); WAR.offT = s.offT ?? 3600; WAR.offP = s.offP ?? 5400;
+  WAR.clock = s.clock || 0; airLoad(s.air); WAR.lastOrd = s.lastOrd || 0;
   return Math.max(0, (Date.now() - (s.t || Date.now())) / 1000);
 }
 export function saveWar() {
@@ -87,7 +87,7 @@ export function saveWar() {
 // the whole war in a few KB: kept in this browser, and online sent to everyone in the game now and then, so whoever
 // hosts next (or takes over when the host leaves) carries on from the latest
 export function warSnapshot() {
-  return { v: 1, t: Date.now(), clock: WAR.clock, own: WAR.nodes.map(n => [n.id, n.own, Math.round(n.g), n.ruin]), stock: WAR.stock, eStock: WAR.eStock, groups: WAR.groups.map(g => ({ id: g.id, side: g.side || 'E', x: g.x, z: g.z, n: g.n, to: g.to, from: g.from })), offT: WAR.offT, offP: WAR.offP, bank: Math.round(WAR.bank), built: saveBuilt(), air: airSave() };
+  return { v: 1, t: Date.now(), clock: WAR.clock, own: WAR.nodes.map(n => [n.id, n.own, Math.round(n.g), n.ruin]), stock: WAR.stock, eStock: WAR.eStock, groups: WAR.groups.map(g => ({ id: g.id, side: g.side || 'E', x: g.x, z: g.z, n: g.n, to: g.to, from: g.from })), offT: WAR.offT, offP: WAR.offP, bank: Math.round(WAR.bank), built: saveBuilt(), air: airSave(), lastOrd: WAR.lastOrd || 0 };
 }
 export function resetWarSave() { try { globalThis.localStorage?.removeItem(SAVE); } catch {} }
 
@@ -126,7 +126,7 @@ function strategic(dt) {
     const t = WAR.byId.get(g.to), side = g.side || 'E'; if (!t) { drop(g); continue; }
     if (g.live) continue;
     const d = dist(g, t);
-    if (d > zoneR(t)) { const s = Math.min(d, 1.6 * dt); g.x += (t.x - g.x) / d * s; g.z += (t.z - g.z) / d * s; continue; }
+    if (d > zoneR(t)) { const s = Math.min(d, (g.raid ? 2.6 : 1.6) * dt); g.x += (t.x - g.x) / d * s; g.z += (t.z - g.z) / d * s; continue; }
     if (t.own === side) { t.g += g.n; drop(g); continue; }
     const k = Math.min(1, dt / 600);
     const lg = Math.min(g.n, t.g * 0.9 * k + 0.2 * k), lt = Math.min(t.g, g.n * 0.45 * k + 0.15 * k);
@@ -412,7 +412,7 @@ export function startWar(pl, GAME, snap) {
   WAR.on = true; WAR.squad = []; WAR.missions = []; GAME.war = WAR;
   aiCfg.goalFor = goalFor;
   navReset(); navFollow([player.p]);
-  squadUp(player); updateMissions(0);
+  squadUp(player); updateMissions(0); linkT = 3;
   initBuild(scene, MGW ||= buildWeapon('l240', {}));
 }
 export function stopWar() {
@@ -448,6 +448,7 @@ export function updateWar(dt) {
   updateMissions(dt);
   BH.humans = H; updateBuild(dt, player, actors, BH);
   updateAir(H);
+  warLink(dt);
   // the side that holds a place puts its broken buildings back up over time (ten minutes after they broke,
   // once you're not looking right at them); players can do it at once from build mode, for money
   if ((WAR.fixT = (WAR.fixT || 0) - dt) <= 0) {
@@ -708,3 +709,32 @@ function airClear() { for (const a of AIR) for (const sl of a.slots) if (sl.jet)
 const airSave = () => AIR.map(a => [a.node.id, a.slots.map(sl => Math.max(0, Math.round(sl.ready - WAR.clock)))]);
 function airLoad(list) { for (const [id, rs] of list || []) { const a = AIR.find(q => q.node.id === id); if (a) a.slots.forEach((sl, i) => { sl.ready = WAR.clock + (rs[i] || 0); }); } for (const a of AIR) a.own = a.node.own; }
 export const airStats = () => AIR.map(a => ({ n: a.node.n, own: a.node.own, live: a.live, slots: a.slots.map(sl => sl.jet ? (sl.jet.alive ? sl.type : 'wreck') : `${sl.type} in ${Math.max(0, Math.round(sl.ready - WAR.clock))} s`) }));
+
+// ---------------------------------------------------------------- the admin's orders for OPERA
+// The game running the war tells the match-list server how it stands about once a minute and picks up any orders
+// given on the admin page there (attack or raid a place, reinforce one OPERA holds). Each order is carried out once.
+let linkT = 3, linking = false;
+const LOBBY = () => String(globalThis.CC_LOBBY || '').replace(/\/$/, '');
+function warLink(dt) {
+  if (NETF.client || linking || !LOBBY() || typeof fetch !== 'function' || (linkT -= dt) > 0) return;
+  linkT = 60; linking = true;
+  const report = { v: 1, nodes: WAR.nodes.map(n => [n.id, n.n, n.kind, Math.round(n.x), Math.round(n.z), n.own, Math.round(n.g)]), groups: WAR.groups.map(g => [g.id, g.side || 'E', Math.round(g.x), Math.round(g.z), Math.round(g.n), g.to]), man: Math.round(WAR.eStock.man), done: WAR.lastOrd || 0, players: humans().length, host: WNET.me?.() || '' };
+  fetch(LOBBY() + '/api/war', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(report) }).catch(() => {})
+    .then(() => fetch(LOBBY() + '/api/war', { cache: 'no-store' })).then(r => r && r.ok ? r.json() : null)
+    .then(j => { if (j && Array.isArray(j.orders) && WAR.on) for (const o of j.orders.sort((a, b) => a.id - b.id)) if ((o.id | 0) > (WAR.lastOrd || 0)) { WAR.lastOrd = o.id | 0; applyOrder(o); } })
+    .catch(() => {}).finally(() => { linking = false; });
+}
+export function applyOrder(o) {
+  const t = WAR.byId.get(o.to | 0); if (!t) return false;
+  const want = Math.max(4, Math.min(40, o.n | 0 || 12));
+  if (o.k === 'reinforce') { if (t.own !== 'E') return false; const n = Math.min(want, WAR.eStock.man); WAR.eStock.man -= n; t.g += n; return true; }
+  if (o.k !== 'attack' && o.k !== 'raid') return false;
+  if (t.own === 'E') return false;
+  let f = o.from ? WAR.byId.get(o.from | 0) : null;
+  if (!f || f.own !== 'E') f = WAR.nodes.filter(n => n.own === 'E' && n.g > 4).sort((a, b) => dist(a, t) - dist(b, t))[0];
+  if (!f) return false;
+  const n = Math.min(want, Math.max(4, Math.round(WAR.eStock.man))); WAR.eStock.man = Math.max(0, WAR.eStock.man - n);
+  WAR.groups.push({ id: gid++, side: 'E', x: f.x, z: f.z, n, to: t.id, from: f.id, raid: o.k === 'raid' || undefined });
+  if (nearH(t) < 5000 || WAR.intelT > 0) say(`OPERA is moving on ${t.n}`, 6);
+  return true;
+}

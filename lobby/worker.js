@@ -44,6 +44,18 @@ function mergeReport(b, r) {
   b.n++;
   return b;
 }
+// a war's report: places, OPERA's battle groups, reserves, the last order it carried out (only numbers and short names)
+function checkWar(w) {
+  if (!w || w.v !== 1 || !Array.isArray(w.nodes) || w.nodes.length > 400) throw 0;
+  const nodes = w.nodes.map(q => [q[0] | 0, clean(q[1]).slice(0, 32), clean(q[2]).slice(0, 10), Math.round(num(q[3], -40000, 40000)), Math.round(num(q[4], -40000, 40000)), q[5] === 'P' ? 'P' : 'E', Math.round(num(q[6], 0, 999))]);
+  const groups = (Array.isArray(w.groups) ? w.groups.slice(0, 40) : []).map(g => [g[0] | 0, g[1] === 'P' ? 'P' : 'E', Math.round(num(g[2], -40000, 40000)), Math.round(num(g[3], -40000, 40000)), Math.round(num(g[4], 0, 999)), g[5] | 0]);
+  return { v: 1, nodes, groups, man: Math.round(num(w.man, 0, 99999)), done: num(w.done, 0, 1e9) | 0, players: num(w.players, 0, 64) | 0, host: clean(w.host).slice(0, 20) };
+}
+// the admin's password against the secret, without giving away how much of it matched
+async function sameKey(a, b) {
+  const h = async s => new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+  const x = await h(a), y = await h(b); let d = 0; for (let i = 0; i < x.length; i++) d |= x[i] ^ y[i]; return d === 0;
+}
 const round = b => JSON.stringify(b, (k, v) => typeof v === 'number' ? Math.round(v * 100) / 100 : v);
 const clean = v => String(v ?? '').replace(/[\u0000-\u001f<>]/g, '').slice(0, 40);
 
@@ -70,6 +82,41 @@ export class Lobby extends DurableObject {
       lim.ips[h] = (lim.ips[h] || 0) + 1; lim.all++;
       await this.ctx.storage.put({ brain: mergeReport(brain, r), lim });
       return Response.json({ ok: true, n: brain.n });
+    }
+    // ---- the campaign: whoever is running a war reports how it stands (about once a minute) and picks up the
+    // orders the admin gave OPERA; the admin's own requests carry the password set as the ADMIN_KEY secret
+    if (url.pathname === '/api/war') {
+      if (req.method !== 'POST') {
+        const orders = ((await this.ctx.storage.get('orders')) || []).filter(o => Date.now() - o.t < 86400000);
+        return Response.json({ orders }, { headers: { 'cache-control': 'no-store' } });
+      }
+      const last = (await this.ctx.storage.get('warAt')) || 0;
+      if (Date.now() - last < 15000) return Response.json({ ok: false, why: 'soon' }, { status: 429 });
+      let w; try { const t = await req.text(); if (t.length > 30000) throw 0; w = checkWar(JSON.parse(t)); } catch { return Response.json({ ok: false, why: 'bad' }, { status: 400 }); }
+      await this.ctx.storage.put({ war: { ...w, at: Date.now() }, warAt: Date.now() });
+      return Response.json({ ok: true });
+    }
+    if (url.pathname === '/api/cmd' && req.method === 'POST') {
+      const ip = req.headers.get('cf-connecting-ip') || 'x', hr = new Date().toISOString().slice(0, 13);
+      let fails = (await this.ctx.storage.get('fails')) || { hr, n: {} };
+      if (fails.hr !== hr) fails = { hr, n: {} };
+      if ((fails.n[ip] || 0) >= 8) return Response.json({ ok: false, why: 'Too many tries. Wait an hour.' }, { status: 429 });
+      let m; try { const t = await req.text(); if (t.length > 4000) throw 0; m = JSON.parse(t); } catch { return Response.json({ ok: false, why: 'bad' }, { status: 400 }); }
+      if (!this.env.ADMIN_KEY || !(await sameKey(String(m.key || ''), this.env.ADMIN_KEY))) {
+        fails.n[ip] = (fails.n[ip] || 0) + 1; await this.ctx.storage.put('fails', fails);
+        return Response.json({ ok: false, why: 'No' }, { status: 403 });
+      }
+      let orders = ((await this.ctx.storage.get('orders')) || []).filter(o => Date.now() - o.t < 86400000);
+      if (m.a === 'order') {
+        const k = ['attack', 'raid', 'reinforce'].includes(m.k) ? m.k : null, to = m.to | 0, from = m.from | 0;
+        if (!k || !to) return Response.json({ ok: false, why: 'bad order' }, { status: 400 });
+        const id = ((await this.ctx.storage.get('ordN')) || 0) + 1;
+        orders.push({ id, k, to, from: from || 0, n: Math.max(4, Math.min(40, m.n | 0 || 12)), t: Date.now() });
+        orders = orders.slice(-50);
+        await this.ctx.storage.put({ orders, ordN: id });
+      }
+      if (m.a === 'cancel') { orders = orders.filter(o => o.id !== (m.id | 0)); await this.ctx.storage.put('orders', orders); }
+      return Response.json({ ok: true, war: (await this.ctx.storage.get('war')) || null, orders }, { headers: { 'cache-control': 'no-store' } });
     }
     if (url.pathname === '/api/list') {
       const list = [];
@@ -138,7 +185,8 @@ export default {
       const h = new Headers(res.headers); for (const [k, v] of Object.entries(CORS)) h.set(k, v);
       return new Response(res.body, { status: res.status, headers: h });
     }
-    if (url.pathname === '/api/list' || url.pathname === '/api/ws' || url.pathname === '/api/brain') {
+    if (url.pathname === '/cmd' && req.method === 'GET') return new Response(CMD_PAGE, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex', 'referrer-policy': 'no-referrer', 'content-security-policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'" } });
+    if (url.pathname === '/api/list' || url.pathname === '/api/ws' || url.pathname === '/api/brain' || url.pathname === '/api/war' || url.pathname === '/api/cmd') {
       const res = await env.LOBBY.get(env.LOBBY.idFromName('main')).fetch(req);
       if (res.webSocket) return res;
       const h = new Headers(res.headers); for (const [k, v] of Object.entries(CORS)) h.set(k, v);
@@ -147,3 +195,6 @@ export default {
     return new Response('Copper Crater match list. Play at https://coppercrater.pages.dev', { status: 404 });
   },
 };
+
+// ---- generated from cmd.html (the admin page; not linked from anywhere)
+const CMD_PAGE = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\">\n<title>Copper Crater</title>\n<style>\nbody{margin:0;background:#15110d;color:#eadfca;font:15px/1.4 system-ui,sans-serif}\n#login{max-width:320px;margin:18vh auto;display:grid;gap:10px}\ninput,select,button{font:inherit;padding:8px 10px;border-radius:6px;border:1px solid #5a4a38;background:#221b14;color:#eadfca}\nbutton{cursor:pointer;background:#b8683a;border-color:#b8683a;color:#160f09;font-weight:600}button.g{background:#221b14;color:#eadfca;border-color:#5a4a38}\n#app{display:none;grid-template-columns:1fr 340px;height:100vh}\n#map{width:100%;height:100%;display:block;cursor:crosshair}\n#side{padding:14px;overflow:auto;border-left:1px solid #3a2f24;display:grid;gap:12px;align-content:start}\nh3{margin:0;font-size:16px}.dim{color:#a8987c;font-size:13px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}\n.o{display:flex;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid #3a2f24;border-radius:6px}\n#err{color:#f0a080}\n</style></head><body>\n<div id=\"login\"><input id=\"key\" type=\"password\" autocomplete=\"current-password\" placeholder=\"Password\"><button id=\"go\">Open</button><div id=\"err\"></div></div>\n<div id=\"app\"><canvas id=\"map\"></canvas><div id=\"side\">\n<div><h3>OPERA command</h3><div class=\"dim\" id=\"info\"></div></div>\n<div><h3 id=\"selN\">Click a place on the map</h3><div class=\"dim\" id=\"selD\"></div></div>\n<div class=\"row\"><label>Soldiers <select id=\"n\"><option>6</option><option>10</option><option selected>14</option><option>20</option><option>30</option><option>40</option></select></label></div>\n<div class=\"row\"><button id=\"atk\">Attack it</button><button id=\"raid\" class=\"g\">Raid it</button><button id=\"rein\" class=\"g\">Reinforce it</button></div>\n<div class=\"dim\">Attack and raid send a battle group from OPERA's nearest place with men to spare (or from the place you pick with Shift + click). Reinforce adds soldiers to a place OPERA holds. Orders reach the war the next time a game that runs it checks in (about once a minute), and stay for 24 hours.</div>\n<div><h3>Orders</h3><div id=\"ords\" class=\"dim\">None</div></div>\n<div class=\"row\"><button id=\"out\" class=\"g\">Close</button></div>\n</div></div>\n<script>\nvar K = sessionStorage.getItem('k') || '', W = null, ORD = [], sel = null, from = null;\nfunction $(i) { return document.getElementById(i); }\nfunction call(body) {\n  body.key = K;\n  return fetch('/api/cmd', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(function (r) { return r.json().then(function (j) { j.status = r.status; return j; }); });\n}\nfunction show(j) {\n  if (!j.ok) { $('err').textContent = j.status === 429 ? j.why : 'That didn\\u2019t work.'; $('login').style.display = 'grid'; $('app').style.display = 'none'; sessionStorage.removeItem('k'); return; }\n  $('login').style.display = 'none'; $('app').style.display = 'grid'; W = j.war; ORD = j.orders || []; draw(); side();\n}\n$('go').onclick = function () { K = $('key').value; sessionStorage.setItem('k', K); call({ a: 'state' }).then(show); };\n$('key').onkeydown = function (e) { if (e.key === 'Enter') $('go').onclick(); };\n$('out').onclick = function () { sessionStorage.removeItem('k'); location.reload(); };\nif (K) call({ a: 'state' }).then(show);\nsetInterval(function () { if (K && $('app').style.display === 'grid') call({ a: 'state' }).then(show); }, 30000);\nvar cv = $('map'), g = cv.getContext('2d'), S = 1, OX = 0, OY = 0;\nfunction fit() { cv.width = cv.clientWidth; cv.height = cv.clientHeight; S = Math.min(cv.width, cv.height) / 62000; OX = cv.width / 2; OY = cv.height / 2; }\nfunction tc(x, z) { return [OX + x * S, OY + z * S]; }\nfunction node(id) { if (!W) return null; for (var i = 0; i < W.nodes.length; i++) if (W.nodes[i][0] === id) return W.nodes[i]; return null; }\nfunction draw() {\n  fit(); g.fillStyle = '#1c2418'; g.fillRect(0, 0, cv.width, cv.height);\n  if (!W) { g.fillStyle = '#eadfca'; g.fillText('No war has reported in yet. Start the campaign in the game.', 20, 30); return; }\n  W.groups.forEach(function (q) { var p = tc(q[2], q[3]), t = node(q[5]); if (t) { var b = tc(t[3], t[4]); g.strokeStyle = q[1] === 'E' ? 'rgba(238,122,94,.8)' : 'rgba(106,168,232,.8)'; g.setLineDash([5, 4]); g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(b[0], b[1]); g.stroke(); g.setLineDash([]); } g.fillStyle = q[1] === 'E' ? '#ee7a5e' : '#6aa8e8'; g.fillRect(p[0] - 4, p[1] - 4, 8, 8); });\n  W.nodes.forEach(function (n) {\n    var p = tc(n[3], n[4]), r = n[2] === 'city' ? 7 : n[2] === 'town' ? 5 : n[2] === 'airfield' || n[2] === 'hq' ? 6 : 3;\n    g.beginPath(); g.arc(p[0], p[1], r, 0, 7); g.fillStyle = n[5] === 'P' ? '#6aa8e8' : '#ee7a5e'; g.fill();\n    g.lineWidth = (sel && sel[0] === n[0]) || (from && from[0] === n[0]) ? 3 : 1; g.strokeStyle = sel && sel[0] === n[0] ? '#fff' : from && from[0] === n[0] ? '#e8c070' : '#111'; g.stroke();\n    if (r >= 5) { g.fillStyle = '#eadfca'; g.font = '11px system-ui'; g.fillText(n[1], p[0] + r + 3, p[1] + 4); }\n  });\n}\nfunction side() {\n  if (W) { var e = 0; W.nodes.forEach(function (n) { if (n[5] === 'E') e++; }); $('info').textContent = 'OPERA holds ' + e + ' of ' + W.nodes.length + ' places, ' + W.man + ' men in reserve. Last report ' + Math.round((Date.now() - W.at) / 60000) + ' min ago' + (W.host ? ' from ' + W.host + '\\u2019s game' : '') + (W.players ? ', ' + W.players + ' playing' : '') + '.'; }\n  if (sel) { $('selN').textContent = sel[1]; $('selD').textContent = (sel[5] === 'P' ? 'Held by PSYCHO' : 'Held by OPERA') + ' \\u00b7 about ' + sel[6] + ' soldiers' + (from ? ' \\u00b7 from ' + from[1] : ''); }\n  var box = $('ords'); box.innerHTML = '';\n  if (!ORD.length) box.textContent = 'None';\n  ORD.slice().reverse().forEach(function (o) {\n    var t = node(o.to), f = o.from ? node(o.from) : null, d = document.createElement('div'); d.className = 'o';\n    var done = W && W.done >= o.id;\n    d.textContent = ({ attack: 'Attack ', raid: 'Raid ', reinforce: 'Reinforce ' })[o.k] + (t ? t[1] : '#' + o.to) + (f ? ' from ' + f[1] : '') + ' \\u00b7 ' + o.n + (done ? ' \\u00b7 carried out' : ' \\u00b7 waiting');\n    var b = document.createElement('button'); b.className = 'g'; b.textContent = 'Cancel'; b.onclick = function () { call({ a: 'cancel', id: o.id }).then(show); };\n    if (!done) d.appendChild(b); box.appendChild(d);\n  });\n}\ncv.onclick = function (e) {\n  if (!W) return; var r = cv.getBoundingClientRect(), x = (e.clientX - r.left - OX) / S, z = (e.clientY - r.top - OY) / S, best = null, bd = 1e9;\n  W.nodes.forEach(function (n) { var d = Math.hypot(n[3] - x, n[4] - z); if (d < bd) { bd = d; best = n; } });\n  if (bd * S > 20) return;\n  if (e.shiftKey) from = best[5] === 'E' ? best : null; else sel = best;\n  draw(); side();\n};\nfunction order(k) { if (!sel) return; call({ a: 'order', k: k, to: sel[0], from: from ? from[0] : 0, n: +$('n').value }).then(show); }\n$('atk').onclick = function () { order('attack'); }; $('raid').onclick = function () { order('raid'); }; $('rein').onclick = function () { order('reinforce'); };\nwindow.onresize = function () { draw(); };\n</script></body></html>\n";

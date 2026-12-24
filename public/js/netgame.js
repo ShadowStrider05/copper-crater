@@ -45,6 +45,7 @@ export function initNet(me, ui) { ME = me; UI = ui; installHooks();
   WNET.restock = a => { if (a.remote) send(a.remote, { t: 'wrs' }); };
   WNET.topRank = () => { let best = ME, br = getProgress().rank; for (const r of NET.peers) if (r.actor && (r.rank | 0) > br) { br = r.rank | 0; best = r.actor; } return best; };
   WNET.leader = () => WNET.topRank()?.name || '';
+  WNET.me = () => NET.name;
   WNET.req = m => { if (NET.role === 'client') NET.peer?.send({ t: 'cw', ...m }); };
   // broken buildings: the host sends every blast that hurt one; joiners apply them in the same order
   STRUCT.onEvent = e => { if (NET.role === 'host') toAll({ t: 'bd', e }); }; GAME.opsTell = (a, text) => send(a.remote, { t: 'msg', text, big: 1 });

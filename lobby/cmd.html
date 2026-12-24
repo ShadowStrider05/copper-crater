@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>Copper Crater</title>
+<style>
+body{margin:0;background:#15110d;color:#eadfca;font:15px/1.4 system-ui,sans-serif}
+#login{max-width:320px;margin:18vh auto;display:grid;gap:10px}
+input,select,button{font:inherit;padding:8px 10px;border-radius:6px;border:1px solid #5a4a38;background:#221b14;color:#eadfca}
+button{cursor:pointer;background:#b8683a;border-color:#b8683a;color:#160f09;font-weight:600}button.g{background:#221b14;color:#eadfca;border-color:#5a4a38}
+#app{display:none;grid-template-columns:1fr 340px;height:100vh}
+#map{width:100%;height:100%;display:block;cursor:crosshair}
+#side{padding:14px;overflow:auto;border-left:1px solid #3a2f24;display:grid;gap:12px;align-content:start}
+h3{margin:0;font-size:16px}.dim{color:#a8987c;font-size:13px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.o{display:flex;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid #3a2f24;border-radius:6px}
+#err{color:#f0a080}
+</style></head><body>
+<div id="login"><input id="key" type="password" autocomplete="current-password" placeholder="Password"><button id="go">Open</button><div id="err"></div></div>
+<div id="app"><canvas id="map"></canvas><div id="side">
+<div><h3>OPERA command</h3><div class="dim" id="info"></div></div>
+<div><h3 id="selN">Click a place on the map</h3><div class="dim" id="selD"></div></div>
+<div class="row"><label>Soldiers <select id="n"><option>6</option><option>10</option><option selected>14</option><option>20</option><option>30</option><option>40</option></select></label></div>
+<div class="row"><button id="atk">Attack it</button><button id="raid" class="g">Raid it</button><button id="rein" class="g">Reinforce it</button></div>
+<div class="dim">Attack and raid send a battle group from OPERA's nearest place with men to spare (or from the place you pick with Shift + click). Reinforce adds soldiers to a place OPERA holds. Orders reach the war the next time a game that runs it checks in (about once a minute), and stay for 24 hours.</div>
+<div><h3>Orders</h3><div id="ords" class="dim">None</div></div>
+<div class="row"><button id="out" class="g">Close</button></div>
+</div></div>
+<script>
+var K = sessionStorage.getItem('k') || '', W = null, ORD = [], sel = null, from = null;
+function $(i) { return document.getElementById(i); }
+function call(body) {
+  body.key = K;
+  return fetch('/api/cmd', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(function (r) { return r.json().then(function (j) { j.status = r.status; return j; }); });
+}
+function show(j) {
+  if (!j.ok) { $('err').textContent = j.status === 429 ? j.why : 'That didn\u2019t work.'; $('login').style.display = 'grid'; $('app').style.display = 'none'; sessionStorage.removeItem('k'); return; }
+  $('login').style.display = 'none'; $('app').style.display = 'grid'; W = j.war; ORD = j.orders || []; draw(); side();
+}
+$('go').onclick = function () { K = $('key').value; sessionStorage.setItem('k', K); call({ a: 'state' }).then(show); };
+$('key').onkeydown = function (e) { if (e.key === 'Enter') $('go').onclick(); };
+$('out').onclick = function () { sessionStorage.removeItem('k'); location.reload(); };
+if (K) call({ a: 'state' }).then(show);
+setInterval(function () { if (K && $('app').style.display === 'grid') call({ a: 'state' }).then(show); }, 30000);
+var cv = $('map'), g = cv.getContext('2d'), S = 1, OX = 0, OY = 0;
+function fit() { cv.width = cv.clientWidth; cv.height = cv.clientHeight; S = Math.min(cv.width, cv.height) / 62000; OX = cv.width / 2; OY = cv.height / 2; }
+function tc(x, z) { return [OX + x * S, OY + z * S]; }
+function node(id) { if (!W) return null; for (var i = 0; i < W.nodes.length; i++) if (W.nodes[i][0] === id) return W.nodes[i]; return null; }
+function draw() {
+  fit(); g.fillStyle = '#1c2418'; g.fillRect(0, 0, cv.width, cv.height);
+  if (!W) { g.fillStyle = '#eadfca'; g.fillText('No war has reported in yet. Start the campaign in the game.', 20, 30); return; }
+  W.groups.forEach(function (q) { var p = tc(q[2], q[3]), t = node(q[5]); if (t) { var b = tc(t[3], t[4]); g.strokeStyle = q[1] === 'E' ? 'rgba(238,122,94,.8)' : 'rgba(106,168,232,.8)'; g.setLineDash([5, 4]); g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(b[0], b[1]); g.stroke(); g.setLineDash([]); } g.fillStyle = q[1] === 'E' ? '#ee7a5e' : '#6aa8e8'; g.fillRect(p[0] - 4, p[1] - 4, 8, 8); });
+  W.nodes.forEach(function (n) {
+    var p = tc(n[3], n[4]), r = n[2] === 'city' ? 7 : n[2] === 'town' ? 5 : n[2] === 'airfield' || n[2] === 'hq' ? 6 : 3;
+    g.beginPath(); g.arc(p[0], p[1], r, 0, 7); g.fillStyle = n[5] === 'P' ? '#6aa8e8' : '#ee7a5e'; g.fill();
+    g.lineWidth = (sel && sel[0] === n[0]) || (from && from[0] === n[0]) ? 3 : 1; g.strokeStyle = sel && sel[0] === n[0] ? '#fff' : from && from[0] === n[0] ? '#e8c070' : '#111'; g.stroke();
+    if (r >= 5) { g.fillStyle = '#eadfca'; g.font = '11px system-ui'; g.fillText(n[1], p[0] + r + 3, p[1] + 4); }
+  });
+}
+function side() {
+  if (W) { var e = 0; W.nodes.forEach(function (n) { if (n[5] === 'E') e++; }); $('info').textContent = 'OPERA holds ' + e + ' of ' + W.nodes.length + ' places, ' + W.man + ' men in reserve. Last report ' + Math.round((Date.now() - W.at) / 60000) + ' min ago' + (W.host ? ' from ' + W.host + '\u2019s game' : '') + (W.players ? ', ' + W.players + ' playing' : '') + '.'; }
+  if (sel) { $('selN').textContent = sel[1]; $('selD').textContent = (sel[5] === 'P' ? 'Held by PSYCHO' : 'Held by OPERA') + ' \u00b7 about ' + sel[6] + ' soldiers' + (from ? ' \u00b7 from ' + from[1] : ''); }
+  var box = $('ords'); box.innerHTML = '';
+  if (!ORD.length) box.textContent = 'None';
+  ORD.slice().reverse().forEach(function (o) {
+    var t = node(o.to), f = o.from ? node(o.from) : null, d = document.createElement('div'); d.className = 'o';
+    var done = W && W.done >= o.id;
+    d.textContent = ({ attack: 'Attack ', raid: 'Raid ', reinforce: 'Reinforce ' })[o.k] + (t ? t[1] : '#' + o.to) + (f ? ' from ' + f[1] : '') + ' \u00b7 ' + o.n + (done ? ' \u00b7 carried out' : ' \u00b7 waiting');
+    var b = document.createElement('button'); b.className = 'g'; b.textContent = 'Cancel'; b.onclick = function () { call({ a: 'cancel', id: o.id }).then(show); };
+    if (!done) d.appendChild(b); box.appendChild(d);
+  });
+}
+cv.onclick = function (e) {
+  if (!W) return; var r = cv.getBoundingClientRect(), x = (e.clientX - r.left - OX) / S, z = (e.clientY - r.top - OY) / S, best = null, bd = 1e9;
+  W.nodes.forEach(function (n) { var d = Math.hypot(n[3] - x, n[4] - z); if (d < bd) { bd = d; best = n; } });
+  if (bd * S > 20) return;
+  if (e.shiftKey) from = best[5] === 'E' ? best : null; else sel = best;
+  draw(); side();
+};
+function order(k) { if (!sel) return; call({ a: 'order', k: k, to: sel[0], from: from ? from[0] : 0, n: +$('n').value }).then(show); }
+$('atk').onclick = function () { order('attack'); }; $('raid').onclick = function () { order('raid'); }; $('rein').onclick = function () { order('reinforce'); };
+window.onresize = function () { draw(); };
+</script></body></html>
