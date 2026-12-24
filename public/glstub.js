@@ -23,7 +23,7 @@
           return 16;
         };
         if (k === 'getContextAttributes') return () => ({ alpha: true, antialias: true, depth: true, stencil: false, premultipliedAlpha: true, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
-        if (k === 'getExtension') return name => name === 'WEBGL_lose_context' ? { loseContext() {}, restoreContext() {} } : name === 'WEBGL_debug_renderer_info' ? null : {};
+        if (k === 'getExtension') return name => name === 'WEBGL_lose_context' ? { loseContext() {}, restoreContext() {} } : name === 'WEBGL_debug_renderer_info' || name === 'EXT_multisampled_render_to_texture' ? null : {};
         if (k === 'getSupportedExtensions') return () => [];
         if (k === 'getShaderPrecisionFormat') return () => ({ precision: 23, rangeMin: 127, rangeMax: 127 });
         if (k === 'getShaderParameter' || k === 'getProgramParameter') return (o, p) => (p === ctx.ACTIVE_UNIFORMS || p === ctx.ACTIVE_ATTRIBUTES ? 0 : true);
