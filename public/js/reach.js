@@ -180,7 +180,7 @@ function makeSettlements() {
 // ---------------------------------------------------------------- sites outside the settlements
 // airfields (each side has one to start from), the two sides' headquarters, depots and outposts
 function makeSites() {
-  const r = rng(4242);
+  let r = rng(4242);
   const site = (kind, n, x0, z0, spread, rad, extra = {}) => {
     for (let k = 0; k < 3000; k++) {
       const x = x0 + (r() * 2 - 1) * spread, z = z0 + (r() * 2 - 1) * spread;
@@ -212,6 +212,10 @@ function makeSites() {
     const s = site(kind, `${n} ${String.fromCharCode(65 + (k >> 3))}${(k % 8) + 1}`, x, z, 1500, kind === 'quarry' ? 160 : 90, res ? { supply: { [res]: kind === 'depot' ? 5 : 4 } } : {});
     if (s) { const near = WORLD.places.reduce((b, p) => Math.hypot(p.x - s.x, p.z - s.z) < Math.hypot(b.x - s.x, b.z - s.z) ? p : b, WORLD.places[0]); s.n = `${near.n} ${n}`; }
   }
+  // two more airports, added later (after everything above, with their own numbers, so nothing else moves)
+  r = rng(5151);
+  site('airfield', 'Harrow Regional Airport', -7000, 2500, 6000, 520, { len: 1800, big: true });
+  site('airfield', 'Eastmarsh Airfield', 13000, -7000, 6000, 460, { len: 1500 });
 }
 
 // ---------------------------------------------------------------- roads

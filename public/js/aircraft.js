@@ -86,7 +86,7 @@ function makeJetMesh(team, type) { const m = type === 'v22' ? makeV22(team) : ty
 export function fieldOf(team) { return FIELDS.find(f => f.team === team); }
 // the Osprey parks on the apron beside the runway (its rotors are 26 m across), the others along the runway
 function parkSpot(f, slot, type) { if (type === 'v22') { const k = Math.max(0, slot - 3); return { x: f.dir > 0 ? f.x0 + 260 + k * 40 : f.x1 - 420 + k * 40, z: f.z + (f.at === 'start' ? -68 : 56), yaw: f.dir > 0 ? -Math.PI / 2 : Math.PI / 2 }; } const x = f.dir > 0 ? f.x0 + 70 + slot * 45 : f.x1 - 70 - slot * 45; return { x, z: f.z + (slot % 2 ? 11 : -11), yaw: f.dir > 0 ? -Math.PI / 2 : Math.PI / 2 }; }
-export function onOwnField(j) { const f = fieldOf(j.team); return f && j.x > f.x0 - 40 && j.x < f.x1 + 40 && Math.abs(j.z - f.z) < 140; }
+export function onOwnField(j) { return FIELDS.some(f => f.team === j.team && j.x > f.x0 - 40 && j.x < f.x1 + 40 && Math.abs(j.z - f.z) < 140); } // (any of your side's airfields: the campaign has several)
 
 // ------------------------------------------------------------------ jets
 const _q = new THREE.Quaternion(), _e = new THREE.Euler(0, 0, 0, 'YXZ'), _v = new THREE.Vector3(), _w = new THREE.Vector3(), _f = new THREE.Vector3(), _u = new THREE.Vector3(), _r = new THREE.Vector3();

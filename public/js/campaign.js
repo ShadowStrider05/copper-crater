@@ -6,7 +6,8 @@
 // its centre. Side missions (in the spirit of Ghost Recon Wildlands): take out an officer, blow up a weapons cache,
 // steal plans, free a prisoner. For now the war is kept in this browser; the shared save comes in a later stage.
 import { WORLD, initWorld } from './reach.js';
-import { heightAt, WATER, paved } from './terrain.js';
+import { heightAt, WATER, paved, FIELDS } from './terrain.js';
+import { jets, spawnJet, removeJet } from './aircraft.js';
 import { actors, makeActor, spawnActor, NETF } from './actors.js';
 import { Brain, aiCfg } from './ai.js';
 import { navFollow, navReset, navUse, findPath } from './nav.js';
@@ -67,6 +68,7 @@ function fresh() {
   WAR.stock = { fuel: 40, ammo: 60, med: 30, mat: 40, man: 30 }; WAR.bank = 1500; WAR.order = 'follow';
   WAR.eStock = { fuel: 80, ammo: 120, med: 60, mat: 80, man: 120 };
   WAR.groups = []; WAR.missions = []; WAR.clock = 0; WAR.offT = 3600; WAR.offP = 5400; WAR.intelT = 0;
+  airFresh();
 }
 function load(given) {
   fresh();
@@ -75,7 +77,7 @@ function load(given) {
   for (const [id, own, g, ruin] of s.own) { const n = WAR.byId.get(id); if (n) Object.assign(n, { own, g, ruin: ruin || 0 }); }
   Object.assign(WAR.stock, s.stock); Object.assign(WAR.eStock, s.eStock); WAR.bank = s.bank ?? 1500; loadBuilt(s.built);
   WAR.groups = (s.groups || []).filter(g => WAR.byId.has(g.to)); WAR.offT = s.offT ?? 3600; WAR.offP = s.offP ?? 5400;
-  WAR.clock = s.clock || 0;
+  WAR.clock = s.clock || 0; airLoad(s.air);
   return Math.max(0, (Date.now() - (s.t || Date.now())) / 1000);
 }
 export function saveWar() {
@@ -85,7 +87,7 @@ export function saveWar() {
 // the whole war in a few KB: kept in this browser, and online sent to everyone in the game now and then, so whoever
 // hosts next (or takes over when the host leaves) carries on from the latest
 export function warSnapshot() {
-  return { v: 1, t: Date.now(), clock: WAR.clock, own: WAR.nodes.map(n => [n.id, n.own, Math.round(n.g), n.ruin]), stock: WAR.stock, eStock: WAR.eStock, groups: WAR.groups.map(g => ({ id: g.id, side: g.side || 'E', x: g.x, z: g.z, n: g.n, to: g.to, from: g.from })), offT: WAR.offT, offP: WAR.offP, bank: Math.round(WAR.bank), built: saveBuilt() };
+  return { v: 1, t: Date.now(), clock: WAR.clock, own: WAR.nodes.map(n => [n.id, n.own, Math.round(n.g), n.ruin]), stock: WAR.stock, eStock: WAR.eStock, groups: WAR.groups.map(g => ({ id: g.id, side: g.side || 'E', x: g.x, z: g.z, n: g.n, to: g.to, from: g.from })), offT: WAR.offT, offP: WAR.offP, bank: Math.round(WAR.bank), built: saveBuilt(), air: airSave() };
 }
 export function resetWarSave() { try { globalThis.localStorage?.removeItem(SAVE); } catch {} }
 
@@ -415,7 +417,7 @@ export function startWar(pl, GAME, snap) {
 }
 export function stopWar() {
   if (!WAR.on) return;
-  saveWar(); clearBuild();
+  saveWar(); clearBuild(); airClear();
   for (const m of WAR.missions) if (m.live) missionUnlive(m);
   for (const n of WAR.nodes) if (n.live) unliven(n);
   for (const g of WAR.groups) if (g.live) unlivenGroup(g);
@@ -445,6 +447,7 @@ export function updateWar(dt) {
   updateCapture(dt);
   updateMissions(dt);
   BH.humans = H; updateBuild(dt, player, actors, BH);
+  updateAir(H);
   // the side that holds a place puts its broken buildings back up over time (ten minutes after they broke,
   // once you're not looking right at them); players can do it at once from build mode, for money
   if ((WAR.fixT = (WAR.fixT || 0) - dt) <= 0) {
@@ -608,7 +611,7 @@ export function startClientWar(pl, GAME) {
   player = pl; GAMEref = GAME;
   fresh(); for (const n of WAR.nodes) n.live = false;
   WAR.on = true; WAR.squad = []; WAR.missions = []; WAR.cObj = []; GAME.war = WAR;
-  initBuild(scene, null);
+  initBuild(scene, null); airFields();
 }
 export function applyWar(m) {
   if (!WAR.on) return;
@@ -617,7 +620,7 @@ export function applyWar(m) {
   if (typeof m.mat === 'number') WAR.stock.mat = m.mat;
   if (typeof m.ord === 'string') WAR.order = m.ord;
   if (typeof m.ld === 'string') WAR.leader = m.ld;
-  if (Array.isArray(m.n)) for (const [id, own, g, h] of m.n) { const n = WAR.byId.get(id); if (n) { n.own = own; n.g = g; n.hold = h ? 1 : 0; } }
+  if (Array.isArray(m.n)) { for (const [id, own, g, h] of m.n) { const n = WAR.byId.get(id); if (n) { n.own = own; n.g = g; n.hold = h ? 1 : 0; } } airFields(); }
   if (Array.isArray(m.g)) WAR.groups = m.g.map(([id, side, x, z, n, to]) => ({ id, side, x, z, n, to }));
   if (Array.isArray(m.mi)) WAR.missions = m.mi.map(([id, type, x, z, text]) => ({ id, type, x, z, text: String(text || ''), done: false, node: { n: '' } }));
   if (m.st) Object.assign(WAR.stock, m.st);
@@ -650,3 +653,58 @@ export function warRequest(a, m) {
   if (m.a === 'order') return giveOrder(a, m.at && Number.isFinite(+m.at.x) && Number.isFinite(+m.at.z) ? { x: +m.at.x, z: +m.at.z } : null);
   return null;
 }
+
+// ---------------------------------------------------------------- airports and their aircraft
+// Every airfield has aircraft parked by its runway for the side that holds it: Westbrook Field and Graumark Airbase
+// (each side's own) two F-35As, an A-10C and an Osprey, the bigger airports an F-35A, an A-10C and an Osprey, the
+// strips an F-35A and an A-10C. One that's destroyed (or left behind when the place falls) is replaced 5 minutes later,
+// and only then. They're rolled out when a player comes within 5 km, put away again (if nobody took them) past 6 km.
+const AIR_RESPAWN = 300, AIR_LIVE = 5000, AIR_UNLIVE = 6000;
+const airKinds = n => n.id === WORLD.bases.airP?.id || n.id === WORLD.bases.airE?.id ? ['f35', 'f35', 'a10', 'v22'] : WORLD.sites.find(s => s.id === n.id)?.big ? ['f35', 'a10', 'v22'] : ['f35', 'a10'];
+const teamOf = own => own === 'P' ? 'A' : 'B';
+let AIR = [];   // { node, f (its FIELDS entry), slots: [{ type, jet, ready (war clock when the next one can come) }], live, own }
+function airFresh() { AIR = WAR.nodes.filter(n => n.kind === 'airfield').map(n => ({ node: n, f: null, slots: airKinds(n).map(type => ({ type, jet: null, ready: 0 })), live: false, own: n.own })); airFields(); }
+// the runways, for the jets' own code: which side's they are (landing, rearming, a bot's way home)
+function airFields() {
+  FIELDS.length = 0;
+  for (const n of WAR.nodes) {
+    if (n.kind !== 'airfield') continue;
+    const s = WORLD.sites.find(q => q.id === n.id); if (!s) continue;
+    const f = { x0: s.x - s.len / 2, x1: s.x + s.len / 2, z: s.z, half: 24, blend: 130, h: s.h, at: 'start', dir: 1, name: s.n, team: teamOf(n.own), node: n.id };
+    FIELDS.push(f); const a = AIR.find(q => q.node === n); if (a) a.f = f;
+  }
+}
+// where each slot parks: along the apron's edge beside the runway (the Osprey on the apron itself)
+function airPark(a, i, type) {
+  const f = a.f; if (type === 'v22') return { x: f.x0 + (f.x1 - f.x0) / 2 - 150 + i * 45, z: f.z - 72, yaw: -Math.PI / 2 };
+  return { x: f.x0 + 90 + i * 48, z: f.z + (i % 2 ? 11 : -11), yaw: -Math.PI / 2 };
+}
+const parked = (j, a) => j && j.alive && !j.pilot && Math.hypot(j.x - (a.f.x0 + a.f.x1) / 2, j.z - a.f.z) < (a.f.x1 - a.f.x0) / 2 + 250 && j.onGround;
+function updateAir(H) {
+  if (!AIR.length) return;
+  for (const a of AIR) {
+    if (!a.f) continue;
+    const n = a.node, cx = (a.f.x0 + a.f.x1) / 2, d = Math.min(...H.map(h => Math.hypot(h.p.x - cx, h.p.z - a.f.z)));
+    // the place changed hands: what was parked there is lost, the new owner's arrive 5 minutes later
+    if (a.own !== n.own) {
+      a.own = n.own; a.f.team = teamOf(n.own);
+      for (const sl of a.slots) { if (sl.jet && (parked(sl.jet, a) || !sl.jet.alive)) { removeJet(sl.jet); sl.jet = null; } else if (sl.jet) sl.jet.campSlot = null; sl.jet = null; sl.ready = WAR.clock + AIR_RESPAWN; }
+    }
+    // a slot's aircraft was destroyed: the next one in 5 minutes
+    for (const sl of a.slots) if (sl.jet && (!sl.jet.alive || !jets.includes(sl.jet))) { sl.jet = null; sl.ready = WAR.clock + AIR_RESPAWN; }
+    if (!a.live && d < AIR_LIVE) a.live = true;
+    else if (a.live && d > AIR_UNLIVE) { a.live = false; for (const sl of a.slots) if (sl.jet && parked(sl.jet, a)) { removeJet(sl.jet); sl.jet = null; } }
+    if (!a.live) continue;
+    a.slots.forEach((sl, i) => {
+      if (sl.jet || WAR.clock < sl.ready) return;
+      const p = airPark(a, i, sl.type);
+      if (jets.some(j => j.alive && Math.hypot(j.x - p.x, j.z - p.z) < 22) || actors.some(q => q.alive && Math.hypot(q.p.x - p.x, q.p.z - p.z) < 8)) return;
+      sl.jet = spawnJet(teamOf(n.own), p.x, p.z, p.yaw, 0, sl.type); sl.jet.slot = 100 + i; sl.jet.campSlot = sl; // (slots of 100 and up: the jets' own code doesn't replace them)
+      if (sl.ready > 0 && n.own === 'P' && d < 3000) say(`A new ${sl.jet.spec.name} is ready at ${n.n}`, 4);
+    });
+  }
+}
+function airClear() { for (const a of AIR) for (const sl of a.slots) if (sl.jet) { removeJet(sl.jet); sl.jet = null; } }
+const airSave = () => AIR.map(a => [a.node.id, a.slots.map(sl => Math.max(0, Math.round(sl.ready - WAR.clock)))]);
+function airLoad(list) { for (const [id, rs] of list || []) { const a = AIR.find(q => q.node.id === id); if (a) a.slots.forEach((sl, i) => { sl.ready = WAR.clock + (rs[i] || 0); }); } for (const a of AIR) a.own = a.node.own; }
+export const airStats = () => AIR.map(a => ({ n: a.node.n, own: a.node.own, live: a.live, slots: a.slots.map(sl => sl.jet ? (sl.jet.alive ? sl.type : 'wreck') : `${sl.type} in ${Math.max(0, Math.round(sl.ready - WAR.clock))} s`) }));
