@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { generateAsync, heightAt, MAP, MAPS, MAPID, setMap, rememberMap, opsOnly, campOnly, PLAYX, H, STREAM } from './terrain.js';
 import { loadBytes, saveBytes, floats, saved as mapsSaved } from './mapcache.js';
 import { buildLayout, props, TDM, SPAWN } from './layout.js';
-import { buildEnvironment, setShadowRange } from './world.js';
+import { buildEnvironment, setShadowRange, SUN_DIR } from './world.js';
 import { setPost, postBegin, postAO, postEnd } from './post.js';
 import { setDetail } from './detail.js';
 import { scene, sky, followSun, buildTerrain, terrainColours, buildVegetation, buildProps, updateGrass, resetGrass, updateTargets, updateLOD, wind, gfx, sun, disposeWorld, updateStreamWorld } from './world.js';
@@ -16,6 +16,7 @@ import { updatePlayer } from './player.js';
 import { WEAPONS, OPTICS, ATTACH, TEAMS, ZEROS, build, loadWeight, weightMul } from './data.js';
 import { KIT_SLOTS, stockedAttachment, supplyCaliber } from './supplies.js';
 import { actors, makeActor, updateVitals, animate, wep, ammo, speedMul, kill, revive, stabilise, startDrag, releaseDrag, updateDrag, setLoadout, hooks, updateGibs , HELM_AREAS, PLATE_AREAS, chestPos } from './actors.js';
+import { lightViewmodel } from './viewmodel.js';
 import { VM, gunScene, gunCam, equip, updateViewmodel, lookLag, landImpulse, zeroDist, fireMode, zoomOf, scoped, vmCamera, holdMils } from './viewmodel.js';
 import { updateBullets, bhooks } from './bullets.js';
 import { updateNades, thooks } from './throwables.js';
@@ -83,6 +84,16 @@ function applyGfx() {
   resetGrass(); resize();
 }
 let envFor = null;
+// is the sun on you? (buildings in the way, or the land): checked a few times a second, for lighting the gun in your hands
+let sunT = 0, sunLit = 1;
+function gunLight(dt) {
+  if ((sunT -= dt) <= 0) {
+    sunT = 0.15; const p = camera.position, d = SUN_DIR; sunLit = 1;
+    if (segment(p.x, p.y, p.z, p.x + d.x * 160, p.y + d.y * 160, p.z + d.z * 160)) sunLit = 0;
+    else for (const t of [3, 8, 20, 50, 120, 300]) if (p.y + d.y * t < heightAt(p.x + d.x * t, p.z + d.z * t)) { sunLit = 0; break; }
+  }
+  lightViewmodel(camera, SUN_DIR, sunLit, envFor ? scene.environment : null, dt);
+}
 function resize() {
   const w = innerWidth, h = innerHeight;
   renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
@@ -1772,7 +1783,7 @@ function frameBody(now) {
   const split = renderWorld(renderer, scene, camera, ME);
   postAO(renderer, camera, split);
   renderer.clearDepth();
-  if (!scoped(ME) && ME.alive && !ME.veh && !ME.jet && !P.ob?.gun) renderer.render(gunScene, gunCam);
+  if (!scoped(ME) && ME.alive && !ME.veh && !ME.jet && !P.ob?.gun) { gunLight(dt); renderer.render(gunScene, gunCam); }
   if (ME.jet && ME.alive) renderCockpit(renderer, camera, ME.jet);
   postEnd(renderer, performance.now() / 1000);
   if (S.perf) perfTick(dt, t1 - t0, performance.now() - t1);

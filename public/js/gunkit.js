@@ -2,6 +2,7 @@
 // helpers that bevel their edges, and the attachments every gun can carry (optics, muzzle devices, grips, bipods).
 // Every gun keeps the contract of makeGun() in gunmodel.js: barrel down -z, distances along it written as f (forward).
 import * as THREE from 'three';
+import { detailize, KIND } from './detail.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 // ---------- materials, made the first time an M4 is built
@@ -27,7 +28,7 @@ export function materials() {
   }, true);
   env.mapping = THREE.EquirectangularReflectionMapping;
   const fine = noiseTex(90, 200, true), rough = noiseTex(170, 255, true);
-  const m = (color, roughness, metalness, bump, k = 1) => new THREE.MeshStandardMaterial({ color, roughness, metalness, envMap: env, envMapIntensity: k, bumpMap: fine, bumpScale: bump, roughnessMap: rough, vertexColors: true });
+  const m = (color, roughness, metalness, bump, k = 1) => detailize(new THREE.MeshStandardMaterial({ color, roughness, metalness, envMap: env, envMapIntensity: k, bumpMap: fine, bumpScale: bump, roughnessMap: rough, vertexColors: true }), KIND.gun);
   MT = {
     black: m(0x34373a, 0.56, 0.6, 0.25, 0.8), rail: m(0x2c2e31, 0.62, 0.5, 0.25, 0.75), steel: m(0x55595d, 0.36, 0.9, 0.12, 0.9), bright: m(0xa9adb0, 0.26, 1, 0.08),
     poly: m(0x2b2d2f, 0.82, 0, 0.7, 0.6), rubber: m(0x1a1b1c, 0.95, 0, 0.9, 0.4), dark: m(0x0b0c0d, 0.9, 0, 0, 0.2), brass: m(0xd0a24a, 0.3, 1, 0.05), copper: m(0xb8683c, 0.35, 1, 0.05),
@@ -41,7 +42,13 @@ export function materials() {
   // roll-marks on the left of the magazine well
   const mark = canvasTex(256, 128, (x, w) => { x.fillStyle = '#fff'; x.textAlign = 'center'; x.font = '700 32px sans-serif'; x.fillText('COPPER CRATER', w / 2, 38, 240); x.font = '600 23px sans-serif'; x.fillText('M4A1 CARBINE', w / 2, 72); x.fillText('CAL 5.56 MM', w / 2, 102); });
   MT.mark = new THREE.MeshStandardMaterial({ color: 0xa8aaa8, map: mark, transparent: true, opacity: 0.6, roughness: 0.7, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+  MT._env = env;
   return MT;
+}
+// with the sky lighting on (Graphics Medium and up) the guns reflect the world's own sky, otherwise their own little one
+export function gunEnv(worldEnv) {
+  if (!MT) return;
+  for (const k in MT) { const m = MT[k]; if (!m?.isMeshStandardMaterial || m === MT.mark) continue; const e = worldEnv ? null : MT._env; if (m.envMap !== e) { m.envMap = e; m.needsUpdate = true; } }
 }
 
 // roll-marks: one material per text, made when first needed

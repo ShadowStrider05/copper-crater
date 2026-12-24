@@ -21,11 +21,13 @@ export function setDetail(q) {
 export function setDetailTextures(a, n) { DETAIL.A.value = a; DETAIL.N.value = n; DETAIL.on.value = 1; } // the headless tests
 
 // kinds: 0 mixed (works it out per pixel), 1 land, 2 road and paving, 3 building, 4 metal, 5 rock, 6 a building that
-// paints its own bricks and panels (it only gets a fine grain and bumps)
-export const KIND = { mixed: 0, land: 1, road: 2, wall: 3, metal: 4, rock: 5, grain: 6 };
+// paints its own bricks and panels (it only gets a fine grain and bumps), 7 a gun in your hands (metal or polymer, laid
+// on the gun itself so it doesn't slide as the gun sways)
+export const KIND = { mixed: 0, land: 1, road: 2, wall: 3, metal: 4, rock: 5, grain: 6, gun: 7 };
 const GLSL = `
 uniform sampler2D ccDA, ccDN; uniform float ccOn, ccFar;
 varying vec3 ccWP;
+varying vec3 ccON;
 // one tile of the atlas (4 x 2 tiles of 512 px: 448 px of surface inside a 32 px border), sampled with the slope of the
 // unwrapped position so its smaller copies are picked right across the wrap
 vec4 ccTile(sampler2D t, vec2 uv, float k) {
@@ -72,6 +74,8 @@ const PICK = `
     k1 = 2.; k2 = 2.;
   #elif CC_KIND == 6
     k1 = abs(ccN.y) > 0.6 ? 4. : 5.; k2 = k1;
+  #elif CC_KIND == 7
+    k1 = metalnessFactor > 0.2 ? 7. : 5.; k2 = k1; ccN = normalize(ccON);
   #else
     if (metalnessFactor > 0.2) k1 = 7.;
     else if (ccN.y > 0.7) k1 = green > 0. ? 0. : (sat < 0.06 ? (lum < 0.09 ? 3. : 4.) : 1.);
@@ -88,16 +92,20 @@ export function detailize(mat, kind = 0, skip = '') { // skip: a float the mater
     prev?.call(mat, sh, r);
     sh.uniforms.ccDA = DETAIL.A; sh.uniforms.ccDN = DETAIL.N; sh.uniforms.ccOn = DETAIL.on; sh.uniforms.ccFar = DETAIL.far;
     sh.defines = { ...(sh.defines || {}), CC_KIND: kind };
-    sh.vertexShader = 'varying vec3 ccWP;\n' + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
+    sh.vertexShader = 'varying vec3 ccWP;\nvarying vec3 ccON;\n' + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
   { vec4 ccP = vec4(transformed, 1.0);
     #ifdef USE_INSTANCING
       ccP = instanceMatrix * ccP;
     #endif
-    ccWP = (modelMatrix * ccP).xyz; }`);
+    ccWP = (modelMatrix * ccP).xyz;
+    #if CC_KIND == 7
+      ccWP = transformed * 7.; ccON = objectNormal;
+    #endif
+  }`);
     sh.fragmentShader = GLSL + sh.fragmentShader
       .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n  vec4 ccCol = vec4(1.), ccNrm = vec4(0.5, 0.5, 0.5, 1.); vec3 ccTilt = vec3(0.); float ccAmt = 0.;\n  if (ccOn > 0.5) {\n' + PICK + `
-    float dist = length(ccWP - cameraPosition);
-    ccAmt = (1. - smoothstep(ccFar * 0.55, ccFar, dist)) * (CC_KIND == 6 ? 0.5 : 1.);
+    float dist = CC_KIND == 7 ? 0. : length(ccWP - cameraPosition);
+    ccAmt = (1. - smoothstep(ccFar * 0.55, ccFar, dist)) * (CC_KIND == 6 ? 0.5 : CC_KIND == 7 ? (k1 > 6.5 ? 0.6 : 0.35) : 1.);
     if (ccAmt > 0.01) {
       vec3 w = pow(abs(ccN), vec3(4.)); w /= w.x + w.y + w.z;
       vec4 c = vec4(0.), m = vec4(0.); vec3 t = vec3(0.);
@@ -109,7 +117,7 @@ export function detailize(mat, kind = 0, skip = '') { // skip: a float the mater
   float ccKeep = ${skip || '0.'};
   diffuseColor.rgb *= mix(ccCol.rgb, vec3(1.), ccKeep);
   roughnessFactor = mix(clamp(roughnessFactor * ccNrm.b * 2., 0.04, 1.), roughnessFactor, ccKeep);
-  if (ccAmt > 0.01 && ccKeep < 0.5) { vec3 nw = normalize((vec4(normal, 0.) * viewMatrix).xyz + ccTilt * 0.6); normal = normalize((viewMatrix * vec4(nw, 0.)).xyz); }`)
+  if (ccAmt > 0.01 && ccKeep < 0.5 && CC_KIND != 7) { vec3 nw = normalize((vec4(normal, 0.) * viewMatrix).xyz + ccTilt * 0.6); normal = normalize((viewMatrix * vec4(nw, 0.)).xyz); }`)
       .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n  reflectedLight.indirectDiffuse *= mix(1., ccNrm.a, 0.8); reflectedLight.indirectSpecular *= ccNrm.a;');
   };
   mat.customProgramCacheKey = () => (prevKey ? prevKey.call(mat) : '') + '|ccd' + kind + skip;

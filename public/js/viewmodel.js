@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { OPTICS, ZEROS, zeroFor } from './data.js';
 import { makeGun, GM } from './gunmodel.js';
+import { gunEnv } from './gunkit.js';
 import { fireBullet } from './bullets.js';
 import { near } from './collide.js';
 import { scene } from './world.js';
@@ -14,9 +15,20 @@ import { fpArms, fpSleeveGeo } from './soldiermodel.js';
 
 export const gunScene = new THREE.Scene();
 export const gunCam = new THREE.PerspectiveCamera(50, 1, 0.01, 10);
-gunScene.add(new THREE.HemisphereLight(0xe6eef6, 0x4a3e2c, 1.5));
+const vHemi = new THREE.HemisphereLight(0xe6eef6, 0x4a3e2c, 1.5); gunScene.add(vHemi);
 const key = new THREE.DirectionalLight(0xfff2dc, 2.4); key.position.set(-1, 2, 1.2); gunScene.add(key);
 const rim = new THREE.DirectionalLight(0x9fc4ff, 0.9); rim.position.set(1.5, 0.5, -1); gunScene.add(rim);
+// with the sky lighting on, the gun is lit like the world round it: the sun from where it really is (as seen from your
+// eyes), less of it when you're standing in shade, and the sky's own light for the rest
+const sunCam = new THREE.Vector3(); let vShade = 1, vWorld = false;
+export function lightViewmodel(camera, sunDir, lit, worldEnv, dt) {
+  if (!!worldEnv !== vWorld) { vWorld = !!worldEnv; gunEnv(vWorld); }
+  gunScene.environment = worldEnv || null;
+  if (!worldEnv) { vHemi.intensity = 1.5; key.intensity = 2.4; rim.intensity = 0.9; key.position.set(-1, 2, 1.2); return; }
+  vShade += (lit - vShade) * Math.min(1, dt * 5);
+  sunCam.copy(sunDir).transformDirection(camera.matrixWorldInverse); key.position.copy(sunCam).multiplyScalar(3);
+  key.intensity = 0.25 + 2.55 * vShade; vHemi.intensity = 0.8; rim.intensity = 0.25 + 0.3 * vShade;
+}
 
 export const VM = {
   ads: 0, cool: 0, reload: null, cycle: 0, cycleDur: 0, cycleKind: '', switchT: 0, switchTo: -1, throwT: 0, throwKind: '',
