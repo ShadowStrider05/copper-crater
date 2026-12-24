@@ -342,9 +342,12 @@ const setDestr = on => { SOPT.on = on !== false; };
 
 // ---------- the title screen: Play, Settings, Specifications, Support, Quit Game
 const SUPPORT = 'support@wildhavengames.com';
+// the browser version offers the launcher on the title screen; inside the launcher it stays hidden
+function launcherAd() { const e = $('getLauncher'); if (e) e.hidden = !!globalThis.WHG?.isLauncher; }
 function showTitle() {
   playing = false; menu.style.display = 'none';
   const L = $('load'); L.style.display = 'grid'; L.classList.add('ready'); closePanel();
+  launcherAd();
   document.exitPointerLock?.(); setTimeout(() => $('go').focus(), 0);
 }
 function enterMenu(tab = 'play') {
@@ -2145,7 +2148,7 @@ async function boot(saved) {
   renderer.compile(scene, camera); renderer.compile(gunScene, gunCam);
   await step('Ready', 1);
   // the loading screen turns into the title screen
-  const go = $('go'); go.style.visibility = 'visible'; $('load').classList.add('ready'); go.focus();
+  const go = $('go'); go.style.visibility = 'visible'; $('load').classList.add('ready'); go.focus(); launcherAd();
   go.onclick = () => { sfx('ui'); enterMenu('play'); };
   // back from a quiet switch to a new build: carry straight on to the menu (and the lobby or match we were in);
   // the browser only lets sound start after a click or a key, so it wakes on the first one

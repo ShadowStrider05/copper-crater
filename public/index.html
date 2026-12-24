@@ -42,6 +42,16 @@ button.ghost{background:transparent;border:1px solid #6b6450}
 #load .credits{flex-basis:100%;text-align:center;font-size:11px;color:#9c917b}
 #load .tools span{border:1px solid rgba(239,232,216,.25);border-radius:4px;padding:3px 9px;background:rgba(0,0,0,.25)}
 #titleNav{display:none;flex-direction:column;gap:8px;margin-top:26px;width:min(340px,80vw)}
+#getLauncher{display:none;position:absolute;right:clamp(16px,4vw,56px);top:50%;transform:translateY(-50%);z-index:2;width:min(330px,86vw);text-align:left;padding:18px 20px 16px;border:2px solid var(--cu2);border-radius:12px;background:linear-gradient(160deg,rgba(60,34,18,.92),rgba(18,14,10,.94));box-shadow:0 10px 40px rgba(0,0,0,.55),0 0 0 6px rgba(200,116,63,.12)}
+#load.ready #getLauncher:not([hidden]){display:block}
+#getLauncher .k{font:600 13px 'Barlow Condensed',sans-serif;letter-spacing:.14em;text-transform:uppercase;color:var(--cu2)}
+#getLauncher h3{margin:2px 0 8px;font:700 27px/1.05 'Barlow Condensed',sans-serif;color:#f3e6cc}
+#getLauncher ul{margin:0 0 12px;padding-left:18px;font-size:14.5px;line-height:1.45;color:#e6dac2}
+#getLauncher a.dl{display:block;text-align:center;text-decoration:none;font:700 21px 'Barlow Condensed',sans-serif;letter-spacing:.1em;text-transform:uppercase;color:#1a120a;background:linear-gradient(180deg,#f0a868,#c8743f);border-radius:8px;padding:13px 14px;box-shadow:0 4px 0 #7d4320;animation:glPulse 2.4s ease-in-out infinite}
+#getLauncher a.dl:hover{filter:brightness(1.08)}#getLauncher a.dl small{display:block;font:500 12px Barlow,sans-serif;letter-spacing:.04em;text-transform:none;color:#3a2412}
+#getLauncher .warn{margin:10px 0 0;font-size:12.5px;line-height:1.4;color:#b9ad95}
+@keyframes glPulse{0%,100%{box-shadow:0 4px 0 #7d4320,0 0 0 0 rgba(240,168,104,.45)}50%{box-shadow:0 4px 0 #7d4320,0 0 0 10px rgba(240,168,104,0)}}
+@media (max-width:1340px){#getLauncher{position:relative;right:auto;top:auto;transform:none;margin:18px auto 0;padding:12px 16px}#getLauncher ul,#getLauncher .k{display:none}#getLauncher h3{font-size:22px;margin-bottom:4px}#getLauncher h3::after{content:' · installs the game, updates itself, news, account and the Campaign';display:block;font:500 13px Barlow,sans-serif;color:#d8ccb4;margin-top:3px}}
 #load.ready #titleNav{display:flex}#load.ready #bar,#load.ready #step{display:none}
 #titleNav button{width:100%;font-size:21px;letter-spacing:.14em;text-transform:uppercase;padding:13px 20px}
 #titleNav .tbtn{background:rgba(10,8,6,.55);border:1px solid rgba(239,232,216,.22)}#titleNav .tbtn:hover{background:rgba(200,116,63,.28);border-color:var(--cu2)}
@@ -79,6 +89,18 @@ button.ghost{background:transparent;border:1px solid #6b6450}
       <button class="tbtn" id="tSupport">Support</button>
       <button class="tbtn" id="tQuit">Quit Game</button>
     </nav>
+  <aside id="getLauncher" hidden aria-label="Get the WildHavenGames launcher">
+    <div class="k">For Windows PCs</div>
+    <h3>Get the WildHavenGames launcher</h3>
+    <ul>
+      <li>Installs Copper Crater as a real PC game, no browser needed</li>
+      <li>Updates itself and loads faster</li>
+      <li>News, patch notes and your WildHavenGames account</li>
+      <li>The Campaign, made for PC</li>
+    </ul>
+    <a class="dl" id="dlLauncher" href="https://github.com/ShadowStrider05/wildhaven-launcher/releases/latest/download/WildHavenGames-Setup.exe" download>Download the launcher<small>WildHavenGames-Setup.exe · Windows</small></a>
+    <p class="warn">Windows may say the publisher is unknown. Choose <b>More info</b>, then <b>Run anyway</b>.</p>
+  </aside>
   </div>
   <div id="tPanel" role="dialog" aria-modal="true" aria-labelledby="tPanelH" style="display:none"><div class="tin">
     <h2 id="tPanelH"></h2><div id="tPanelB"></div>
@@ -503,7 +525,7 @@ if (location.hostname === 'coppercrater.pages.dev' || location.hostname.endsWith
 addEventListener('error', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Something failed to load: ' + (e.message || e.target?.src || 'unknown error') + '. Try reloading the page.'; });
 addEventListener('unhandledrejection', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Error: ' + (e.reason?.message || e.reason); });
 </script>
-<script>window.CC_BUILD = '1798084700';</script>
+<script>window.CC_BUILD = '1798089500';</script>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
 </script>
