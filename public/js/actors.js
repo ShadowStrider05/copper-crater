@@ -8,7 +8,7 @@ import { bloodDrop, bloodHit, bloodPool, clearGore, puff } from './fx.js';
 import { heightAt } from './terrain.js';
 import { startRagdoll, push as ragPush, stepRagdoll, PART, ragPelvis } from './ragdoll.js';
 import { bakeTree, mergeGeometries, disposeTree } from './bake.js';
-import { makeSoldier, bakeSoldierGeo, soldierMat, SKIN_COUNT } from './soldiermodel.js';
+import { makeSoldier, fixArms, bakeSoldierGeo, remainsMat, soldierPiece, forgetSoldier, SKIN_COUNT } from './soldiermodel.js';
 
 export const actors = [];
 export const hooks = { onKill: null, onDown: null, onHurtPlayer: null, onHurtRemote: null, onRevive: null, onNetRevive: null, onNetGiveUp: null, onGore: null };
@@ -16,7 +16,7 @@ export const hooks = { onKill: null, onDown: null, onHurtPlayer: null, onHurtRem
 export const NETF = { client: false };
 let nextId = 1;
 
-// the body: US soldiers for Copper Squad, Canadian soldiers for Iron Front (soldiermodel.js), on the same skeleton
+// the body: US soldiers for PSYCHO, Canadian soldiers for OPERA (soldiermodel.js), on the same skeleton
 function makeBody(team, skin) {
   const b = makeSoldier(team, skin); b.team = team;
   scene.add(b.root);
@@ -27,7 +27,7 @@ function matchBody(a) {
   if (!a.body || a.body.team === a.team) return;
   const old = a.body, nb = makeBody(a.team, a.skin);
   if (old.gun) { old.gunMount.remove(old.gun.root); nb.gunMount.add(old.gun.root); nb.gun = old.gun; }
-  old.root.parent?.remove(old.root);
+  old.root.parent?.remove(old.root); forgetSoldier(old);
   a.body = nb;
 }
 
@@ -45,7 +45,7 @@ export function makeActor({ team, name, isPlayer = false, role = 'rifleman', loa
   actors.push(a);
   return a;
 }
-// each side has its own kit: Copper Squad carries western-style guns, Iron Front the eastern-style ones
+// each side has its own kit: PSYCHO carries western-style guns, OPERA the eastern-style ones
 const KIT = {
   A: { rifleman: 'k7', marksman: 'dmr', gunner: 'l249', medic: 'k7', breacher: 's12', smg: 'v45', sniper: 'r338', at: 'k7' },
   B: { rifleman: 'kr74', marksman: 'br', gunner: 'l240', medic: 'kr74', breacher: 's20', smg: 'pdw', sniper: 'r338', at: 'kr74' },
@@ -113,7 +113,7 @@ export function spawnActor(a, x, z, yaw) {
   // straighten the body out again after a ragdoll
   a.rag = null; const B = a.body;
   for (const o of [B.hips, B.torso, B.head, ...B.legs.flatMap(l => [l.thigh, l.knee]), ...B.arms.flatMap(r => [r.sh, r.el])]) o.rotation.set(0, 0, 0);
-  B.hips.position.set(0, 0.95, 0); B.root.scale.set(1, 1, 1);
+  B.hips.position.set(0, B.hipY || 0.95, 0); B.root.scale.set(1, 1, 1);
   for (const l of a.body.legs) { l.thigh.visible = true; l.knee.visible = true; } for (const ar of a.body.arms) { ar.sh.visible = true; ar.el.visible = true; }
   a.anim = { phase: 0, fall: 0, fallDir: 1 };
   a.spawnSeq = (a.spawnSeq || 0) + 1;
@@ -272,7 +272,7 @@ export function sever(a, part, dir) {
   const g = part === 'head' ? b.head : part.startsWith('leg') ? b.legs[i].thigh : part.startsWith('shin') ? b.legs[i].knee : b.arms[i].sh;
   if (!g.visible || !b.root.parent) return;
   b.root.updateMatrixWorld(true);
-  const piece = g.clone(true); piece.visible = true;
+  const piece = soldierPiece(g); piece.visible = true;
   g.matrixWorld.decompose(piece.position, piece.quaternion, piece.scale);
   scene.add(piece); g.visible = false;
   const wp = piece.position;
@@ -305,15 +305,17 @@ const remains = [];
 const REMAINS_FULL = 2;
 function addRemains(geo, lo) {
   if (!geo) return;
-  let r = remains.at(-1); if (!r || r.geos.length >= 14) { r = { geos: [], lo: [], mesh: null }; remains.push(r); }
+  const mk = geo.userData.mk || 'proc', mat = remainsMat(mk);
+  if (lo && lo.userData.mk !== geo.userData.mk) lo = null;
+  let r = remains.findLast(x => x.mk === mk && !x.light); if (!r || r.geos.length >= 14) { r = { mk, geos: [], lo: [], mesh: null }; remains.push(r); }
   r.geos.push(geo); r.lo.push(lo || geo);
   const mg = mergeGeometries(r.geos); if (!mg) { r.geos.pop(); r.lo.pop(); return; }
   if (r.mesh) { scene.remove(r.mesh); r.mesh.geometry.dispose(); }
-  r.mesh = new THREE.Mesh(mg, soldierMat); r.mesh.castShadow = true; r.mesh.receiveShadow = true; scene.add(r.mesh);
+  r.mesh = new THREE.Mesh(mg, mat); r.mesh.castShadow = true; r.mesh.receiveShadow = true; scene.add(r.mesh);
   const old = remains.at(-1 - REMAINS_FULL);
-  if (old && !old.light) {
+  if (old && !old.light && old !== r) {
     const lg = mergeGeometries(old.lo);
-    if (lg) { scene.remove(old.mesh); old.mesh.geometry.dispose(); old.mesh = new THREE.Mesh(lg, soldierMat); old.mesh.castShadow = true; old.mesh.receiveShadow = true; scene.add(old.mesh); }
+    if (lg) { scene.remove(old.mesh); old.mesh.geometry.dispose(); old.mesh = new THREE.Mesh(lg, remainsMat(old.mk)); old.mesh.castShadow = true; old.mesh.receiveShadow = true; scene.add(old.mesh); }
     for (const g of old.geos) if (!old.lo.includes(g)) g.dispose();
     old.geos = old.lo; old.light = true;
   }
@@ -439,7 +441,7 @@ export function animate(a, dt, aimPitch) {
     an.fall = Math.min(1, an.fall + dt * 2.6);
     const e = 1 - Math.pow(1 - an.fall, 3);
     b.root.rotation.x = -an.fallDir * e * 1.45;
-    b.hips.position.y = 0.95 - e * 0.75;
+    const HY = b.hipY || 0.95; b.hips.position.y = HY - e * 0.75 * HY / 0.95;
     for (const l of b.legs) { l.thigh.rotation.x = e * 0.2; l.knee.rotation.x = -e * 0.3; }
     b.torso.rotation.set(0, 0, 0); b.head.rotation.x = 0;
     for (const [i, ar] of b.arms.entries()) { ar.sh.rotation.set(e * 0.4, 0, (i ? 1 : -1) * e * 0.9); ar.el.rotation.x = 0.3; }
@@ -458,7 +460,8 @@ export function animate(a, dt, aimPitch) {
   an.lie = lie;
   b.root.rotation.x = -1.42 * lie;
   b.root.rotation.z = a.downed > 0 ? 0.6 : 0;
-  b.hips.position.y = 0.95 * st + 0.62 * cr + 0.18 * lie;
+  const HY = b.hipY || 0.95; // hip height standing: the model's legs are a little shorter than the old body's
+  b.hips.position.y = HY * st + 0.62 * HY / 0.95 * cr + 0.18 * lie;
   b.root.position.y += 0.12 * lie;
   const pitch = Math.max(-0.8, Math.min(0.8, aimPitch));
   b.torso.rotation.x = lie * (0.3 + aimPitch * 0.3) + cr * (-0.22 + pitch * 0.8) + st * (pitch * 0.8 - (p.sprinting ? 0.18 : 0));
@@ -476,5 +479,6 @@ export function animate(a, dt, aimPitch) {
   b.arms[1].sh.rotation.set(0.9 - sprintArm * 0.5, 0.25, -0.1); b.arms[1].el.rotation.set(1.05, 0, 0);
   b.gunMount.rotation.set(-sprintArm * 0.5 - (a.action ? 0.8 : 0), sprintArm * 0.6, 0);
   if (a.downed > 0) { b.arms[0].sh.rotation.set(2.6, 0, 0.3); b.gunMount.visible = false; }
+  else fixArms(b);
 }
 export { PR };

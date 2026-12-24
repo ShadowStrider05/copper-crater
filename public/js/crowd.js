@@ -5,7 +5,7 @@
 // x six poses = 12 draw calls for everyone far away, however many there are. Up close nothing changes: the full body,
 // its animation and its gun.
 import * as THREE from 'three';
-import { makeSoldier, bakeSoldierGeo, soldierMat } from './soldiermodel.js';
+import { makeSoldier, bakeSoldierGeo, soldierMatFor, onSoldierModel, forgetSoldier } from './soldiermodel.js';
 import { animate } from './actors.js';
 import { scene } from './world.js';
 
@@ -25,14 +25,14 @@ function poseGeo(team, pose) {
   if (pose === 'down') { p.h = 0.58; p.stance = 'prone'; a.downed = 1; }
   animate(a, 0, 0);
   const g = bakeSoldierGeo(b.root, o => o === b.gunMount, 2);
-  g.computeBoundingSphere();
+  g.computeBoundingSphere(); forgetSoldier(b);
   return g;
 }
 function build(cap) {
   for (const t of ['A', 'B']) for (const k of POSES) {
     const old = C.mesh[t][k], geo = old ? old.geometry : poseGeo(t, k);
     if (old) { scene.remove(old); old.dispose(); }
-    const m = new THREE.InstancedMesh(geo, soldierMat, cap);
+    const m = new THREE.InstancedMesh(geo, soldierMatFor(t), cap);
     m.count = 0; m.frustumCulled = false; m.castShadow = false; m.receiveShadow = true; m.layers.enable(HOT);
     m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     scene.add(m); C.mesh[t][k] = m;
@@ -41,6 +41,12 @@ function build(cap) {
 }
 // made before the shaders are warmed up, so the first far soldier doesn't stall a frame
 export function initCrowd() { if (!C.built) build(160); }
+// the soldier model arrived after the far figures were made: make them again from it
+onSoldierModel(() => {
+  if (!C.built) return;
+  for (const t of ['A', 'B']) for (const k of POSES) { const m = C.mesh[t][k]; if (m) { scene.remove(m); m.geometry.dispose(); m.dispose(); } C.mesh[t][k] = null; }
+  build(C.cap);
+});
 
 function pick(a) {
   const p = a.p;

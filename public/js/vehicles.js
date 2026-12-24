@@ -206,7 +206,7 @@ function poseOccupants(v) {
     b.root.rotation.set(v.pitch, v.yaw + (s.gun ? v.mg.yaw : 0), v.roll);
     b.gunMount.visible = false;
     if (s.stand) {
-      b.hips.position.y = 0.95; for (const l of b.legs) { l.thigh.rotation.set(0, 0, 0); l.knee.rotation.set(-0.08, 0, 0); }
+      b.hips.position.y = b.hipY || 0.95; for (const l of b.legs) { l.thigh.rotation.set(0, 0, 0); l.knee.rotation.set(-0.08, 0, 0); }
       b.torso.rotation.set(v.mg.pitch * 0.5, 0, 0); b.head.rotation.x = v.mg.pitch * 0.3;
       b.arms[0].sh.rotation.set(1.4 + v.mg.pitch * 0.5, -0.35, 0); b.arms[0].el.rotation.set(0.35, 0, 0);
       b.arms[1].sh.rotation.set(1.4 + v.mg.pitch * 0.5, 0.35, 0); b.arms[1].el.rotation.set(0.35, 0, 0);

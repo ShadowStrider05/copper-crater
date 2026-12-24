@@ -253,6 +253,6 @@ export function dmgAt(w, d) {
 export const NAMES = ['Vance', 'Ruiz', 'Okafor', 'Brandt', 'Halloran', 'Sato', 'Mireles', 'Kowal', 'Dunmore', 'Achebe', 'Lindqvist', 'Petrov', 'Haddad', 'Moreau', 'Tanaka', 'Quill', 'Barros', 'Nakai', 'Fenwick', 'Strand', 'Oduya', 'Varga', 'Castell', 'Reyes', 'Albrecht', 'Mbeki', 'Novak', 'Delacroix', 'Iwata', 'Kerr', 'Sandoval', 'Brennan', 'Volkov', 'Asante', 'Lund', 'Prieto', 'Hale', 'Osei', 'Marsh', 'Tavares'];
 export const RANKS = ['Pvt', 'Cpl', 'Sgt', 'Spc', 'LCpl'];
 export const TEAMS = {
-  A: { name: 'Copper Squad', short: 'Copper', color: 0x4f8fd0, css: '#6aa8e8', uniform: 0x6b6a4a, vest: 0x4d5236, helmet: 0x5a5d3e },
-  B: { name: 'Iron Front', short: 'Iron', color: 0xd0563e, css: '#ee7a5e', uniform: 0x6e6a62, vest: 0x3e3e3a, helmet: 0x55534c },
+  A: { name: 'PSYCHO', short: 'PSYCHO', color: 0x4f8fd0, css: '#6aa8e8', uniform: 0x6b6a4a, vest: 0x4d5236, helmet: 0x5a5d3e },
+  B: { name: 'OPERA', short: 'OPERA', color: 0xd0563e, css: '#ee7a5e', uniform: 0x6e6a62, vest: 0x3e3e3a, helmet: 0x55534c },
 };

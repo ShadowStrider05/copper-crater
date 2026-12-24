@@ -1,5 +1,5 @@
-// The soldiers of both sides, built from the two reference sheets: Copper Squad (A) as US Army in multicam,
-// Iron Front (B) as Canadian Army in CADPAT. Same skeleton as before (hips, torso, head, thighs, shins, upper arms,
+// The soldiers of both sides, built from the two reference sheets: PSYCHO (A) as US Army in multicam,
+// OPERA (B) as Canadian Army in CADPAT. Same skeleton as before (hips, torso, head, thighs, shins, upper arms,
 // forearms; the helmet apart so it can come off), so animation, ragdolls, vehicles and hit zones are unchanged.
 // Every segment is one mesh per detail level, with the camouflage, webbing, flags and tapes in one shared texture
 // (the colours of plain parts are in the vertices), so a soldier is a dozen draw calls whatever its detail.
@@ -118,7 +118,7 @@ function drawDecals(g, ox, oy) {
   R('caRank', (w, h) => { g.fillStyle = '#4b5237'; g.fillRect(0, 0, w, h); leaf(g, w / 2, h * 0.27, w * 0.17, '#1d2017'); chevrons(g, w / 2, h * 0.55, w * 0.7, 2, '#1d2017'); border(w, h, '#262a1d', 6); });
   const tape = (bg, txt, col) => (w, h) => { g.fillStyle = bg; g.fillRect(0, 0, w, h); g.fillStyle = col; g.font = `bold ${h * 0.62 | 0}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(txt, w / 2, h / 2 + 3); border(w, h, '#2a261e', 5); };
   R('usTape', tape('#a39672', 'U.S. ARMY', '#1d1b17'));
-  R('usName', tape('#a39672', 'COPPER', '#1d1b17'));
+  R('usName', tape('#a39672', 'PSYCHO', '#1d1b17'));
   R('caTape', tape('#5e6543', 'CANADA', '#14160f'));
 }
 let atlasTex = null, tileCanvas = null;
@@ -516,42 +516,195 @@ function attach(node, team, key, skin) {
   for (let q = 1; q < 3; q++) lod.levels[q].object.visible = false;
   node.add(lod); return lod;
 }
-// the body: same groups and joints as the old box soldier
-export function makeSoldier(team, skin = 0) {
-  const T = STYLE[team] ? team : 'A', root = new THREE.Group(), hipsG = new THREE.Group(), torsoG = new THREE.Group(), headG = new THREE.Group();
-  root.add(hipsG); hipsG.add(torsoG); torsoG.add(headG); root.rotation.order = 'YXZ';
-  hipsG.position.y = 0.95; headG.position.y = 0.6;
-  attach(hipsG, T, 'hips'); attach(torsoG, T, 'torso'); attach(headG, T, 'head', skin);
-  const helm = new THREE.Group(); headG.add(helm); attach(helm, T, 'helm');
-  const legs = [], arms = [];
-  for (const [i, s] of [[0, -1], [1, 1]]) {
-    const side = s > 0 ? 'R' : 'L';
-    const thighG = new THREE.Group(); thighG.position.set(s * 0.1, 0, 0); hipsG.add(thighG); attach(thighG, T, 'thigh' + side);
-    const knee = new THREE.Group(); knee.position.y = -0.44; thighG.add(knee); attach(knee, T, 'shin' + side);
-    legs[i] = { thigh: thighG, knee };
-    const sh = new THREE.Group(); sh.position.set(s * 0.22, 0.52, 0); torsoG.add(sh); attach(sh, T, 'upper' + side);
-    const el = new THREE.Group(); el.position.y = -0.3; sh.add(el); attach(el, T, 'fore' + side);
-    arms[i] = { sh, el };
+// ---------------------------------------------------------------- the soldier model (William's 3D model)
+// One mesh for both sides (the US uniform is a recoloured texture), skinned to the game's own skeleton: the groups
+// below are the bones, so animation, ragdolls, vehicles and hit zones drive it as they did the old body. Each body part
+// is its own skinned mesh (so a severed limb can be hidden), with three detail levels. Until the files have loaded
+// (or if they can't), soldiers use the built-in model above and switch over once they arrive.
+const MDL = { ready: false, rig: null, geo: null, mats: {}, inv: null, hooks: [] };
+export const soldierModelReady = () => MDL.ready;
+export function onSoldierModel(f) { if (MDL.ready) f(); else MDL.hooks.push(f); }
+const BONES = ['hips', 'torso', 'head', 'thighL', 'kneeL', 'thighR', 'kneeR', 'shL', 'elL', 'shR', 'elR'];
+// rough bounds of each part around its own joint, for leaving off-screen parts out
+const BOUND = { hips: [0, -0.05, 0, 0.36], torso: [0, 0.3, 0, 0.5], head: [0, 0.14, 0, 0.26], thigh: [0, -0.18, 0, 0.3], knee: [0, -0.26, 0, 0.36], sh: [0, -0.15, 0, 0.26], el: [0, -0.2, 0, 0.3] };
+const RIG0 = { hipY: 0.95, thigh: [[-0.1, 0, 0], [0.1, 0, 0]], kneeY: -0.44, sh: [[-0.22, 0.52, 0], [0.22, 0.52, 0]], elY: -0.3, headY: 0.6, gun: [0.06, 0.4, -0.12] };
+const procedural = new Set(); // bodies still on the built-in model
+function sub(a, b) { return new V3(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
+// use the model: buf is soldier.bin, tex = { A, B } base colour textures and the shared normal map
+export function useSoldierModel(buf, tex) {
+  const dv = new DataView(buf), hl = dv.getUint32(0, true), head = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, hl)));
+  const bin = (4 + hl + 3) & ~3, J = head.joints;
+  const hip = J.hips, rig = {
+    hipY: hip[1], thigh: [sub(J.thighL, hip).toArray(), sub(J.thighR, hip).toArray()], kneeY: -sub(J.kneeL, J.thighL).length(),
+    sh: [sub(J.shL, hip).toArray(), sub(J.shR, hip).toArray()], elY: -sub(J.elL, J.shL).length(), headY: J.head[1] - hip[1],
+  };
+  // the model's shoulders sit wider than the old body's, so the hand poses (made for the old body) are pulled in to
+  // the gun by fixArms, and the gun sits a little further back to meet the shorter reach
+  rig.armIn = Math.max(0, Math.abs(rig.sh[0][0]) - 0.22); rig.hand = sub(J.tipL, J.elL).length() * 0.7;
+  rig.gun = [0.06, rig.sh[1][1] - 0.08, -0.08];
+  // the model's own pose (arms out, legs a little apart): where the bones were when it was made
+  const down = new V3(0, -1, 0), q = (a, b) => new THREE.Quaternion().setFromUnitVectors(down, sub(b, a).normalize());
+  const pose = {
+    thighL: q(J.thighL, J.kneeL), thighR: q(J.thighR, J.kneeR), kneeL: q(J.kneeL, J.footL), kneeR: q(J.kneeR, J.footR),
+    shL: q(J.shL, J.elL), shR: q(J.shR, J.elR), elL: q(J.elL, J.tipL), elR: q(J.elR, J.tipR),
+  };
+  for (const [c, p] of [['kneeL', 'thighL'], ['kneeR', 'thighR'], ['elL', 'shL'], ['elR', 'shR']]) pose[c] = pose[p].clone().invert().multiply(pose[c]);
+  const sk = skeletonGroups(rig);
+  for (const k of Object.keys(pose)) sk.bone[k].quaternion.copy(pose[k]);
+  sk.root.updateMatrixWorld(true);
+  MDL.inv = BONES.map(k => sk.bone[k].matrixWorld.clone().invert());
+  // geometry: per level, per part, sharing the level's vertex data
+  MDL.geo = head.levels.map(L => {
+    const at = (o, T, n) => new T(buf, bin + o, n);
+    const pos = new THREE.BufferAttribute(at(L.pos, Float32Array, L.nv * 3), 3), nrm = new THREE.BufferAttribute(at(L.nrm, Int16Array, L.nv * 3), 3, true);
+    const uv = new THREE.BufferAttribute(at(L.uv, Uint16Array, L.nv * 2), 2, true), si = new THREE.BufferAttribute(at(L.si, Uint8Array, L.nv * 4), 4), sw = new THREE.BufferAttribute(at(L.sw, Uint8Array, L.nv * 4), 4, true);
+    const idx = at(L.idx, L.i32 ? Uint32Array : Uint16Array, L.ni);
+    return L.parts.map(([st, n]) => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', pos); g.setAttribute('normal', nrm); g.setAttribute('uv', uv); g.setAttribute('skinIndex', si); g.setAttribute('skinWeight', sw);
+      g.setIndex(new THREE.BufferAttribute(idx.subarray(st, st + n), 1)); g.userData.keep = true; return g;
+    });
+  });
+  for (const t of ['A', 'B']) {
+    const m = tex[t]; m.flipY = false; m.colorSpace = THREE.SRGBColorSpace; m.anisotropy = 8; m.needsUpdate = true;
+    MDL.mats[t] = new THREE.MeshStandardMaterial({ map: m, normalMap: tex.normal || null, roughness: 0.88, metalness: 0 });
   }
-  const gunMount = new THREE.Group(); gunMount.position.set(0.06, 0.4, -0.12); torsoG.add(gunMount);
-  return { root, hips: hipsG, torso: torsoG, head: headG, legs, arms, gunMount, helm };
+  if (tex.normal) { tex.normal.flipY = false; tex.normal.colorSpace = THREE.NoColorSpace; tex.normal.needsUpdate = true; }
+  MDL.rig = rig; MDL.ready = true;
+  for (const b of procedural) upgrade(b);
+  procedural.clear();
+  for (const f of MDL.hooks.splice(0)) { try { f(); } catch (e) { globalThis.__ccReport?.('soldier model', e); } }
 }
-// one geometry in world space from a body or a severed piece (left on the ground): the medium level of every part
-// that is still attached, with its texture coordinates, so the bodies on the ground keep their uniforms
+// the body's groups (the bones), placed for a rig
+function skeletonGroups(rig) {
+  const root = new THREE.Group(), bone = {};
+  for (const k of BONES) bone[k] = new THREE.Group();
+  root.add(bone.hips); bone.hips.add(bone.torso); bone.torso.add(bone.head);
+  bone.hips.position.y = rig.hipY; bone.head.position.y = rig.headY;
+  [['thighL', 'kneeL', 0], ['thighR', 'kneeR', 1]].forEach(([t, k, i]) => { bone.hips.add(bone[t]); bone[t].position.fromArray(rig.thigh[i]); bone[t].add(bone[k]); bone[k].position.set(0, rig.kneeY, 0); });
+  [['shL', 'elL', 0], ['shR', 'elR', 1]].forEach(([s_, e, i]) => { bone.torso.add(bone[s_]); bone[s_].position.fromArray(rig.sh[i]); bone[s_].add(bone[e]); bone[e].position.set(0, rig.elY, 0); });
+  root.rotation.order = 'YXZ';
+  return { root, bone };
+}
+function bodyFrom(sk, rig) {
+  const B = sk.bone, gunMount = new THREE.Group(); gunMount.position.fromArray(rig.gun); B.torso.add(gunMount);
+  const helm = new THREE.Group(); B.head.add(helm);
+  return { root: sk.root, hips: B.hips, torso: B.torso, head: B.head, helm, gunMount, hipY: rig.hipY, armIn: rig.armIn || 0, handL: rig.hand || 0.2,
+    legs: [{ thigh: B.thighL, knee: B.kneeL }, { thigh: B.thighR, knee: B.kneeR }], arms: [{ sh: B.shL, el: B.elL }, { sh: B.shR, el: B.elR }] };
+}
+// hang the skinned parts on a body's bones
+function dress(b, team) {
+  const bones = [b.hips, b.torso, b.head, b.legs[0].thigh, b.legs[0].knee, b.legs[1].thigh, b.legs[1].knee, b.arms[0].sh, b.arms[0].el, b.arms[1].sh, b.arms[1].el];
+  const skel = new THREE.Skeleton(bones, MDL.inv), mat = MDL.mats[team] || MDL.mats.A, I = new THREE.Matrix4();
+  bones.forEach((bone, p) => {
+    const lod = new SoldierLOD(), bb = BOUND[BONES[p].replace(/[LR]$/, '')];
+    for (let q = 0; q < 3; q++) {
+      const m = new THREE.SkinnedMesh(MDL.geo[q][p], mat); m.bind(skel, I);
+      m.boundingSphere = new THREE.Sphere(new V3(bb[0], bb[1], bb[2]), bb[3]);
+      m.castShadow = true; m.receiveShadow = q < 2; m.userData.lvl = q; m.userData.team = team;
+      lod.addLevel(m, LOD_DIST[q], 0.12);
+    }
+    for (let q = 1; q < 3; q++) lod.levels[q].object.visible = false;
+    bone.add(lod);
+  });
+  b.skeleton = skel; b.model = true; b.team = team;
+}
+// a body made before the model loaded: take the built-in parts off and put the model on
+function upgrade(b) {
+  const rig = MDL.rig, T = b.team || 'A';
+  for (const g of [b.hips, b.torso, b.head, b.helm, ...b.legs.flatMap(l => [l.thigh, l.knee]), ...b.arms.flatMap(a => [a.sh, a.el])]) for (const c of [...g.children]) if (c.isLOD) g.remove(c);
+  b.hips.position.y = rig.hipY; b.head.position.y = rig.headY; b.hipY = rig.hipY;
+  b.legs.forEach((l, i) => { l.thigh.position.fromArray(rig.thigh[i]); l.knee.position.set(0, rig.kneeY, 0); });
+  b.arms.forEach((a, i) => { a.sh.position.fromArray(rig.sh[i]); a.el.position.set(0, rig.elY, 0); });
+  b.gunMount.position.fromArray(rig.gun); b.armIn = rig.armIn; b.handL = rig.hand;
+  dress(b, T);
+}
+// bring the hands in to the gun: each arm reaching forward is turned at the shoulder so its hand lands armIn nearer
+// the middle (none for an arm hanging down). Call after the pose is set; the pose is set fresh every frame.
+const _fa = new V3(), _fb = new V3(), _fq = new THREE.Quaternion();
+export function fixArms(b) {
+  if (!b.armIn) return;
+  for (const ar of b.arms) {
+    _fa.set(0, -b.handL, 0).applyQuaternion(ar.el.quaternion).add(ar.el.position).applyQuaternion(ar.sh.quaternion);
+    const len = _fa.length(), w = Math.max(0, Math.min(1, -_fa.z / len * 1.4)); if (w <= 0) continue;
+    _fb.copy(_fa); _fb.x -= Math.sign(ar.sh.position.x) * b.armIn * w;
+    ar.sh.quaternion.premultiply(_fq.setFromUnitVectors(_fa.normalize(), _fb.normalize()));
+  }
+}
+// the body: same groups and joints as ever (the old box soldier's), so all the code that poses it still works
+export function makeSoldier(team, skin = 0) {
+  const T = STYLE[team] ? team : 'A';
+  if (MDL.ready) { const b = bodyFrom(skeletonGroups(MDL.rig), MDL.rig); dress(b, T); return b; }
+  const b = bodyFrom(skeletonGroups(RIG0), RIG0); b.team = T;
+  attach(b.hips, T, 'hips'); attach(b.torso, T, 'torso'); attach(b.head, T, 'head', skin); attach(b.helm, T, 'helm');
+  b.legs.forEach((l, i) => { const sd = i ? 'R' : 'L'; attach(l.thigh, T, 'thigh' + sd); attach(l.knee, T, 'shin' + sd); });
+  b.arms.forEach((a, i) => { const sd = i ? 'R' : 'L'; attach(a.sh, T, 'upper' + sd); attach(a.el, T, 'fore' + sd); });
+  procedural.add(b);
+  return b;
+}
+// stop waiting to upgrade a body that has left the game
+export function forgetSoldier(b) { procedural.delete(b); }
+export const soldierMatFor = team => MDL.ready ? (MDL.mats[team] || MDL.mats.A) : readyMat();
+// a skinned part, posed as it stands now, as plain geometry (position, normal, uv) in the space `toLocal` maps world into
+const _sm = [], _v = new V3(), _n = new V3(), _a = new V3(), _b = new V3(), _nm = new THREE.Matrix3();
+function skinBake(mesh, toLocal) {
+  const g = mesh.geometry, sk = mesh.skeleton, ix = g.index.array, P = g.attributes.position, N = g.attributes.normal, U = g.attributes.uv, SI = g.attributes.skinIndex, SW = g.attributes.skinWeight;
+  sk.bones.forEach((bn, k) => { (_sm[k] ||= new THREE.Matrix4()).multiplyMatrices(bn.matrixWorld, sk.boneInverses[k]); if (toLocal) _sm[k].premultiply(toLocal); });
+  const map = new Map(), pos = [], nrm = [], uv = [], out = new Uint32Array(ix.length);
+  for (let i = 0; i < ix.length; i++) {
+    const v = ix[i]; let j = map.get(v);
+    if (j === undefined) {
+      j = pos.length / 3; map.set(v, j);
+      _a.fromBufferAttribute(P, v); _n.fromBufferAttribute(N, v); _v.set(0, 0, 0); _b.set(0, 0, 0);
+      for (let k = 0; k < 4; k++) {
+        const w = SW.getComponent(v, k); if (!w) continue; const M = _sm[SI.getComponent(v, k)];
+        _v.addScaledVector(_a.clone().applyMatrix4(M), w); _b.addScaledVector(_n.clone().applyMatrix3(_nm.setFromMatrix4(M)), w);
+      }
+      _b.normalize(); pos.push(_v.x, _v.y, _v.z); nrm.push(_b.x, _b.y, _b.z); uv.push(U.getX(v), U.getY(v));
+    }
+    out[i] = j;
+  }
+  const o = new THREE.BufferGeometry();
+  o.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); o.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3)); o.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  o.setIndex(new THREE.BufferAttribute(out, 1)); return o;
+}
+// one geometry in world space from a body or a severed piece (left on the ground, or a far-away figure): one detail
+// level of every part still attached, with texture coordinates, so the bodies on the ground keep their uniforms.
+// userData.mk says which material it needs: 'A'/'B' for the model's sides, 'proc' for the built-in model.
 export function bakeSoldierGeo(root, skip = () => false, lvl = 1) {
   root.updateMatrixWorld(true);
-  const geos = [];
+  const geos = [], tm = []; let mk = null;
   const walk = (o, inLod) => {
     if (skip(o)) return;
     if (!inLod && !o.visible) return;
-    if (o.isMesh && o.userData.lvl !== undefined) {
-      if (o.userData.lvl !== lvl) return;
-      const g = o.geometry.clone(); g.applyMatrix4(o.matrixWorld); geos.push(g); return;
+    if (o.isMesh && (o.userData.lvl !== undefined || o.userData.piece)) {
+      if (!o.userData.piece && o.userData.lvl !== lvl) return;
+      if (o.isSkinnedMesh) { geos.push(skinBake(o)); mk = o.userData.team; }
+      else { const g = o.geometry.clone(); g.applyMatrix4(o.matrixWorld); geos.push(g); mk = o.userData.team || 'proc'; }
+      return;
     }
     for (const c of o.children) walk(c, o.isLOD);
   };
   walk(root, false);
-  return geos.length ? mergeGeometries(geos) : null;
+  if (!geos.length) return null;
+  const out = mergeGeometries(geos); if (!out) return null;
+  for (const g of geos) g.dispose();
+  out.userData.mk = mk || 'proc'; return out;
+}
+export const remainsMat = mk => mk === 'proc' ? readyMat() : MDL.mats[mk] || readyMat();
+// a severed part: a copy that flies off on its own. The model's skinned parts are baked as they stand into plain meshes.
+export function soldierPiece(g) {
+  let skinned = false; g.traverse(o => { if (o.isSkinnedMesh) skinned = true; });
+  if (!skinned) return g.clone(true);
+  g.updateMatrixWorld(true);
+  const inv = g.matrixWorld.clone().invert(), out = new THREE.Group();
+  g.traverse(o => {
+    if (!o.isSkinnedMesh || o.userData.lvl !== 1) return;
+    let vis = true; for (let p = o.parent; p && p !== g.parent; p = p.parent) if (!p.visible && !p.isLOD) vis = false;
+    if (!vis) return;
+    const m = new THREE.Mesh(skinBake(o, inv), o.material); m.castShadow = true; m.userData.piece = true; m.userData.team = o.userData.team; out.add(m);
+  });
+  return out;
 }
 
 // ---------------------------------------------------------------- first-person arms
@@ -602,4 +755,13 @@ export function soldierTris(team = 'A') {
   const out = [0, 0, 0];
   for (const k of ['hips', 'torso', 'head', 'helm', 'thighL', 'thighR', 'shinL', 'shinR', 'upperL', 'upperR', 'foreL', 'foreR']) for (let q = 0; q < 3; q++) out[q] += partGeo(team, k, q, 0).attributes.position.count / 3;
   return out;
+}
+
+// ---------------------------------------------------------------- loading the model files (in the browser)
+if (typeof fetch === 'function' && globalThis.document?.createElement && globalThis.location) {
+  const base = new URL('../models/soldier/', import.meta.url), v = `?b=${globalThis.CC_BUILD || 'dev'}`;
+  const tl = new THREE.TextureLoader(), tex = f => tl.loadAsync(new URL(f + v, base).href);
+  Promise.all([fetch(new URL('soldier.bin' + v, base)).then(r => { if (!r.ok) throw new Error('soldier.bin ' + r.status); return r.arrayBuffer(); }), tex('us_base.jpg'), tex('ca_base.jpg'), tex('normal.jpg')])
+    .then(([buf, A, B, normal]) => useSoldierModel(buf, { A, B, normal }))
+    .catch(e => globalThis.__ccReport?.('loading the soldier model', e));
 }
