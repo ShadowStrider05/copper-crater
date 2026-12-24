@@ -9,15 +9,15 @@ import { WORLD, initWorld } from './reach.js';
 import { heightAt, WATER, paved } from './terrain.js';
 import { actors, makeActor, spawnActor, NETF } from './actors.js';
 import { Brain, aiCfg } from './ai.js';
-import { navWindow, navWindowAt, buildFine, findPath } from './nav.js';
+import { navFollow, navReset, navUse, findPath } from './nav.js';
 import { spawnVehicle, removeVehicle, vehicleSpot } from './vehicles.js';
 import { isFree, segment } from './collide.js';
 import { disposeTree } from './bake.js';
 import { NAMES, RANKS } from './data.js';
 import { sfx } from './audio.js';
-import { ECON, BUILT, PIECES, initBuild, clearBuild, updateBuild, saveBuilt, loadBuilt, tents } from './build.js';
+import { ECON, BUILT, PIECES, initBuild, clearBuild, updateBuild, saveBuilt, loadBuilt, tents, packBuilt, syncBuilt, canPlace, placePlan } from './build.js';
 import { fireBullet } from './bullets.js';
-import { BLD, bldRepair } from './structs.js';
+import { BLD, bldFix } from './structs.js';
 import { scene } from './world.js';
 import * as THREE from 'three';
 import { build as buildWeapon } from './data.js';
@@ -32,17 +32,24 @@ const saveWallet = () => { try { globalThis.localStorage?.setItem(WALLET, String
 export function earn(n, why) { MONEY.wallet += n; saveWallet(); if (why && GAMEref && n >= 50) GAMEref.msg = `+$${n} · ${why}`; }
 const costOf = k => typeof k === 'string' ? PIECES[k] : k;
 ECON.can = (k, pl) => { const c = costOf(k); if (MONEY.wallet + WAR.bank < c.cost) return `Not enough money ($${c.cost})`; if (WAR.stock.mat < c.mat) return `Not enough materials (${c.mat})`; return null; };
-ECON.pay = (k, pl) => { const c = costOf(k), own = Math.min(MONEY.wallet, c.cost); MONEY.wallet -= own; WAR.bank -= c.cost - own; WAR.stock.mat -= c.mat; saveWallet(); };
+ECON.pay = (k, pl) => { const c = costOf(k), own = Math.min(MONEY.wallet, c.cost); MONEY.wallet -= own; WAR.bank -= c.cost - own; WAR.stock.mat -= c.mat; saveWallet(); return own; };
 const LIVE = 950, UNLIVE = 1350, MAXFOE = 22, MAXFRIEND = 8, HOLD = 15;
 const RES = ['fuel', 'ammo', 'med', 'mat', 'man'];
 const CAP = { city: 60, town: 22, village: 8, hq: 60, airfield: 30, depot: 12, quarry: 10, outpost: 10, mast: 8, works: 10 };
 const zoneR = n => n.kind === 'city' ? 130 : n.kind === 'town' ? 85 : n.kind === 'village' ? 55 : n.kind === 'airfield' ? 120 : n.kind === 'hq' ? 90 : 45;
 export const WAR = { on: false, nodes: [], byId: new Map(), stock: {}, eStock: {}, groups: [], missions: [], clock: 0, tickT: 0, saveT: 0, offT: 0, intelT: 0, squad: [], msgs: [] };
 let player = null, GAMEref = null;
-const say = (m, t = 5) => { if (GAMEref) GAMEref.msg = m; WAR.msgs.unshift({ m, t: WAR.clock }); if (WAR.msgs.length > 20) WAR.msgs.pop(); };
+const say = (m, t = 5) => { if (GAMEref) GAMEref.msg = m; WNET.say?.(m, t); WAR.msgs.unshift({ m, t: WAR.clock }); if (WAR.msgs.length > 20) WAR.msgs.pop(); };
 const xp = (n, why) => { import('./progress.js').then(m => m.addXP?.(n, why)).catch(() => {}); };
 const yawTo = (x, z, tx, tz) => Math.atan2(-(tx - x), -(tz - z));
 const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+// everyone playing the war: you, and online the players who joined your game (their soldiers are puppets here)
+export const humans = () => { const h = player ? [player] : []; for (const a of actors) if (a.remote && a.team === 'A') h.push(a); return h; };
+const nearH = o => { let d = Infinity; for (const h of humans()) d = Math.min(d, Math.hypot(h.p.x - o.x, h.p.z - o.z)); return d; };
+// what joined players' games are told (netgame.js fills these in): rewards, news, a restock at an ammo crate
+export const WNET = { reward: null, say: null, restock: null, req: null, topRank: null, leader: null };
+function reward(h, xpN, money, why) { if (!h) return; if (h.remote) { WNET.reward?.(h, xpN, money, why); return; } if (xpN) xp(xpN, why); if (money) earn(money); }
+const everyone = (xpN, money, why) => { for (const h of humans()) reward(h, xpN, money, why); };
 
 // ---------------------------------------------------------------- the war's starting state, or the saved one
 function fresh() {
@@ -61,9 +68,9 @@ function fresh() {
   WAR.eStock = { fuel: 80, ammo: 120, med: 60, mat: 80, man: 120 };
   WAR.groups = []; WAR.missions = []; WAR.clock = 0; WAR.offT = 3600; WAR.offP = 5400; WAR.intelT = 0;
 }
-function load() {
+function load(given) {
   fresh();
-  let s = null; try { s = JSON.parse(globalThis.localStorage?.getItem(SAVE) || 'null'); } catch {}
+  let s = given || null; if (!s) try { s = JSON.parse(globalThis.localStorage?.getItem(SAVE) || 'null'); } catch {}
   if (!s || s.v !== 1) return 0;
   for (const [id, own, g, ruin] of s.own) { const n = WAR.byId.get(id); if (n) Object.assign(n, { own, g, ruin: ruin || 0 }); }
   Object.assign(WAR.stock, s.stock); Object.assign(WAR.eStock, s.eStock); WAR.bank = s.bank ?? 1500; loadBuilt(s.built);
@@ -72,9 +79,13 @@ function load() {
   return Math.max(0, (Date.now() - (s.t || Date.now())) / 1000);
 }
 export function saveWar() {
-  if (!WAR.nodes.length) return;
-  const s = { v: 1, t: Date.now(), clock: WAR.clock, own: WAR.nodes.map(n => [n.id, n.own, Math.round(n.g), n.ruin]), stock: WAR.stock, eStock: WAR.eStock, groups: WAR.groups.map(g => ({ id: g.id, side: g.side || 'E', x: g.x, z: g.z, n: g.n, to: g.to, from: g.from })), offT: WAR.offT, offP: WAR.offP, bank: Math.round(WAR.bank), built: saveBuilt() };
-  try { globalThis.localStorage?.setItem(SAVE, JSON.stringify(s)); } catch {}
+  if (!WAR.nodes.length || NETF.client) return;
+  try { globalThis.localStorage?.setItem(SAVE, JSON.stringify(warSnapshot())); } catch {}
+}
+// the whole war in a few KB: kept in this browser, and online sent to everyone in the game now and then, so whoever
+// hosts next (or takes over when the host leaves) carries on from the latest
+export function warSnapshot() {
+  return { v: 1, t: Date.now(), clock: WAR.clock, own: WAR.nodes.map(n => [n.id, n.own, Math.round(n.g), n.ruin]), stock: WAR.stock, eStock: WAR.eStock, groups: WAR.groups.map(g => ({ id: g.id, side: g.side || 'E', x: g.x, z: g.z, n: g.n, to: g.to, from: g.from })), offT: WAR.offT, offP: WAR.offP, bank: Math.round(WAR.bank), built: saveBuilt() };
 }
 export function resetWarSave() { try { globalThis.localStorage?.removeItem(SAVE); } catch {} }
 
@@ -106,7 +117,7 @@ function strategic(dt) {
     const [f, t] = best, n = 10 + Math.round(Math.random() * 6);
     S.man -= n; f.g -= 2;
     WAR.groups.push({ id: gid++, side, x: f.x, z: f.z, n, to: t.id, from: f.id });
-    if (side === 'E' && (WAR.intelT > 0 || dist(t, player.p) < 3000)) say(`OPERA is moving on ${t.n}`, 6);
+    if (side === 'E' && (WAR.intelT > 0 || nearH(t) < 3000)) say(`OPERA is moving on ${t.n}`, 6);
   }
   // battle groups march (about 1.6 m/s with halts) and fight it out where they arrive; defenders dug in count for more
   for (const g of [...WAR.groups]) {
@@ -118,7 +129,7 @@ function strategic(dt) {
     const k = Math.min(1, dt / 600);
     const lg = Math.min(g.n, t.g * 0.9 * k + 0.2 * k), lt = Math.min(t.g, g.n * 0.45 * k + 0.15 * k);
     g.n -= lg; t.g -= lt;
-    const near = dist(t, player.p) < 5000;
+    const near = nearH(t) < 5000;
     if (t.g <= 0.5) { t.own = side; t.g = Math.max(2, g.n * 0.7); drop(g); if (side === 'E') say(`OPERA has taken ${t.n}`, 7); else if (near) say(`PSYCHO troops took ${t.n}`, 6); }
     else if (g.n <= 0.5) { drop(g); if (near) say(side === 'E' ? `${t.n} held off an OPERA attack` : `The attack on ${t.n} failed`, 6); }
   }
@@ -180,7 +191,7 @@ function topUp(n) {
 function take(n) {
   n.own = 'P'; n.g = Math.min(4, WAR.stock.man); WAR.stock.man -= n.g; n.hold = 0; n.stuck = 0;
   const v = { city: 1500, town: 600, village: 250 }[n.kind] || 400;
-  xp(v, `Took ${n.n}`); earn(Math.round(v / 2)); say(`${n.n} is yours (+${v} XP, +$${Math.round(v / 2)})`, 7); sfx('win');
+  everyone(v, Math.round(v / 2), `Took ${n.n}`); say(`${n.n} is yours (+${v} XP, +$${Math.round(v / 2)})`, 7); sfx('win');
   for (const a of [...actors]) if (a.camp?.node === n) removeActor(a);
   topUp(n);
 }
@@ -207,23 +218,28 @@ function tally() {
   for (const a of [...actors]) {
     const c = a.camp; if (!c || a.alive || c.counted) continue;
     c.counted = true;
-    if (a.team === 'B' && a.lastAttacker === player) earn(25);
-    else if (a.team === 'B' && a.lastAttacker?.camp?.squad) earn(5);
+    const by = a.lastAttacker;
+    if (a.team === 'B' && (by === player || by?.remote)) reward(by, 0, 25);
+    else if (a.team === 'B' && by?.camp?.squad) reward(by.camp.lead || player, 0, 5);
     if (c.node) c.node.g = Math.max(0, c.node.g - 1);
     if (c.group) c.group.n = Math.max(0, c.group.n - 1);
     if (c.officer) missionDone(c.officer);
     if (c.squad) WAR.squad = WAR.squad.filter(x => x !== a);
   }
   // bodies of the war's dead are cleared once nobody is near
-  for (const a of [...actors]) if (a.camp?.counted && a.deadT > 90 && Math.hypot(a.p.x - player.p.x, a.p.z - player.p.z) > 120) removeActor(a);
+  for (const a of [...actors]) if (a.camp?.counted && a.deadT > 90 && nearH(a.p) > 120) removeActor(a);
 }
 
 // ---------------------------------------------------------------- your squad
-function squadUp() {
-  const want = 3, have = WAR.squad.filter(a => a.alive).length;
+// three soldiers with every player; a player who left hands theirs over to you
+const squadOf = h => WAR.squad.filter(a => a.camp.lead === h);
+function squadUp(h) {
+  const hs = humans();
+  for (const a of WAR.squad) if (!hs.includes(a.camp.lead)) a.camp.lead = player;
+  const want = 3, have = squadOf(h).filter(a => a.alive).length;
   for (let k = have; k < want && WAR.stock.man >= 1; k++) {
-    const a = newSoldier('A', ['rifleman', 'medic', 'gunner'][k % 3], { squad: true });
-    if (!put(a, player.p, 14, null)) { removeActor(a); return; }
+    const a = newSoldier('A', ['rifleman', 'medic', 'gunner'][k % 3], { squad: true, lead: h });
+    if (!put(a, h.p, 14, null)) { removeActor(a); return; }
     WAR.stock.man -= 1; WAR.squad.push(a);
   }
 }
@@ -231,26 +247,27 @@ function squadUp() {
 // ---------------------------------------------------------------- where the AI goes
 function goalFor(a) {
   const c = a.camp; if (!c) return null;
-  if (c.squad && WAR.order === 'hold' && WAR.holdAt) { const i = WAR.squad.indexOf(a), an = i * 2.1; return { x: WAR.holdAt.x + Math.cos(an) * 3, z: WAR.holdAt.z + Math.sin(an) * 3, key: `sh${a.id}:${Math.round(WAR.holdAt.x)}`, hold: 'crouch', push: false }; }
+  const L = c.squad ? (c.lead && (c.lead === player || actors.includes(c.lead)) ? c.lead : (c.lead = player)) : null, mates = L ? squadOf(L) : null;
+  if (c.squad && WAR.order === 'hold' && L.holdAt) { const i = mates.indexOf(a), an = i * 2.1; return { x: L.holdAt.x + Math.cos(an) * 3, z: L.holdAt.z + Math.sin(an) * 3, key: `sh${a.id}:${Math.round(L.holdAt.x)}`, hold: 'crouch', push: false }; }
   if (c.squad && WAR.order === 'build') {
     // the nearest plan near you that nobody else of the squad is on (or the nearest at all)
-    const plans = BUILT.filter(o => o.prog < 1 && Math.hypot(o.x - player.p.x, o.z - player.p.z) < 250);
+    const plans = BUILT.filter(o => o.prog < 1 && Math.hypot(o.x - L.p.x, o.z - L.p.z) < 250);
     if (plans.length) {
       let o = c.work && c.work.prog < 1 && plans.includes(c.work) ? c.work : null;
-      if (!o) { const free = plans.filter(p => !WAR.squad.some(b => b !== a && b.camp?.work === p)); o = (free.length ? free : plans).sort((p, q) => Math.hypot(p.x - a.p.x, p.z - a.p.z) - Math.hypot(q.x - a.p.x, q.z - a.p.z))[0]; c.work = o; }
+      if (!o) { const free = plans.filter(p => !mates.some(b => b !== a && b.camp?.work === p)); o = (free.length ? free : plans).sort((p, q) => Math.hypot(p.x - a.p.x, p.z - a.p.z) - Math.hypot(q.x - a.p.x, q.z - a.p.z))[0]; c.work = o; }
       const side = PIECES[o.k].d / 2 + 1.2, cx = Math.cos(o.yaw), sx = Math.sin(o.yaw);
       return { x: o.x - sx * side * (a.id % 2 ? 1 : -1) + cx * ((a.id % 3) - 1), z: o.z - cx * side * (a.id % 2 ? 1 : -1) - sx * ((a.id % 3) - 1), key: `sb${a.id}:${o.id}`, hold: 'crouch', push: false };
     }
     c.work = null;
   }
   if (c.squad && WAR.order === 'attack') {
-    const t = objectives(player).find(o => o.kind === 'take');
+    const t = objectives(L).find(o => o.kind === 'take');
     if (t) { c.slot ||= { x: t.x + (Math.random() - .5) * 60, z: t.z + (Math.random() - .5) * 60 }; return { x: c.slot.x, z: c.slot.z, key: `sa${a.id}:${t.key}`, push: true }; }
   }
   if (c.squad) {
     c.slot = null;
     // keep with you, a little behind and to the sides
-    const p = player.p, i = WAR.squad.indexOf(a), side = (i % 2 ? 1 : -1) * (3 + i * 2), back = 5 + i * 2;
+    const p = L.p, i = mates.indexOf(a), side = (i % 2 ? 1 : -1) * (3 + i * 2), back = 5 + i * 2;
     const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw);
     const x = p.x - fx * back + fz * side, z = p.z - fz * back - fx * side;
     return { x, z, key: `sq${a.id}:${Math.round(x / 8)}:${Math.round(z / 8)}`, hold: 'crouch', push: false };
@@ -289,7 +306,7 @@ export function missionSpot(node, from) {
 }
 function newMission() {
   const types = Object.keys(MT), type = types[(Math.random() * types.length) | 0];
-  const cand = WAR.nodes.filter(n => n.own === 'E' && n.kind !== 'hq' && !WAR.missions.some(m => m.node === n) && dist(n, player.p) > 1500 && dist(n, player.p) < 9000);
+  const hs = humans(), cand = WAR.nodes.filter(n => n.own === 'E' && n.kind !== 'hq' && !WAR.missions.some(m => m.node === n) && hs.every(h => dist(n, h.p) > 1500) && hs.some(h => dist(n, h.p) < 9000));
   if (!cand.length) return;
   const node = cand[(Math.random() * cand.length) | 0];
   const sp = missionSpot(node); if (!sp) return;
@@ -300,7 +317,7 @@ function newMission() {
 }
 function missionLive(m) {
   m.live = true;
-  { const s = missionSpot(m.node, player.p); if (s) { m.x = s.x; m.z = s.z; } } // (now its ground is loaded: a spot you can get to)
+  { const h = humans().reduce((b, h) => dist(m, h.p) < dist(m, b.p) ? h : b, player); navUse(m.x, m.z); const s = missionSpot(m.node, h.p); if (s) { m.x = s.x; m.z = s.z; } } // (now its ground is loaded: a spot you can get to)
   if (m.type === 'officer') { const a = newSoldier('B', 'marksman', { mission: m, officer: m }, m.officer); if (!put(a, m, 8, null) && !put(a, m, 40, null)) { a.camp = null; removeActor(a); m.done = true; m.void = true; } else m.who = a; }
   if (m.type === 'cache' && !NETF.client) { const v = vehicleSpot(m.x, m.z, 24, 4.2); m.truck = spawnVehicle('B', v.x, v.z, Math.random() * 6.28, 'truck'); }
   // guards
@@ -314,23 +331,23 @@ function missionUnlive(m) {
 function missionDone(m) {
   if (m.done) return; m.done = true;
   const rew = { officer: 450, cache: 350, intel: 300, rescue: 400 }[m.type];
-  xp(rew, MT[m.type].name); earn(Math.round(rew / 2));
+  everyone(rew, Math.round(rew / 2), MT[m.type].name);
   if (m.type === 'officer') { m.node.g *= 0.6; WAR.eStock.man = Math.max(0, WAR.eStock.man - 10); }
   if (m.type === 'cache') { WAR.eStock.ammo = Math.max(0, WAR.eStock.ammo - 40); WAR.stock.ammo += 15; }
   if (m.type === 'intel') WAR.intelT = 1800;
-  if (m.type === 'rescue') { WAR.stock.man += 4; const a = newSoldier('A', 'rifleman', { squad: true }, m.prisoner); if (put(a, m, 4, null)) WAR.squad.push(a); else removeActor(a); }
+  if (m.type === 'rescue') { WAR.stock.man += 4; const h = humans().reduce((b, h) => dist(m, h.p) < dist(m, b.p) ? h : b, player); const a = newSoldier('A', 'rifleman', { squad: true, lead: h }, m.prisoner); if (put(a, m, 4, null)) WAR.squad.push(a); else removeActor(a); }
   say(`Mission done: ${MT[m.type].name}${m.type === 'intel' ? ' · OPERA moves show on your map for 30 min' : ''} (+${rew} XP, +$${Math.round(rew / 2)})`, 7); sfx('win');
 }
 function updateMissions(dt) {
   for (const m of [...WAR.missions]) {
-    const d = dist(m, player.p);
+    const d = nearH(m);
     if (m.done) { if (!m.live || d > UNLIVE) { if (m.live) missionUnlive(m); WAR.missions.splice(WAR.missions.indexOf(m), 1); } continue; }
     if (!m.live && d < LIVE) missionLive(m);
     else if (m.live && d > UNLIVE) missionUnlive(m);
     if (!m.live) continue;
     if (m.type === 'cache' && m.truck && !m.truck.alive) missionDone(m);
     if (m.type === 'intel' || m.type === 'rescue') {
-      const at = player.alive && Math.hypot(player.p.x - m.x, player.p.z - m.z) < 3.5;
+      const at = humans().some(h => h.alive && Math.hypot(h.p.x - m.x, h.p.z - m.z) < 3.5);
       const safe = !actors.some(a => a.alive && a.team === 'B' && Math.hypot(a.p.x - m.x, a.p.z - m.z) < 35);
       if (at && (m.type === 'intel' || safe)) { m.prog += dt; if (GAMEref) GAMEref.msg = m.type === 'intel' ? `Taking the plans… ${Math.ceil(5 - m.prog)}` : `Cutting him loose… ${Math.ceil(3 - m.prog)}`; }
       else m.prog = Math.max(0, m.prog - dt);
@@ -370,7 +387,7 @@ function updateCapture(dt) {
     const t = WAR.byId.get(g.to); if (!t) continue;
     const side = g.side || 'E', team = side === 'E' ? 'B' : 'A', other = team === 'A' ? 'B' : 'A';
     const att = actors.filter(a => a.alive && a.camp?.group === g);
-    if (!att.length) { if (g.n < 1) { drop(g); if (side === 'E') { say(`${t.n} held off an OPERA attack`, 6); xp(300, `Defended ${t.n}`); } } else g.live = false; continue; } // (the rest of it comes up the road next)
+    if (!att.length) { if (g.n < 1) { drop(g); if (side === 'E') { say(`${t.n} held off an OPERA attack`, 6); everyone(300, 150, `Defended ${t.n}`); } } else g.live = false; continue; } // (the rest of it comes up the road next)
     if (t.own === side) { t.g += g.n; unlivenGroup(g); drop(g); continue; }
     const inZone = att.filter(a => Math.hypot(a.p.x - t.x, a.p.z - t.z) < zoneR(t)).length;
     const def = actors.some(a => a.alive && a.team === other && Math.hypot(a.p.x - t.x, a.p.z - t.z) < zoneR(t) * 1.3);
@@ -382,9 +399,9 @@ function updateCapture(dt) {
 }
 
 // ---------------------------------------------------------------- start, every frame, stop
-export function startWar(pl, GAME) {
+export function startWar(pl, GAME, snap) {
   player = pl; GAMEref = GAME;
-  const away = load();
+  const away = load(snap || newestSave());
   for (const n of WAR.nodes) { n.live = false; n.hold = 0; }
   // what happened while nobody was playing (up to three days, in ten-minute steps)
   const steps = Math.min(432, Math.floor(away / 600));
@@ -392,8 +409,8 @@ export function startWar(pl, GAME) {
   if (steps >= 6) { const lost = WAR.nodes.filter(n => n.own === 'E').length; say(`While you were away ${Math.round(away / 3600)} h went by on Harrow Reach. OPERA holds ${lost} of ${WAR.nodes.length} places.`, 8); }
   WAR.on = true; WAR.squad = []; WAR.missions = []; GAME.war = WAR;
   aiCfg.goalFor = goalFor;
-  navWindow(player.p.x, player.p.z); buildFine(player.p.x, player.p.z, 600);
-  squadUp(); updateMissions(0);
+  navReset(); navFollow([player.p]);
+  squadUp(player); updateMissions(0);
   initBuild(scene, MGW ||= buildWeapon('l240', {}));
 }
 export function stopWar() {
@@ -405,31 +422,29 @@ export function stopWar() {
   for (const a of [...actors]) if (a.camp) removeActor(a);
   WAR.on = false; WAR.squad = [];
 }
-let fineAt = null, liveT = 0;
+let liveT = 0;
 export function updateWar(dt) {
   if (!WAR.on || NETF.client) return;
   WAR.clock += dt;
   if (WAR.intelT > 0) WAR.intelT -= dt;
   if ((WAR.tickT -= dt) <= 0) { WAR.tickT = 5; strategic(5); }
   tally();
-  const P = player.p;
-  // the AI's route grid follows the fighting
-  const w = navWindowAt();
-  if (!w || Math.hypot(P.x - w.cx, P.z - w.cz) > 700) navWindow(P.x, P.z);
-  if (!fineAt || Math.hypot(P.x - fineAt.x, P.z - fineAt.z) > 180) { buildFine(P.x, P.z, 600); fineAt = { x: P.x, z: P.z }; }
+  const H = humans();
+  // the AI's route grids follow the players (one window round each group of them)
+  navFollow(H.map(h => h.p));
   // places and battle groups come alive as you get near and go back to numbers as you leave
   if ((liveT -= dt) <= 0) {
     liveT = 1;
     for (const n of WAR.nodes) {
-      const d = dist(n, P) - Math.min(n.r, 300);
-      if (!n.live && d < LIVE) liven(n); else if (n.live && d > UNLIVE) unliven(n);
+      const d = nearH(n) - Math.min(n.r, 300);
+      if (!n.live && d < LIVE) { navUse(n.x, n.z); liven(n); } else if (n.live && d > UNLIVE) unliven(n);
     }
-    for (const g of WAR.groups) { const d = dist(g, P); if (!g.live && d < LIVE) livenGroup(g); else if (g.live && d > UNLIVE) unlivenGroup(g); }
-    if (player.alive) squadUp();
+    for (const g of WAR.groups) { const d = nearH(g); if (!g.live && d < LIVE) { navUse(g.x, g.z); livenGroup(g); } else if (g.live && d > UNLIVE) unlivenGroup(g); }
+    for (const h of H) if (h.alive) { navUse(h.p.x, h.p.z); squadUp(h); }
   }
   updateCapture(dt);
   updateMissions(dt);
-  updateBuild(dt, player, actors, BH);
+  BH.humans = H; updateBuild(dt, player, actors, BH);
   // the side that holds a place puts its broken buildings back up over time (ten minutes after they broke,
   // once you're not looking right at them); players can do it at once from build mode, for money
   if ((WAR.fixT = (WAR.fixT || 0) - dt) <= 0) {
@@ -439,9 +454,9 @@ export function updateWar(dt) {
       b.brokeAt ??= WAR.clock;
       if (WAR.clock - b.brokeAt < 600) continue;
       const cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
-      if (Math.hypot(cx - player.p.x, cz - player.p.z) < 160) continue;
+      if (nearH({ x: cx, z: cz }) < 160) continue;
       if (actors.some(a => a.alive && a.camp && Math.hypot(a.p.x - cx, a.p.z - cz) < 60 && a.ai?.target)) continue;
-      b.brokeAt = undefined; bldRepair(b);
+      b.brokeAt = undefined; bldFix(b);
     }
   }
   if ((WAR.saveT -= dt) <= 0) { WAR.saveT = 30; saveWar(); }
@@ -494,6 +509,7 @@ export function _runWar(pl, hours, step = 600) { player = pl; fresh(); const log
 // [{ key, icon, text, sub, x, z, y?, kind, prog }] nearest and most pressing first; WAR.track (a key) goes to the top
 export function objectives(pl) {
   if (!WAR.on || !pl) return [];
+  if (NETF.client) { const o = (WAR.cObj || []).slice(), t = WAR.track; if (t) o.sort((a, b) => (a.key === t ? -1 : b.key === t ? 1 : 0)); return o; }
   const P = pl.p, out = [];
   const d = o => Math.hypot(o.x - P.x, o.z - P.z);
   // the place you're taking, or the nearest OPERA place to take
@@ -539,17 +555,98 @@ const BH = {
   useHeld: false,
   fire: (pl, o, d) => { if (!MGW) return; fireBullet(pl, new THREE.Vector3(o.x, o.y, o.z), new THREE.Vector3(d.x, d.y, d.z).normalize(), MGW, { tracer: Math.random() < 0.3 }); const L = aiCfg.listener, ld = L ? Math.hypot(L.x - o.x, L.z - o.z) : 50; sfx('shot', { cal: '7.62', wid: 'l240', loud: 1.1, dist: Math.max(1, ld), delay: ld / 343, at: o }); },
   done: o => say(`${PIECES[o.k].name} built`, 3),
+  useOf: a => !!a.remote?.useHeld,
+  restockRemote: a => WNET.restock?.(a),
   restocked: () => { if (GAMEref) GAMEref.msg = 'Restocked at the ammo crate'; },
 };
-export const setUseHeld = on => { BH.useHeld = on; };
+export const setUseHeld = on => { if (NETF.client) { if (!!on !== BH.useHeld) WNET.req?.({ a: 'use', on: !!on }); } BH.useHeld = !!on; };
+// the squads' next order: only the highest-ranking player in the game gives them (alone, that's you)
+export function giveOrder(pl, at) {
+  if (NETF.client) { WNET.req?.({ a: 'order', at: at ? { x: Math.round(at.x), z: Math.round(at.z) } : null }); return null; }
+  const best = WNET.topRank?.(); if (best && best !== pl) return `Only ${best.name}, the highest rank here, gives the squads orders`;
+  return `Squads: ${nextOrder(pl, at)}`;
+}
 // the squad's orders: follow you, hold where you're looking, build the plans near you, take the place you're after.
 // Only the highest-ranking player present gives them (for now: you; with others in the war, the one of highest rank)
 const ORDERS = ['follow', 'hold', 'build', 'attack'];
 export const ORDER_NAMES = { follow: 'Follow me', hold: 'Hold that spot', build: 'Build the plans near me', attack: 'Take the next place' };
 export function nextOrder(pl, at) {
   WAR.order = ORDERS[(ORDERS.indexOf(WAR.order) + 1) % ORDERS.length];
-  if (WAR.order === 'hold') WAR.holdAt = at || { x: pl.p.x, z: pl.p.z };
+  // (everyone's squad holds where its own player is; the one who gave the order picks the spot for theirs)
+  if (WAR.order === 'hold') for (const h of humans()) h.holdAt = h === pl && at ? at : { x: h.p.x, z: h.p.z };
   for (const a of WAR.squad) { if (a.camp) { a.camp.slot = null; a.camp.work = null; } if (a.ai) { a.ai.slot = null; a.ai.route = null; } }
   return ORDER_NAMES[WAR.order];
 }
 export const moneyLine = () => `You $${Math.floor(MONEY.wallet)} · Side $${Math.floor(WAR.bank || 0)} · Materials ${Math.floor(WAR.stock.mat || 0)}`;
+
+// ---------------------------------------------------------------- online (netgame.js carries these)
+// the newest copy of the war this browser has: its own save, or one a host sent while you played in their game
+function newestSave() {
+  let s = null; try { s = JSON.parse(globalThis.localStorage?.getItem(SAVE) || 'null'); } catch {}
+  return s;
+}
+export function keepSnapshot(snap) {
+  if (!snap || snap.v !== 1) return;
+  const mine = newestSave(); if (mine && (mine.t || 0) >= (snap.t || 0)) return;
+  try { globalThis.localStorage?.setItem(SAVE, JSON.stringify(snap)); } catch {}
+}
+// the host's game, for each player who joined: what they need to see of the war
+const packObj = o => ({ key: o.key, kind: o.kind, icon: o.icon, text: o.text, sub: o.sub, x: Math.round(o.x), z: Math.round(o.z), y: o.y != null ? Math.round(o.y * 10) / 10 : undefined, prog: Math.round((o.prog || 0) * 100) / 100, small: o.small || undefined });
+export function warFor(a, full) {
+  const m = { o: objectives(a).slice(0, 12).map(packObj), b: Math.round(WAR.bank), mat: Math.round(WAR.stock.mat), ord: WAR.order, ld: WNET.leader?.() || '' };
+  if (full) {
+    m.n = WAR.nodes.map(n => [n.id, n.own, Math.round(n.g), n.hold > 0 ? 1 : 0]);
+    m.g = WAR.groups.map(g => [g.id, g.side || 'E', Math.round(g.x), Math.round(g.z), Math.round(g.n), g.to]);
+    m.mi = WAR.missions.filter(q => !q.done).map(q => [q.id, q.type, Math.round(q.x), Math.round(q.z), q.text]);
+    m.st = { ...WAR.stock }; m.it = Math.round(WAR.intelT || 0);
+    m.bl = packBuilt();
+  }
+  return m;
+}
+// a joined player's game: the war as the host says it is (nothing is worked out here)
+export function startClientWar(pl, GAME) {
+  player = pl; GAMEref = GAME;
+  fresh(); for (const n of WAR.nodes) n.live = false;
+  WAR.on = true; WAR.squad = []; WAR.missions = []; WAR.cObj = []; GAME.war = WAR;
+  initBuild(scene, null);
+}
+export function applyWar(m) {
+  if (!WAR.on) return;
+  if (Array.isArray(m.o)) WAR.cObj = m.o;
+  if (typeof m.b === 'number') WAR.bank = m.b;
+  if (typeof m.mat === 'number') WAR.stock.mat = m.mat;
+  if (typeof m.ord === 'string') WAR.order = m.ord;
+  if (typeof m.ld === 'string') WAR.leader = m.ld;
+  if (Array.isArray(m.n)) for (const [id, own, g, h] of m.n) { const n = WAR.byId.get(id); if (n) { n.own = own; n.g = g; n.hold = h ? 1 : 0; } }
+  if (Array.isArray(m.g)) WAR.groups = m.g.map(([id, side, x, z, n, to]) => ({ id, side, x, z, n, to }));
+  if (Array.isArray(m.mi)) WAR.missions = m.mi.map(([id, type, x, z, text]) => ({ id, type, x, z, text: String(text || ''), done: false, node: { n: '' } }));
+  if (m.st) Object.assign(WAR.stock, m.st);
+  if (typeof m.it === 'number') WAR.intelT = m.it;
+  if (Array.isArray(m.bl)) syncBuilt(m.bl);
+}
+export function clientWarTick(dt) {
+  if (!WAR.on || !NETF.client) return;
+  updateBuild(dt, player, actors, { view: true });
+}
+// a request from a joined player (their own money is already spent in their game: own is how much of the price it was)
+export function warRequest(a, m) {
+  if (!WAR.on) return null;
+  const own = Math.max(0, Math.min(5000, +m.own || 0));
+  if (m.a === 'use') { if (a.remote) a.remote.useHeld = !!m.on; return null; }
+  if (m.a === 'place') {
+    const k = String(m.k), P = PIECES[k], x = +m.x, z = +m.z, yaw = +m.yaw; if (!P || ![x, z, yaw].every(Number.isFinite)) return 'Can\'t build that';
+    if (Math.hypot(x - a.p.x, z - a.p.z) > 30) return 'Too far away';
+    const why = canPlace(k, x, z, yaw); if (why) return why;
+    if (WAR.bank < P.cost - own) return `Not enough money ($${P.cost})`; if (WAR.stock.mat < P.mat) return `Not enough materials (${P.mat})`;
+    WAR.bank -= Math.max(0, P.cost - own); WAR.stock.mat -= P.mat; placePlan(k, x, z, yaw, a);
+    return `${P.name} planned · hold Use at it to build it, or order your squad to build`;
+  }
+  if (m.a === 'fix') {
+    const x = +m.x, z = +m.z, cost = Math.max(0, +m.cost || 0), mat = Math.max(0, +m.mat || 0); if (![x, z].every(Number.isFinite)) return null;
+    const b = BLD.find(b => !b.gone && b.cells && x >= b.x0 - 0.5 && x <= b.x1 + 0.5 && z >= b.z0 - 0.5 && z <= b.z1 + 0.5); if (!b) return 'Nothing to repair there';
+    if (WAR.bank < cost - own) return 'Not enough money'; if (WAR.stock.mat < mat) return 'Not enough materials';
+    WAR.bank -= Math.max(0, cost - own); WAR.stock.mat -= mat; bldFix(b); return 'Building repaired';
+  }
+  if (m.a === 'order') return giveOrder(a, m.at && Number.isFinite(+m.at.x) && Number.isFinite(+m.at.z) ? { x: +m.at.x, z: +m.at.z } : null);
+  return null;
+}

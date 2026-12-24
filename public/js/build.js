@@ -8,7 +8,7 @@ import * as THREE from 'three';
 import { heightAt, WATER } from './terrain.js';
 import { addBox, removeBox, isFree, segment } from './collide.js';
 import { VEH } from './hitreg.js';
-import { BLD, bldRepair } from './structs.js';
+import { BLD, bldFix } from './structs.js';
 
 export const PIECES = {
   sandbag: { name: 'Sandbag wall', w: 3, d: 0.8, h: 1.05, cost: 40, mat: 2, hp: 900, t: 5 },
@@ -23,6 +23,8 @@ export const PIECES = {
 export const PIECE_KEYS = Object.keys(PIECES);
 // the money and materials: set by campaign.js (WAR) so this file doesn't need it
 export const ECON = { pay: null, can: null, refund: null };
+// a player in someone else's campaign: placing and repairing are asked of the host's game (netgame.js sets this)
+export const NETB = { req: null };
 export const BUILT = []; // { id, k, x, z, yaw, hp, prog (0..1, 1 = built), live: mesh/boxes when near }
 let G = null, nid = 1;
 const UP = new THREE.Vector3(0, 1, 0);
@@ -183,8 +185,9 @@ export function buildPreview(cam, pl) {
 export function buildPlace(pl) {
   if (BM.repair) return doRepair(pl);
   if (!BM.ok) return BM.why || 'Can\'t build here';
-  const k = BM.k; ECON.pay?.(k, pl);
-  placePlan(k, BM.x, BM.z, BM.ry, pl);
+  const k = BM.k, own = ECON.pay?.(k, pl) || 0;
+  if (NETB.req) NETB.req({ a: 'place', k, x: Math.round(BM.x * 100) / 100, z: Math.round(BM.z * 100) / 100, yaw: Math.round(BM.ry * 1000) / 1000, own });
+  else placePlan(k, BM.x, BM.z, BM.ry, pl);
   return `${PIECES[k].name} planned · hold Use at it to build it, or order your squad to build`;
 }
 export function setBuildMode(on) { BM.on = on; if (!on && BM.ghost) BM.ghost.visible = false; }
@@ -201,8 +204,10 @@ function repairTarget(cam) {
 function doRepair(pl) {
   const r = BM.repair; if (!r) return '';
   const why = ECON.can ? ECON.can({ cost: r.cost, mat: r.mat }, pl) : null; if (why) return why;
-  ECON.pay?.({ cost: r.cost, mat: r.mat }, pl);
-  bldRepair(r.b); BM.repair = null;
+  const own = ECON.pay?.({ cost: r.cost, mat: r.mat }, pl) || 0;
+  if (NETB.req) NETB.req({ a: 'fix', x: Math.round((r.b.x0 + r.b.x1) * 5) / 10, z: Math.round((r.b.z0 + r.b.z1) * 5) / 10, cost: r.cost, mat: r.mat, own });
+  else bldFix(r.b);
+  BM.repair = null;
   return `Building repaired ($${r.cost}, ${r.mat} materials)`;
 }
 export const repairInfo = () => BM.repair;
@@ -215,15 +220,17 @@ export function clearBuild() { for (const o of BUILT) hide(o); BUILT.length = 0;
 // builders: who stands at a plan with Use held (you) or works on it (squad on the build order)
 export function updateBuild(dt, pl, actors, hooks) {
   if (!G) return;
+  const hum = hooks.humans || [pl];
   for (const o of BUILT) {
-    const d = Math.hypot(o.x - pl.p.x, o.z - pl.p.z);
+    let d = Infinity; for (const h of hum) d = Math.min(d, Math.hypot(o.x - h.p.x, o.z - h.p.z));
     if (d < 1500) show(o); else if (d > 1900) hide(o);
   }
+  if (hooks.view) { if (BM.on && !pl.alive) setBuildMode(false); return; } // (a joining player's game only draws them)
   // building plans up
   for (const o of BUILT) {
     if (o.prog >= 1 || !o.mesh) continue;
     let rate = 0;
-    if (hooks.useHeld && pl.alive && Math.hypot(o.x - pl.p.x, o.z - pl.p.z) < PIECES[o.k].w / 2 + 2.2) rate += 1;
+    for (const h of hum) if (h.alive && (h === pl ? hooks.useHeld : hooks.useOf?.(h)) && Math.hypot(o.x - h.p.x, o.z - h.p.z) < PIECES[o.k].w / 2 + 2.2) rate += 1;
     for (const a of actors) if (a.alive && a.camp?.squad && a.camp.work === o && Math.hypot(o.x - a.p.x, o.z - a.p.z) < PIECES[o.k].w / 2 + 2.5) rate += 0.8;
     if (rate) { o.prog += rate * dt / PIECES[o.k].t; o.mesh.material.opacity = 0.35; if (o.prog >= 1) { finish(o); hooks.done?.(o); } }
   }
@@ -249,6 +256,7 @@ export function updateBuild(dt, pl, actors, hooks) {
     o.cool = (o.cool || 0) - dt; if (o.cool > 0) continue;
     for (const a of actors) {
       if (!a.alive || a.team !== 'A' || Math.hypot(a.p.x - o.x, a.p.z - o.z) > 2.4 || !a.ammo) continue;
+      if (a.remote) { if (hooks.restockRemote) { o.cool = 2; hooks.restockRemote(a); } continue; }
       let gave = false; a.ammo.forEach((m, i) => { const w = a.weps[i]; if (w && m.reserve < w.reserve) { m.reserve = Math.min(w.reserve, m.reserve + w.mag); gave = true; } });
       if (gave) { o.cool = 2; if (a === pl) hooks.restocked?.(); }
     }
@@ -276,3 +284,16 @@ export const saveBuilt = () => BUILT.map(o => [o.k, Math.round(o.x * 10) / 10, M
 export function loadBuilt(list) { for (const o of [...BUILT]) hide(o); BUILT.length = 0; for (const [k, x, z, yaw, hp, prog] of list || []) if (PIECES[k]) BUILT.push({ id: nid++, k, x, z, yaw, hp, prog }); }
 export const tents = () => BUILT.filter(o => o.k === 'tent' && o.prog >= 1);
 void UP; void BLD;
+
+// a joining player's copy of what's built, from the host: [id, kind, x, z, yaw, built 0..1]
+export function syncBuilt(list) {
+  const seen = new Set();
+  for (const [id, k, x, z, yaw, prog] of list || []) {
+    if (!PIECES[k]) continue; seen.add(id);
+    let o = BUILT.find(q => q.id === id);
+    if (!o) { o = { id, k, x, z, yaw, hp: PIECES[k].hp, prog }; BUILT.push(o); continue; }
+    if (prog >= 1 && o.prog < 1) finish(o); else o.prog = prog;
+  }
+  for (const o of [...BUILT]) if (!seen.has(o.id)) removePiece(o);
+}
+export const packBuilt = () => BUILT.map(o => [o.id, o.k, Math.round(o.x * 100) / 100, Math.round(o.z * 100) / 100, Math.round(o.yaw * 1000) / 1000, Math.round(o.prog * 100) / 100]);

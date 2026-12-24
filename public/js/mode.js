@@ -18,7 +18,7 @@ import { learnStart, learnKill, learnEnd, tacticResult, roleMix } from './learn.
 import { startOps, clearOps, updateOps, opsHelpers, opsGoal, opsSpawnOptions, opsBotSpawn, refreshCommanders, setCommander, opsTeamLives, placeName, hitObject, blastObjects, opsState, opsHQ, clearClientOps, DIFFS } from './ops.js';
 import { updateCrates } from './vehicles.js';
 import { setupJets, clearJets, botPilot, jetFor, enterJet, jcfg, jets } from './aircraft.js';
-import { startWar, stopWar, updateWar, warRespawn } from './campaign.js';
+import { startWar, stopWar, updateWar, warRespawn, startClientWar } from './campaign.js';
 
 export const GAME = { mode: 'range', state: 'play', score: { A: 0, B: 0 }, limit: 40, time: 600, feed: [], deathInfo: null, respawnT: 0, msg: null, teamSize: 8, front: null, clock: 0 };
 let player = null;
@@ -114,6 +114,12 @@ function roster(teamSize, skill, hostTeam = 'A') {
 function spawnAI(a, x, z, yaw) { if (a.remote) { spawnActor(a, x, z, yaw); return; } spawnActor(a, x, z, yaw); a.ammo.forEach(m => m.reserve *= 2); a.ai.reset(); }
 
 // ---------------- campaign (Harrow Reach): you start at the headquarters, Fort Albion, with vehicles beside it
+// taking the war over from a host who left: the latest copy of it, and you stay where you were
+export function startCampFrom(snap, at) {
+  resetWorld(); GAME.mode = 'camp'; GAME.state = 'play'; GAME.clock = 0; player.team = 'A'; player.lives = Infinity;
+  const p = at || SPAWN; respawnAt(p.x, p.z, player.p.yaw || 0);
+  startWar(player, GAME, snap);
+}
 export function startCamp() {
   resetWorld(); GAME.mode = 'camp'; GAME.state = 'play'; GAME.clock = 0; player.team = 'A'; player.lives = Infinity;
   respawnAt(SPAWN.x, SPAWN.z, SPAWN.yaw);
@@ -471,6 +477,13 @@ export function spawnRemote(a, opt, joining = false) {
     if (a.remote.lo !== a.loadout) setLoadout(a, a.remote.lo);
     spawnActor(a, s.x, s.z, yawTo(s.x, s.z, q.x, q.z)); if (!joining) a.lives--; return true;
   }
+  if (GAME.mode === 'camp') {
+    // joining: next to the host (if they're alive); after that at the nearest place you hold, or a tent
+    // (a player coming over from the last host keeps their place)
+    const s = joining && a.remote.at ? freeSpot(a.remote.at, 4) : joining && player.alive ? freeSpot({ x: player.p.x + 3, z: player.p.z + 3 }, 6) : warRespawn(a) || SPAWN;
+    if (a.remote.lo !== a.loadout) setLoadout(a, a.remote.lo);
+    spawnActor(a, s.x, s.z, Math.random() * 6.28); return true;
+  }
   return false;
 }
 // a joining player's own game: an empty copy of the host's mode, filled in from the host's updates
@@ -486,6 +499,7 @@ export function startNetClient(info) {
     buildPoints(FRONT.points, RADIUS);
   }
   if (info.mode === 'ops') GAME.opsAtt = info.att;
+  if (info.mode === 'camp') { player.lives = Infinity; startClientWar(player, GAME); }
 }
 export { feed as pushFeed };
 function end(winner) { if (!NETF.client) GAME.taught = learnEnd(); GAME.state = 'end'; GAME.winner = winner; sfx(winner === player.team ? 'win' : winner ? 'lose' : 'ui'); }

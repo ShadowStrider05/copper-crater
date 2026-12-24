@@ -102,7 +102,8 @@ export function structHit(box, x, y, z, dmg) {
   if (!b.cells) materialize(b);
   let c = box.cell; if (!c) { let bd = 1e9; for (const q of b.cells) if (q.part === box && q.alive) { const d = boxDist(q, x, y, z); if (d < bd) { bd = d; c = q; } } }
   if (!c || !c.alive) return null;
-  return applyEvent(['h', b.id, c.i, r1(dmg * (TAKE[c.mat] ?? 1))], true);
+  // (with the piece's middle: on the streamed campaign map buildings are numbered in the order each computer loaded them)
+  return applyEvent(['h', b.id, c.i, r1(dmg * (TAKE[c.mat] ?? 1)), r1((c.x0 + c.x1) / 2), r1((c.y0 + c.y1) / 2), r1((c.z0 + c.z1) / 2)], true);
 }
 export function eventLog() { return LOG.slice(); }
 export function applyLog(list) { if (Array.isArray(list)) for (const e of list) applyEvent(e, false); }
@@ -125,9 +126,22 @@ const hurts = (o, x, y, z, rs, s) => { const d = boxDist(o, x, y, z); return d >
 export function applyEvent(e, local) {
   if (!Array.isArray(e)) return null;
   const out = [];
+  if (e[0] === 'fix') {
+    const x = +e[1], z = +e[2]; if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
+    const b = bldNear(x, z, x, z).find(b => !b.gone && x >= b.x0 - 0.5 && x <= b.x1 + 0.5 && z >= b.z0 - 0.5 && z <= b.z1 + 0.5);
+    LOG.push(e); if (local) SH.onEvent?.(e);
+    if (b) bldRepair(b); return null;
+  }
   if (e[0] === 'h') {
-    const b = BLD[e[1] | 0]; if (!b) return null; if (!b.cells) materialize(b);
-    const c = b.cells[e[2] | 0]; if (!c || !c.alive) return null;
+    let b = BLD[e[1] | 0], c = null;
+    if (e.length > 4 && !local) {
+      // found by where the piece is, not by number
+      const x = +e[4], y = +e[5], z = +e[6]; b = null;
+      for (const q of bldNear(x, z, x, z)) { if (q.gone || boxDist(q, x, y, z) > 0.3) continue; if (!q.cells) materialize(q); c = q.cells.find(k => k.alive && x >= k.x0 - 0.05 && x <= k.x1 + 0.05 && y >= k.y0 - 0.05 && y <= k.y1 + 0.05 && z >= k.z0 - 0.05 && z <= k.z1 + 0.05); if (c) { b = q; break; } }
+      if (!b) return null;
+    }
+    if (!b || b.gone) return null; if (!b.cells) materialize(b);
+    if (!c) c = b.cells[e[2] | 0]; if (!c || !c.alive) return null;
     LOG.push(e); if (local) SH.onEvent?.(e);
     c.hp -= +e[3] || 0; b.dirty = true;
     const r = c.hp <= 0 ? settle(b, [c], (c.x0 + c.x1) / 2, (c.y0 + c.y1) / 2, (c.z0 + c.z1) / 2, 0.6) : { b, killed: [], fell: [], collapsed: false, x: (c.x0 + c.x1) / 2, y: (c.y0 + c.y1) / 2, z: (c.z0 + c.z1) / 2, rs: 0.6 };
@@ -299,6 +313,8 @@ export function resetStructs() {
   LOG.length = 0;
   for (const b of BLD) bldRepair(b);
 }
+// one building put back up by a player, sent to everyone in the match
+export function bldFix(b) { if (!b || b.gone) return; applyEvent(['fix', r1((b.x0 + b.x1) / 2), r1((b.z0 + b.z1) / 2)], true); }
 // one building as new again (the campaign's rebuilding)
 export function bldRepair(b) {
   if (!b || !b.cells || b.gone) return;

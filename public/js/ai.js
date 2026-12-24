@@ -11,7 +11,7 @@ import { zeroFor, OPTICS } from './data.js';
 import { inSmoke, puff } from './fx.js';
 import { throwNade, throwPower, fireRocket, projAim } from './throwables.js';
 import { vehicles, aimGun, fireGun, muzzleOf, enterSeat, leaveSeat, freeSeat, nearestVehicle, localOf, truckFor, atTruckBed } from './vehicles.js';
-import { findPath, vaultAt, inFine, localPath, walkable, sameArea, nearestReachable } from './nav.js';
+import { findPath, vaultAt, inFine, localPath, walkable, sameArea, nearestReachable, navUse } from './nav.js';
 import { vehiclePath, roadRoute } from './vnav.js';
 import { sfx } from './audio.js';
 import { tryBoard, board, freeSeat as ospreySeat, toWorld, rampEnd, unboard, fallHeight, floorAt } from './osprey.js';
@@ -1145,6 +1145,7 @@ function tickBots(dt) {
   const t0 = performance.now(), start = rr % n; let denied = -1;
   for (let k = 0; k < n; k++) {
     const i = (start + k) % n, a = actors[i]; if (!a.ai || !a.alive) continue;
+    navUse(a.p.x, a.p.z);
     try { a.ai.update(dt); } catch (e) { globalThis.__ccReport?.('soldier AI', e); a.ai.route = null; a.ai.board = null; }
     if (denied < 0 && a.ai.thinkT <= 0) denied = i; // wanted a look and didn't get one
     if (perceiveBudget > 0 && performance.now() - t0 > 3) perceiveBudget = 0;

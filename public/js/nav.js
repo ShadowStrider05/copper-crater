@@ -20,7 +20,7 @@ function terrainCost(x, z) {
 }
 export function buildNav() {
   // a new map: a fresh grid of its size, and search buffers big enough for it
-  COARSE = coarseFor(); FINE = null;
+  COARSE = coarseFor(); FINE = null; WINS.length = 0; curW = null;
   const need = Math.max(COARSE.w * COARSE.h, 900 * 900);
   if (need > MAXN) { MAXN = need; g = new Float32Array(MAXN); from = new Int32Array(MAXN); seen = new Uint32Array(MAXN); shut = new Uint32Array(MAXN); heap = new Int32Array(MAXN); hf = new Float32Array(MAXN); ban = new Uint32Array(MAXN); }
   fillCoarse(COARSE, boxes);
@@ -33,6 +33,36 @@ export function navWindow(cx, cz, half = 1400, cs = 6) {
   fillCoarse(COARSE, boxes.filter(b => b.x1 > x0 && b.x0 < x0 + n * cs && b.z1 > z0 && b.z0 < z0 + n * cs));
 }
 export const navWindowAt = () => COARSE.win || null;
+// online, the campaign's players can be kilometres apart: each group of them gets a window of its own (a coarse grid
+// with its areas and a fine grid), and a soldier's routes use the window he's in. Alone there's just the one.
+const WINS = []; let curW = null;
+function stash() { if (curW) { curW.C = COARSE; curW.comp = comp; curW.up = up; curW.F = FINE; } }
+function useWin(w) { if (w === curW) return; stash(); curW = w; COARSE = w.C; comp = w.comp; up = w.up; FINE = w.F; }
+export function navUse(x, z) {
+  if (WINS.length < 2) return;
+  let best = WINS[0], bd = Infinity;
+  for (const w of WINS) { const d = Math.max(Math.abs(x - w.C.win.cx), Math.abs(z - w.C.win.cz)); if (d < bd) { bd = d; best = w; } }
+  useWin(best);
+}
+export const navWins = () => WINS.length;
+// keep a window round every point (the players); a window nobody is near any more goes, up to 4 at once
+export function navFollow(pts, fineSize = 600) {
+  if (!curW) { WINS.length = 0; }
+  for (const p of pts) {
+    let w = WINS.find(w => Math.max(Math.abs(p.x - w.C.win.cx), Math.abs(p.z - w.C.win.cz)) < 700);
+    if (!w) {
+      if (WINS.length < 4) { stash(); curW = w = {}; FINE = null; navWindow(p.x, p.z); buildFine(p.x, p.z, fineSize); w.fineAt = { x: p.x, z: p.z }; stash(); WINS.push(w); continue; }
+      w = WINS.reduce((b, v) => Math.hypot(p.x - v.C.win.cx, p.z - v.C.win.cz) < Math.hypot(p.x - b.C.win.cx, p.z - b.C.win.cz) ? v : b, WINS[0]);
+      useWin(w); navWindow(p.x, p.z); stash();
+    }
+    if (!w.fineAt || Math.hypot(p.x - w.fineAt.x, p.z - w.fineAt.z) > 180) { useWin(w); buildFine(p.x, p.z, fineSize); w.fineAt = { x: p.x, z: p.z }; stash(); }
+  }
+  for (let i = WINS.length - 1; i >= 0 && WINS.length > 1; i--) {
+    const w = WINS[i]; if (pts.some(p => Math.hypot(p.x - w.C.win.cx, p.z - w.C.win.cz) < 1300)) continue;
+    WINS.splice(i, 1); if (curW === w) { curW = null; useWin(WINS[0]); }
+  }
+}
+export function navReset() { WINS.length = 0; curW = null; }
 function fillCoarse(G, boxes) {
   for (let j = 0; j < G.h; j++) for (let i = 0; i < G.w; i++) G.cost[i + j * G.w] = terrainCost(G.x0 + (i + 0.5) * G.cs, G.z0 + (j + 0.5) * G.cs);
   // big things (buildings, rocks, tanks) block coarse cells whose centre they cover
@@ -164,6 +194,10 @@ function floorBox(G, b, R) {
 }
 // a building broke: work out the grid cells over that area again from what stands there now
 export function patchNav(x0, z0, x1, z1) {
+  if (WINS.length > 1) { const was = curW; stash(); for (const w of WINS) { useWin(w); patchOne(x0, z0, x1, z1); } useWin(was); return; }
+  patchOne(x0, z0, x1, z1);
+}
+function patchOne(x0, z0, x1, z1) {
   for (const G of [COARSE, FINE]) {
     if (!G) continue;
     const R = [Math.max(0, Math.floor((x0 - G.x0) / G.cs)), Math.min(G.w - 1, Math.floor((x1 - G.x0) / G.cs)), Math.max(0, Math.floor((z0 - G.z0) / G.cs)), Math.min(G.h - 1, Math.floor((z1 - G.z0) / G.cs))];

@@ -26,9 +26,9 @@ import { rearmPulse } from './supplies.js';
 import { EYES } from './rangermodel.js';
 import { toggleMap, updateMap, mapOpen, initMapUI } from './bigmap.js';
 import { tickAI, indexFoliage, aiCfg, clearIntel } from './ai.js';
-import { objectives as campObjectives, cycleTrack, nextOrder, setUseHeld, moneyLine, ORDER_NAMES } from './campaign.js';
+import { objectives as campObjectives, cycleTrack, giveOrder, setUseHeld, moneyLine, ORDER_NAMES } from './campaign.js';
 import { BM, PIECES, PIECE_KEYS, setBuildMode, buildPreview, buildPlace, aimPoint, repairInfo } from './build.js';
-import { GAME, initModes, startRange, startCamp, startTDM, startFront, startOpsMode, opsCommander, refreshCommanders, lobbyLeader, castVote, placeRally, spawnOptions, teamLives, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
+import { GAME, initModes, startRange, startCamp, startCampFrom, startTDM, startFront, startOpsMode, opsCommander, refreshCommanders, lobbyLeader, castVote, placeRally, spawnOptions, teamLives, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
 import { rideCall, opsView, setUsing, drawOps, OTYPES, R_USE, R_HOLD, T as OPT, DIFFS, LIVES, BUDGETS } from './ops.js';
 import { initOpsUI, openOpsScreen, closeOpsScreen, opsScreenOpen, updateOpsScreen, opsAnswer, objLine } from './opsui.js';
 import { buildNav } from './nav.js';
@@ -430,10 +430,14 @@ function createGame(mode) {
   hostLobby({ ...SETUP_DEF[mode], ...saved, mode });
 }
 function goRange() { netOff(); setDestr(S.destr); applyLoadout(); startRange(); started = true; equip(ME); hudMode(); beginMatch(); resume(); msg(`${MAP.name} · firing range`, 2.5); }
+$('campHost').onclick = e => { e.stopPropagation(); sfx('ui'); S.campHost = !S.campHost; saveS(); mapStatus(); };
+$('campHost').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('campHost').onclick(e); } };
 $('goCamp').onclick = () => {
   sfx('ui');
   if (MAPID !== 'reach') { loadMap('reach', () => $('goCamp').onclick()); return; }
   netOff(); setDestr(S.destr); startCamp(); applyLoadout(); started = true; equip(ME); hudMode(); beginMatch(); resume();
+  // friends can join: the match is listed online and this computer runs the war for everyone
+  if (S.campHost && onlineOK) startHosting(`${playerName()}'s campaign`, playerName());
   const lk = lockedIn(LO);
   const first = campObjectives(ME)[0], lock = lk.length ? ` · ${lk.length} locked item${lk.length > 1 ? 's' : ''} swapped for your rank` : '';
   msg(GAME.msg || (first ? `${first.text}, ${fmtD(Math.hypot(first.x - ME.p.x, first.z - ME.p.z))} ${dirName(first.x - ME.p.x, first.z - ME.p.z)}. Follow the marker · ${kn('tracker')} tracker · ${kn('map')} war map${lock}` : `Campaign · ${MAP.name}${lock}`), 9);
@@ -954,7 +958,7 @@ function campBuild() {
   const can = playing && ME.alive && !ME.veh && !ME.jet;
   if (!can && BM.on) setBuildMode(false);
   if (can && KP('build')) { setBuildMode(!BM.on); msg(BM.on ? `Build mode · ${PIECES[BM.k].name}` : 'Build mode off', 1.4); }
-  if (playing && ME.alive && !ME.veh && !ME.jet && KP('order')) msg(`Squad: ${nextOrder(ME, aimPoint(camera, 60))}`, 2.2);
+  if (playing && ME.alive && !ME.veh && !ME.jet && KP('order')) { const r = giveOrder(ME, aimPoint(camera, 60)); if (r) msg(r, 2.2); }
   if (BM.on) {
     PIECE_KEYS.forEach((k, i) => { const c = 'Digit' + (i + 1); if (pressed.has(c)) { BM.k = k; pressed.delete(c); } });
     if (KP('reload')) { BM.yaw += Math.PI / 2; for (const c of KB.reload) pressed.delete(c); }
@@ -1826,16 +1830,19 @@ const netUI = {
   hostUpdating: b => { if (!live() || !b || newer(b, BUILD)) updateNow(b || null); },
   // someone tried to join on a build newer than ours: look now, so we switch at the next break (at once in the lobby)
   newerJoiner: () => checkUpdate(),
-  joined: m => { showLobby(null); started = true; hudMode(); $('board').style.display = 'none'; beginMatch(); resume(); msg(`Joined ${m.mode === 'tdm' ? 'Team Deathmatch' : m.mode === 'ops' ? 'Operations' : 'Frontline'} · ${TEAMS[m.team].name}${m.mode === 'ops' ? ` · ${kn('command')} for the command map` : ''}`, 4); },
+  joined: m => { showLobby(null); started = true; hudMode(); $('board').style.display = 'none'; beginMatch(); resume(); msg(m.mode === 'camp' ? `Joined ${NET.hostName || 'a friend'}'s campaign · ${TEAMS.A.name} · ${kn('tracker')} tracker · ${kn('map')} war map` : `Joined ${m.mode === 'tdm' ? 'Team Deathmatch' : m.mode === 'ops' ? 'Operations' : 'Frontline'} · ${TEAMS[m.team].name}${m.mode === 'ops' ? ` · ${kn('command')} for the command map` : ''}`, 5); },
   spawned: () => { equip(ME, 0); if (opsScreenOpen() && opsMode === 'respawn') { closeOpsScreen(); resume(); } },
   vote: renderVote,
   cargo: cargoReply,
   rearmed: () => { equip(ME); sfx('ammo'); },
-  loadout: () => LO,
+  loadout: () => kitNow(),
   entered: (v, i) => msg(`${v.spec.name} · ${v.spec.seats[i].name}`, 1.4),
   resupplied: m => truckGave(m.give, m.gear),
   exited: () => equip(ME, ME.cur || 0),
   left: why => { started = false; hudMode(); pause(); netUI.status(why); msg(why, 4); refreshList(); },
+  // the campaign's host left or handed over: you run the war now, or you move to whoever does
+  takeOver: at => { startCampFrom(null, at); applyLoadout(); equip(ME); startHosting(`${playerName()}'s campaign`, playerName()); msg('The host left: your computer runs the war now, and your friends are joining you', 6); },
+  follow: (name, at) => { msg(`Moving to ${name}'s game…`, 6); followHost(name, at, 0); },
   wear: () => { if ($('aar')?.style.display === 'block') drawPhotos(); },
 };
 function netOff() { if (isClient()) leave(); closeLobby(); showLobby(null); stopHosting(); }
@@ -1961,7 +1968,7 @@ async function refreshList() {
   list = list.filter(m => m.v === PROTO && m.st !== 'end' && m.id !== NET.hostConn?.id);
   lastList = list;
   if (!list.length) { box.innerHTML = '<p class="note">No public matches right now. Host one: pick a mode, choose Host online, then Create game.</p>'; return; }
-  box.innerHTML = list.map(listed).map(m => `<button data-j="${esc(m.id)}" data-map="${esc(m.map)}">${esc(m.name || 'Match')}<span>${esc(m.mode === 'tdm' ? 'Team Deathmatch' : m.mode === 'front' ? 'Frontline' : m.mode === 'ops' ? 'Operations' : m.mode)} · ${esc(m.mapName || m.map)} · ${m.n | 0}/${m.max | 0} players${m.st === 'lobby' ? ' · in the lobby' : ''}</span></button>`).join('');
+  box.innerHTML = list.map(listed).map(m => `<button data-j="${esc(m.id)}" data-map="${esc(m.map)}">${esc(m.name || 'Match')}<span>${esc(m.mode === 'tdm' ? 'Team Deathmatch' : m.mode === 'front' ? 'Frontline' : m.mode === 'ops' ? 'Operations' : m.mode === 'camp' ? 'Campaign' : m.mode)} · ${esc(m.mapName || m.map)} · ${m.n | 0}/${m.max | 0} players${m.st === 'lobby' ? ' · in the lobby' : ''}</span></button>`).join('');
   box.querySelectorAll('button').forEach(b => b.onclick = () => joinFromList(b.dataset.j, b.dataset.map));
 }
 async function joinFromList(id, map) {
@@ -1987,6 +1994,14 @@ async function joinFromList(id, map) {
     refreshList();
   }
 }
+async function followHost(name, at, n) {
+  let list = []; try { list = await listMatches(); } catch {}
+  const m = list.map(listed).find(x => x.host === name && x.mode === 'camp');
+  if (m) { NET.keepAt = at; joinFromList(m.id, m.map); return; }
+  if (n < 20) { setTimeout(() => followHost(name, at, n + 1), 2000); return; }
+  // they never turned up: carry on alone from the latest copy of the war
+  startCampFrom(null, at); applyLoadout(); equip(ME); msg(`Couldn't reach ${name}'s game: you're carrying on the war on your own`, 6);
+}
 async function hostWait(id) {
   if (!waitHost || waitHost.id !== id) { let list = []; try { list = await listMatches(); } catch {} waitHost = { id, host: list.find(x => x.id === id)?.host || waitHost?.host || null, n: 0 }; }
   if (++waitHost.n > 20) { netUI.status('The host hasn\'t switched to the new version yet. Try joining again later.'); waitHost = null; refreshList(); return; }
@@ -2000,7 +2015,7 @@ async function hostWait(id) {
 async function setupOnline() {
   if (setupOnline.done) return; setupOnline.done = true;
   onlineOK = await onlineAvailable();
-  renderPlayHome();
+  renderPlayHome(); mapStatus();
   if (!onlineOK) return;
   $('pname').value = S.pname || '';
   $('pname').onchange = () => { S.pname = cleanName($('pname').value); $('pname').value = S.pname; saveS(); };
@@ -2097,6 +2112,7 @@ function mapStatus() {
   const b = document.getElementById('lbStart'); if (b && NET.role !== 'client') b.disabled = !!mapLoading || !lobbyMapsReady();
   // the home screen: Create game waits for the map; the campaign tile says what it will do
   { const c = $('goCamp'), t = $('campCta'); if (c && t) { c.disabled = !!mapLoading; t.textContent = mapLoading?.id === 'reach' ? `Loading Harrow Reach… ${Math.round(mapLoading.k * 100)}%` : MAPID === 'reach' ? 'Deploy' : 'Deploy (loads Harrow Reach)'; } }
+  { const h = $('campHost'); if (h) { h.textContent = onlineOK ? `${S.campHost ? '☑' : '☐'} Friends can join (your computer hosts the war)` : ''; h.classList.toggle('on', !!S.campHost); } }
   { const n = $('campNote'); if (n) n.textContent = globalThis.WHG ? '' : 'In a browser this map needs a fast computer with plenty of memory; the launcher is the way to play it.'; }
   { const l = $('campLocks'); if (l) { const k = lockedIn(LO); l.textContent = k.length ? `Your loadout has ${k.length} item${k.length > 1 ? 's' : ''} you haven't unlocked yet (${k.slice(0, 3).map(x => x.label).join(', ')}${k.length > 3 ? '…' : ''}); open ones go in their place.` : ''; } }
   if (!mapLoading) { if (!opsOnly(MAPID)) S.lastPlain = MAPID; else if (!campOnly(MAPID)) S.lastOps = MAPID; }

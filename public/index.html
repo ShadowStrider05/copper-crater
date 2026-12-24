@@ -273,7 +273,7 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
 #goCamp .map{font:600 22px 'Barlow Condensed',sans-serif;color:#e7d6b6;letter-spacing:.04em}
 #goCamp .txt{font:500 15px/1.45 Barlow,sans-serif;color:#d6c9ad;max-width:520px}
 #goCamp .cta{justify-self:start;margin-top:6px;background:var(--cu);color:#1a120a;border-radius:6px;padding:12px 30px;font:700 20px 'Barlow Condensed',sans-serif;letter-spacing:.1em}
-#goCamp:hover .cta{background:var(--cu2)}#goCamp .lk{font:500 13px Barlow,sans-serif;color:#f1c9a5}
+#goCamp:hover .cta{background:var(--cu2)}#goCamp .chost{justify-self:start;font:600 15px Barlow,sans-serif;color:#e7d6b6;padding:6px 12px;border:1px solid rgba(231,214,182,.35);border-radius:6px;background:rgba(0,0,0,.25);cursor:pointer}#goCamp .chost.on{border-color:var(--cu2);color:#f6ead2}#goCamp .chost:empty{display:none}#goCamp .lk{font:500 13px Barlow,sans-serif;color:#f1c9a5}
 #goCamp:disabled{opacity:.6;cursor:wait}
 .mcards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
 .mcard{display:grid;gap:4px;text-align:left;background:#211e18;border:1px solid #3d382c;border-radius:8px;padding:14px 16px;min-height:110px;align-content:start}
@@ -423,6 +423,7 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
           <span class="txt" id="campText">You start at Fort Albion with a squad of three, two 4x4s and an ammo truck. Kill a town's garrison and hold its centre to take it; OPERA sends battle groups to take places back, even while nobody is playing. Side missions: officers, weapons caches, enemy plans and prisoners. Every objective is marked on screen with how far it is; L shows or hides the objective tracker and P picks the one to follow.</span>
           <span class="lk" id="campLocks"></span>
           <span class="lk" id="campNote"></span>
+          <span class="chost" id="campHost" role="switch" tabindex="0"></span>
           <span class="cta" id="campCta">Deploy</span>
         </button>
         <div>
@@ -502,7 +503,7 @@ if (location.hostname === 'coppercrater.pages.dev' || location.hostname.endsWith
 addEventListener('error', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Something failed to load: ' + (e.message || e.target?.src || 'unknown error') + '. Try reloading the page.'; });
 addEventListener('unhandledrejection', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Error: ' + (e.reason?.message || e.reason); });
 </script>
-<script>window.CC_BUILD = '1798084400';</script>
+<script>window.CC_BUILD = '1798084500';</script>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
 </script>
