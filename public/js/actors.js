@@ -7,7 +7,7 @@ import { makeGun } from './gunmodel.js';
 import { bloodDrop, bloodHit, bloodPool, clearGore, puff } from './fx.js';
 import { heightAt } from './terrain.js';
 import { startRagdoll, push as ragPush, stepRagdoll, PART, ragPelvis } from './ragdoll.js';
-import { bakeTree, mergeGeometries, disposeTree } from './bake.js';
+import { bakeTree, mergeGeometries, disposeTree, bakeGunParts } from './bake.js';
 import { makeSoldier, fixArms, bakeSoldierGeo, remainsMat, soldierPiece, forgetSoldier, SKIN_COUNT } from './soldiermodel.js';
 
 export const actors = [];
@@ -73,9 +73,33 @@ export function setLoadout(a, lo) {
     disposeTree(a.body.gun.root);
   }
   const g = makeGun(a.weps[0], a.weps[0].att, true);
-  a.body.gun = { ...g, root: bakeTree(g.root) };
+  a.body.gun = { ...g, root: gunLOD(a.weps[0], bakeTree(g.root)) };
   a.body.gunMount.add(a.body.gun.root);
 }
+// the gun a soldier carries: within about 30 m the full detailed model (the same one you hold, made the first time anyone
+// carrying it comes that close and shared after that), further off the simple one
+const NEAR_GUN = globalThis.__ccNearGun ?? 30, nearGuns = new Map(); // (the headless tests can set the distance)
+class GunLOD extends THREE.LOD {
+  update(camera) {
+    const L = this.levels; _gc.setFromMatrixPosition(camera.matrixWorld); _go.setFromMatrixPosition(this.matrixWorld);
+    const f = camera.isPerspectiveCamera ? Math.tan(camera.fov * Math.PI / 360) / 0.7265 : 1, d = _gc.distanceTo(_go) * f / (camera.zoom || 1);
+    if (L.length < 2 && d < NEAR_GUN) {
+      const w = this.userData.w, k = w.id + JSON.stringify(w.att || {});
+      let parts = nearGuns.get(k);
+      if (parts === undefined) { try { parts = bakeGunParts(makeGun(w, w.att, false).root); } catch { parts = null; } nearGuns.set(k, parts); }
+      if (!parts?.length) { this.userData.noNear = true; } else {
+        const near = new THREE.Group(); for (const [geo, mat] of parts) { const m = new THREE.Mesh(geo, mat); m.castShadow = true; near.add(m); }
+        const far = L[0].object; this.levels.length = 0; this.remove(far);
+        this.addLevel(near, 0); this.addLevel(far, NEAR_GUN, 0.1);
+      }
+    }
+    if (L.length < 2) { L[0].object.visible = true; return; }
+    const farOn = d >= NEAR_GUN * (L[1].object.visible ? 0.9 : 1);
+    L[0].object.visible = !farOn; L[1].object.visible = farOn;
+  }
+}
+const _gc = new THREE.Vector3(), _go = new THREE.Vector3();
+function gunLOD(w, far) { const l = new GunLOD(); l.userData.w = w; l.addLevel(far, 0); return l; }
 export const wep = a => a.weps[a.cur];
 export const ammo = a => a.ammo[a.cur];
 

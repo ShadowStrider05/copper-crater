@@ -37,6 +37,17 @@ export function bakeTree(root, mat = gunMat) {
   if (geos.length) { const m = new THREE.Mesh(mergeGeometries(geos), mat); m.castShadow = true; g.add(m); }
   return g;
 }
+// a gun up close: its metal parts and the rest baked separately (so the metal can shine), shared between every soldier
+// carrying the same gun (the geometry is kept when one of them drops it)
+export const gunMetalMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.75, flatShading: true });
+export function bakeGunParts(root) {
+  root.updateMatrixWorld(true);
+  const inv = root.matrixWorld.clone().invert(), metal = [], rest = [];
+  root.traverseVisible(o => { if (usable(o)) (o.material.metalness >= 0.5 ? metal : rest).push(colourGeo(o.geometry, o.material, inv.clone().multiply(o.matrixWorld))); });
+  const out = [];
+  for (const [list, mat] of [[rest, gunMat], [metal, gunMetalMat]]) if (list.length) { const g = mergeGeometries(list); g.userData.keep = true; g.computeBoundingSphere(); out.push([g, mat]); }
+  return out;
+}
 // one geometry in world space from everything visible under root (a body left on the ground). Vertex colours are kept;
 // plain-coloured meshes get their colour baked in.
 export function bakeWorldGeo(root, skip = () => false) {
