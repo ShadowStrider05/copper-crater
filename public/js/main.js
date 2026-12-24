@@ -677,6 +677,7 @@ function renderAAR() {
   box.style.display = 'block';
   // the sequence: the squad's photos first, then your numbers
   box.classList.remove('aarNum'); drawPhotos();
+  requestAnimationFrame(() => box.scrollIntoView({ block: 'start', behavior: 'smooth' }));
   clearTimeout(renderAAR.t); renderAAR.t = setTimeout(() => box.classList.add('aarNum'), $('aarPhotos')?.style.display === 'none' ? 0 : 4500);
   setTimeout(() => { const i = box.querySelector('.aarBar .new'); if (i) i.style.width = i.dataset.w + '%'; if (ups > 0) sfx('win'); }, box.classList.contains('aarNum') ? 60 : 4700);
 }
@@ -931,8 +932,8 @@ function updateHud(dt) {
   drawCamp();
   if (GAME.mode === 'ops') { const h2 = drawOpsHud(); if (h2 && !rt) { $('hint').style.display = 'block'; setT('hint', h2); } }
   // scoreboard
-  const showBoard = GAME.state === 'end' || K('board');
-  if (showBoard && GAME.mode !== 'range') drawBoard(); else if (GAME.state !== 'end') $('board').style.display = 'none';
+  const inMenu = menu.style.display !== 'none', showBoard = !inMenu && (GAME.state === 'end' || K('board'));
+  if (showBoard && GAME.mode !== 'range') drawBoard(); else if (GAME.state !== 'end' || inMenu) $('board').style.display = 'none';
 }
 const _pv = new THREE.Vector3();
 function marker(id, x, y, z, html, cls) {
