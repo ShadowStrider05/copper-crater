@@ -78,6 +78,7 @@ function fresh() {
   WAR.eStock = { fuel: 80, ammo: 120, med: 60, mat: 80, man: 120 };
   WAR.groups = []; WAR.missions = []; WAR.clock = 0; WAR.offT = 3600; WAR.offP = 5400; WAR.intelT = 0;
   airFresh(); WAR.lastOrd = 0;
+  makeRegions();
 }
 function load(given) {
   fresh();
@@ -87,6 +88,7 @@ function load(given) {
   Object.assign(WAR.stock, s.stock); Object.assign(WAR.eStock, s.eStock); WAR.bank = s.bank ?? 1500; loadBuilt(s.built);
   WAR.groups = (s.groups || []).filter(g => WAR.byId.has(g.to)).map(g => ({ ...g, id: gid++ })); WAR.offT = s.offT ?? 3600; WAR.offP = s.offP ?? 5400;
   WAR.clock = s.clock || 0; airLoad(s.air); WAR.lastOrd = s.lastOrd || 0;
+  for (const [id, down, steps] of s.reg || []) { const r = WAR.regions.find(q => q.id === id); if (!r) continue; r.down = !!down; (steps || []).forEach((st, i) => { if (r.lt[i]) r.lt[i].step = Math.max(0, Math.min(4, st | 0)); }); }
   return Math.max(0, (Date.now() - (s.t || Date.now())) / 1000);
 }
 export function saveWar() {
@@ -96,7 +98,7 @@ export function saveWar() {
 // the whole war in a few KB: kept in this browser, and online sent to everyone in the game now and then, so whoever
 // hosts next (or takes over when the host leaves) carries on from the latest
 export function warSnapshot() {
-  return { v: 1, t: Date.now(), pub: CAMP.kind === 'pub' ? 1 : undefined, rk: CAMP.kind === 'pub' ? undefined : CAMP.room || undefined, clock: WAR.clock, own: WAR.nodes.map(n => [n.id, n.own, Math.round(n.g), n.ruin]), stock: WAR.stock, eStock: WAR.eStock, groups: WAR.groups.map(g => ({ id: g.id, side: g.side || 'E', x: g.x, z: g.z, n: g.n, to: g.to, from: g.from })), offT: WAR.offT, offP: WAR.offP, bank: Math.round(WAR.bank), built: saveBuilt(), air: airSave(), lastOrd: WAR.lastOrd || 0 };
+  return { v: 1, t: Date.now(), pub: CAMP.kind === 'pub' ? 1 : undefined, rk: CAMP.kind === 'pub' ? undefined : CAMP.room || undefined, clock: WAR.clock, own: WAR.nodes.map(n => [n.id, n.own, Math.round(n.g), n.ruin]), stock: WAR.stock, eStock: WAR.eStock, groups: WAR.groups.map(g => ({ id: g.id, side: g.side || 'E', x: g.x, z: g.z, n: g.n, to: g.to, from: g.from })), offT: WAR.offT, offP: WAR.offP, bank: Math.round(WAR.bank), built: saveBuilt(), air: airSave(), lastOrd: WAR.lastOrd || 0, reg: (WAR.regions || []).map(r => [r.id, r.down ? 1 : 0, r.lt.map(l => l.step)]) };
 }
 export function resetWarSave() { try { globalThis.localStorage?.removeItem(SAVES.own); } catch {} }
 
@@ -310,7 +312,23 @@ const MT = {
   cache: { name: 'Destroy the weapons cache', icon: '✸' },
   intel: { name: 'Steal the plans', icon: '✉' },
   rescue: { name: 'Free the prisoner', icon: '⚑' },
+  lt: { name: 'Take down the lieutenant', icon: '♜' },
+  boss: { name: 'Take down the region\'s commander', icon: '♛' },
 };
+// ---------------------------------------------------------------- the regions (a story in each, as in Wildlands)
+// Every city's region is run by an OPERA commander with four lieutenants: supply, security, signals and air. Each
+// lieutenant is reached through a chain of missions (the last one is the lieutenant); with all four down, the commander
+// can be hunted at the city. Bringing down a commander breaks OPERA's hold on the whole region.
+const LTS = [{ k: 'sup', role: 'Supply', rank: 'Major' }, { k: 'sec', role: 'Security', rank: 'Major' }, { k: 'sig', role: 'Signals', rank: 'Captain' }, { k: 'air', role: 'Air', rank: 'Captain' }];
+const CHAIN = { sup: ['intel', 'cache', 'officer', 'lt'], sec: ['rescue', 'officer', 'intel', 'lt'], sig: ['intel', 'rescue', 'officer', 'lt'], air: ['cache', 'intel', 'officer', 'lt'] };
+const nm = k => NAMES[((k * 2654435761) >>> 0) % NAMES.length];
+function makeRegions() {
+  WAR.regions = WAR.nodes.filter(n => n.kind === 'city').map(c => ({ id: c.id, city: c, boss: `General ${nm(c.id * 13 + 5)}`, down: false,
+    lt: LTS.map((r, i) => ({ k: r.k, role: r.role, name: `${r.rank} ${nm(c.id * 7 + i * 3 + 1)}`, step: 0 })) }));
+  for (const n of WAR.nodes) { let b = null, bd = Infinity; for (const r of WAR.regions) { const d = dist(n, r.city); if (d < bd) { bd = d; b = r; } } n.reg = b; }
+}
+export const regionOf = p => { let b = null, bd = Infinity; for (const r of WAR.regions || []) { const d = dist(p, r.city); if (d < bd) { bd = d; b = r; } } return b; };
+const regLeft = r => r.lt.filter(l => l.step < CHAIN[l.k].length).length;
 let mid = 1;
 // where a mission's target goes: open ground inside the place (the streets of a town, the yard of a site). Only spots
 // whose ground is already loaded can be checked, so far-off missions get a spot when you come near (see missionLive)
@@ -327,7 +345,7 @@ export function missionSpot(node, from) {
   return first;
 }
 function newMission() {
-  const types = Object.keys(MT), type = types[(Math.random() * types.length) | 0];
+  const types = ['officer', 'cache', 'intel', 'rescue'], type = types[(Math.random() * types.length) | 0];
   const hs = humans(), cand = WAR.nodes.filter(n => n.own === 'E' && n.kind !== 'hq' && !WAR.missions.some(m => m.node === n) && hs.every(h => dist(n, h.p) > 1500) && hs.some(h => dist(n, h.p) < 9000));
   if (!cand.length) return;
   const node = cand[(Math.random() * cand.length) | 0];
@@ -337,13 +355,59 @@ function newMission() {
   m.text = type === 'officer' ? `${MT.officer.name}: ${officer} at ${node.n}` : type === 'cache' ? `${MT.cache.name} at ${node.n}` : type === 'intel' ? `${MT.intel.name} from ${node.n}` : `${MT.rescue.name} held at ${node.n}`;
   WAR.missions.push(m);
 }
+// the region's story missions: the next step for each lieutenant still standing in the region you're in (and the
+// regions your friends are in), or the commander once all four lieutenants are down
+const CHAIN_TXT = { intel: 'Steal his plans', cache: 'Destroy his supplies', rescue: 'Free his prisoner, who knows where he is', officer: 'Take out his deputy', lt: 'Take him down', boss: 'Take down the commander' };
+function chainMission(reg, lt) {
+  const type = lt ? CHAIN[lt.k][lt.step] : 'boss';
+  const used = new Set(WAR.missions.filter(m => !m.done).map(m => m.node));
+  const hs = humans();
+  let cand = WAR.nodes.filter(n => n.reg === reg && n.own === 'E' && n.kind !== 'hq' && !used.has(n));
+  if (type === 'boss') cand = [reg.city, ...cand.filter(n => n.kind === 'town')].filter(n => n.own === 'E' && !used.has(n));
+  const far = cand.filter(n => hs.every(h => dist(n, h.p) > 700));
+  const pool = far.length ? far : cand; if (!pool.length) return null;
+  const node = type === 'lt' ? pool.sort((a, b) => (b.kind === 'town') - (a.kind === 'town'))[0] : pool[(Math.random() * pool.length) | 0];
+  const sp = missionSpot(node); if (!sp) return null;
+  const officer = type === 'boss' ? reg.boss : type === 'lt' ? lt.name : `Lieutenant ${nm(node.id * 11 + lt.step)}`;
+  const m = { id: mid++, type, node, x: sp.x, z: sp.z, officer, prisoner: `Sgt ${nm(node.id * 17 + 3)}`, done: false, prog: 0, chain: { reg: reg.id, k: lt?.k || 'boss' } };
+  m.label = lt ? `${lt.role} · ${lt.name}: ${CHAIN_TXT[type]}` : `${reg.city.n} · ${reg.boss}: ${CHAIN_TXT.boss}`;
+  m.text = `${m.label} at ${node.n}`;
+  WAR.missions.push(m); return m;
+}
+let chainT = 0;
+function updateChains(dt) {
+  if ((chainT -= dt) > 0 || !WAR.regions?.length) return; chainT = 4;
+  const regs = new Set(); for (const h of humans()) { const r = regionOf(h.p); if (r) regs.add(r); }
+  for (const reg of regs) {
+    if (reg.down) continue;
+    const open = WAR.missions.filter(m => !m.done && m.chain?.reg === reg.id);
+    if (!regLeft(reg)) { if (!open.some(m => m.type === 'boss')) { const m = chainMission(reg, null); if (m) say(`All four of ${reg.boss}'s lieutenants are down: hunt him at ${m.node.n}`, 8); } continue; }
+    for (const lt of reg.lt) if (lt.step < CHAIN[lt.k].length && !open.some(m => m.chain.k === lt.k)) chainMission(reg, lt);
+  }
+  // story missions in a region nobody is in any more are put away (they come back when you return)
+  for (const m of [...WAR.missions]) if (m.chain && !m.done && !m.live && ![...regs].some(r => r.id === m.chain.reg)) WAR.missions.splice(WAR.missions.indexOf(m), 1);
+}
+function chainDone(m) {
+  const reg = WAR.regions.find(r => r.id === m.chain.reg); if (!reg) return;
+  if (m.type === 'boss') {
+    reg.down = true;
+    for (const n of WAR.nodes) if (n.reg === reg && n.own === 'E') n.g = Math.round(n.g * 0.5);
+    WAR.eStock.man = Math.max(0, WAR.eStock.man - 40);
+    say(`${reg.boss} is down. OPERA's hold on the ${reg.city.n} region is broken: its garrisons are cut in half`, 9); return;
+  }
+  const lt = reg.lt.find(l => l.k === m.chain.k); if (!lt) return;
+  lt.step = Math.min(CHAIN[lt.k].length, lt.step + 1);
+  if (m.type === 'lt') say(`${lt.name}, ${reg.boss}'s ${lt.role.toLowerCase()} lieutenant, is down · ${4 - regLeft(reg)} of 4 in the ${reg.city.n} region`, 8);
+  else say(`${lt.role} · ${lt.name}: step ${lt.step} of ${CHAIN[lt.k].length} done. Next: ${CHAIN_TXT[CHAIN[lt.k][lt.step]].toLowerCase()}`, 7);
+}
+const OFFICERS = { officer: 4, lt: 6, boss: 8 };
 function missionLive(m) {
   m.live = true;
   { const h = humans().reduce((b, h) => dist(m, h.p) < dist(m, b.p) ? h : b, player); navUse(m.x, m.z); const s = missionSpot(m.node, h.p); if (s) { m.x = s.x; m.z = s.z; } } // (now its ground is loaded: a spot you can get to)
-  if (m.type === 'officer') { const a = newSoldier('B', 'marksman', { mission: m, officer: m }, m.officer); if (!put(a, m, 8, null) && !put(a, m, 40, null)) { a.camp = null; removeActor(a); m.done = true; m.void = true; } else m.who = a; }
+  if (OFFICERS[m.type]) { const a = newSoldier('B', 'marksman', { mission: m, officer: m }, m.officer); if (!put(a, m, 8, null) && !put(a, m, 40, null)) { a.camp = null; removeActor(a); m.done = true; m.void = true; } else m.who = a; }
   if (m.type === 'cache' && !NETF.client) { const v = vehicleSpot(m.x, m.z, 24, 4.2); m.truck = spawnVehicle('B', v.x, v.z, Math.random() * 6.28, 'truck'); }
   // guards
-  for (let k = 0; k < 4 && count(a => a.team === 'B') < MAXFOE; k++) { const a = newSoldier('B', ROLES[k], { mission: m, node: m.node }); put(a, m, 26, m); }
+  for (let k = 0; k < (OFFICERS[m.type] || 4) && count(a => a.team === 'B') < MAXFOE; k++) { const a = newSoldier('B', ROLES[k % ROLES.length], { mission: m, node: m.node }); put(a, m, 26, m); }
 }
 function missionUnlive(m) {
   m.live = false;
@@ -352,13 +416,14 @@ function missionUnlive(m) {
 }
 function missionDone(m) {
   if (m.done) return; m.done = true;
-  const rew = { officer: 450, cache: 350, intel: 300, rescue: 400 }[m.type];
+  const rew = { officer: 450, cache: 350, intel: 300, rescue: 400, lt: 900, boss: 2500 }[m.type];
   everyone(rew, Math.round(rew / 2), MT[m.type].name);
+  if (m.chain && !m.void) chainDone(m);
   if (m.type === 'officer') { m.node.g *= 0.6; WAR.eStock.man = Math.max(0, WAR.eStock.man - 10); }
   if (m.type === 'cache') { WAR.eStock.ammo = Math.max(0, WAR.eStock.ammo - 40); WAR.stock.ammo += 15; }
   if (m.type === 'intel') WAR.intelT = 1800;
   if (m.type === 'rescue') { WAR.stock.man += 4; const h = humans().reduce((b, h) => dist(m, h.p) < dist(m, b.p) ? h : b, player); const a = newSoldier('A', 'rifleman', { squad: true, lead: h }, m.prisoner); if (put(a, m, 4, null)) WAR.squad.push(a); else removeActor(a); }
-  say(`Mission done: ${MT[m.type].name}${m.type === 'intel' ? ' · OPERA moves show on your map for 30 min' : ''} (+${rew} XP, +$${Math.round(rew / 2)})`, 7); sfx('win');
+  if (!m.chain || m.type === 'intel') say(`Mission done: ${MT[m.type].name}${m.type === 'intel' ? ' · OPERA moves show on your map for 30 min' : ''} (+${rew} XP, +$${Math.round(rew / 2)})`, 7); sfx('win');
 }
 function updateMissions(dt) {
   for (const m of [...WAR.missions]) {
@@ -375,10 +440,12 @@ function updateMissions(dt) {
       else m.prog = Math.max(0, m.prog - dt);
       if (m.prog >= (m.type === 'intel' ? 5 : 3)) missionDone(m);
     }
-    // the place fell to you first: the job's off
-    if (m.node.own === 'P' && m.type !== 'rescue') missionDone(m);
+    // the place fell to you first: the job's off (a lieutenant or commander gets away to another place, and is hunted there)
+    if (m.node.own === 'P' && m.type !== 'rescue') { if (m.type === 'lt' || m.type === 'boss') { if (m.live) missionUnlive(m); WAR.missions.splice(WAR.missions.indexOf(m), 1); } else missionDone(m); }
   }
-  while (WAR.missions.filter(m => !m.done).length < 4) { const k = WAR.missions.length; newMission(); if (WAR.missions.length === k) break; }
+  // two side jobs at a time besides the region's story
+  while (WAR.missions.filter(m => !m.done && !m.chain).length < 2) { const k = WAR.missions.length; newMission(); if (WAR.missions.length === k) break; }
+  updateChains(dt);
 }
 
 // ---------------------------------------------------------------- taking places
@@ -533,6 +600,10 @@ export function drawWar(g, me, tc, label) {
   g.font = 'bold 13px Barlow, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'top';
   const line = `PSYCHO holds ${s.mine} of ${s.all} places · Fuel ${st.fuel | 0} · Ammo ${st.ammo | 0} · Medical ${st.med | 0} · Materials ${st.mat | 0} · Men ${st.man | 0}`;
   g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,.8)'; g.strokeText(line, 10, 10); g.fillStyle = '#fff'; g.fillText(line, 10, 10);
+  // the region you're in: its commander and how many of his lieutenants are down
+  const r = player && regionOf(player.p);
+  if (r) { const l2 = r.down ? `${r.city.n} region · ${r.boss} is down` : `${r.city.n} region · ${r.boss} · lieutenants down: ${4 - regLeft(r)} of 4${regLeft(r) ? '' : ' · hunt the commander'} · regions freed: ${WAR.regions.filter(q => q.down).length} of ${WAR.regions.length}`;
+    g.strokeText(l2, 10, 28); g.fillStyle = '#e8c070'; g.fillText(l2, 10, 28); }
 }
 // leaving the page mid-war keeps where things stood (the clock for the time away starts then)
 globalThis.addEventListener?.('pagehide', () => { if (WAR.on) saveWar(); });
@@ -567,10 +638,10 @@ export function objectives(pl) {
   for (const m of WAR.missions) {
     if (m.done) continue;
     let x = m.x, z = m.z;
-    if (m.type === 'officer' && m.who?.alive) { x = m.who.p.x; z = m.who.p.z; }
+    if (OFFICERS[m.type] && m.who?.alive) { x = m.who.p.x; z = m.who.p.z; }
     if (m.type === 'cache' && m.truck?.alive) { x = m.truck.x; z = m.truck.z; }
-    const sub = m.type === 'officer' ? `${m.officer} · kill him` : m.type === 'cache' ? 'An ammunition truck · blow it up' : m.type === 'intel' ? `Stand at the marker for 5 s${m.prog > 0 ? ` · ${Math.ceil(5 - m.prog)} s` : ''}` : 'Clear the guards, then stand at the marker for 3 s';
-    out.push({ key: 'm' + m.id, kind: 'mission', icon: MT[m.type].icon, text: m.text.split(':')[0].replace(/ (at|from|held at) .*/, '') + ` · ${m.node.n}`, sub, x, z, prog: m.type === 'intel' ? m.prog / 5 : m.type === 'rescue' ? m.prog / 3 : 0 });
+    const sub = m.type === 'lt' ? `${m.officer} · ${regionOf(m.node)?.boss || 'the commander'}'s lieutenant · kill him` : m.type === 'boss' ? `${m.officer} · the region's commander · kill him` : m.type === 'officer' ? `${m.officer} · kill him` : m.type === 'cache' ? 'An ammunition truck · blow it up' : m.type === 'intel' ? `Stand at the marker for 5 s${m.prog > 0 ? ` · ${Math.ceil(5 - m.prog)} s` : ''}` : 'Clear the guards, then stand at the marker for 3 s';
+    out.push({ key: 'm' + m.id, kind: m.chain ? 'story' : 'mission', icon: MT[m.type].icon, text: (m.label || m.text.split(':')[0].replace(/ (at|from|held at) .*/, '')) + ` · ${m.node.n}`, sub, x, z, prog: m.type === 'intel' ? m.prog / 5 : m.type === 'rescue' ? m.prog / 3 : 0 });
   }
   const main = out.filter(o => !o.small), rest = out.filter(o => o.small);
   main.sort((a, b) => (a.key === WAR.track ? -1 : b.key === WAR.track ? 1 : 0) || (a.kind === 'defend' ? -1 : 0) - (b.kind === 'defend' ? -1 : 0) || d(a) - d(b));
@@ -834,3 +905,4 @@ export async function fetchPublicWar() {
   const j = await r.json(); const snap = j?.snap && j.snap.v === 1 ? { ...j.snap, pub: 1 } : null;
   return { snap, host: typeof j?.host === 'string' ? j.host : null };
 }
+export const _camptest = { done: m => missionDone(m), chains: () => updateChains(99) };
