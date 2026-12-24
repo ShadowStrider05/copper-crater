@@ -20,7 +20,7 @@ import { puff, explosionFx, bombFx } from './fx.js';
 import { packJets, packShots, applyJets, jetState, applyJetState, jetMsg, gunWeapon, gunWeapon30, setFieldTeams, jets } from './aircraft.js';
 import { obWorld } from './osprey.js';
 import { openHost, joinHost, PROTO } from './net.js';
-import { callJeep as campJeep, callOsprey as campOsprey, WNET, warFor, applyWar, warRequest, warSnapshot, keepSnapshot, clientWarTick, earn, WAR } from './campaign.js';
+import { callSupport as campSupport, callJeep as campJeep, callOsprey as campOsprey, WNET, warFor, applyWar, warRequest, warSnapshot, keepSnapshot, clientWarTick, earn, WAR } from './campaign.js';
 import { NETB } from './build.js';
 import { getProgress, addXP } from './progress.js';
 import { vehicles, packVehicle, vehicleById, spawnVehicle, forceId, enterSeat, leaveSeat, switchSeat, destroy, removeVehicle, useCargo, rearmFrom } from './vehicles.js';
@@ -56,6 +56,7 @@ const refreshLeader = () => { if (GAME.mode === 'ops') refreshCommanders(); else
 // Operations requests from a joiner (or the host's own screens): what to do, and the answer to show
 export function opsAct(a, m) {
   if (GAME.mode === 'camp' && m?.a === 'osprey') return campOsprey(a) || '';
+  if (GAME.mode === 'camp' && m?.a === 'support') return campSupport(a, String(m.k || ''), num(m.x), num(m.z)) || '';
   if (GAME.mode !== 'ops' || GAME.state !== 'play' || !m) return 'No operation running';
   const x = num(m.x), z = num(m.z);
   switch (m.a) {

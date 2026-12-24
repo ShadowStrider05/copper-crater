@@ -24,6 +24,7 @@ import { BLD, bldFix } from './structs.js';
 import { scene } from './world.js';
 import * as THREE from 'three';
 import { build as buildWeapon } from './data.js';
+import { shellBlast } from './throwables.js';
 
 const WALLET = 'cc-wallet';
 // which war is being played. Your own campaign ('own', saved on this computer as before) only moves on while you play it;
@@ -77,7 +78,7 @@ function fresh() {
   WAR.stock = { fuel: 40, ammo: 60, med: 30, mat: 40, man: 30 }; WAR.bank = 1500; WAR.order = 'follow';
   WAR.eStock = { fuel: 80, ammo: 120, med: 60, mat: 80, man: 120 };
   WAR.groups = []; WAR.missions = []; WAR.clock = 0; WAR.offT = 3600; WAR.offP = 5400; WAR.intelT = 0;
-  airFresh(); WAR.lastOrd = 0;
+  airFresh(); WAR.lastOrd = 0; WAR.rebel = 2; WAR.supT = {}; WAR.shells = []; WAR.reconT = 0;
   makeRegions();
 }
 function load(given) {
@@ -87,7 +88,7 @@ function load(given) {
   for (const [id, own, g, ruin] of s.own) { const n = WAR.byId.get(id); if (n) Object.assign(n, { own, g, ruin: ruin || 0 }); }
   Object.assign(WAR.stock, s.stock); Object.assign(WAR.eStock, s.eStock); WAR.bank = s.bank ?? 1500; loadBuilt(s.built);
   WAR.groups = (s.groups || []).filter(g => WAR.byId.has(g.to)).map(g => ({ ...g, id: gid++ })); WAR.offT = s.offT ?? 3600; WAR.offP = s.offP ?? 5400;
-  WAR.clock = s.clock || 0; airLoad(s.air); WAR.lastOrd = s.lastOrd || 0;
+  WAR.clock = s.clock || 0; airLoad(s.air); WAR.lastOrd = s.lastOrd || 0; WAR.rebel = s.rebel ?? 2;
   for (const [id, down, steps] of s.reg || []) { const r = WAR.regions.find(q => q.id === id); if (!r) continue; r.down = !!down; (steps || []).forEach((st, i) => { if (r.lt[i]) r.lt[i].step = Math.max(0, Math.min(4, st | 0)); }); }
   return Math.max(0, (Date.now() - (s.t || Date.now())) / 1000);
 }
@@ -98,7 +99,7 @@ export function saveWar() {
 // the whole war in a few KB: kept in this browser, and online sent to everyone in the game now and then, so whoever
 // hosts next (or takes over when the host leaves) carries on from the latest
 export function warSnapshot() {
-  return { v: 1, t: Date.now(), pub: CAMP.kind === 'pub' ? 1 : undefined, rk: CAMP.kind === 'pub' ? undefined : CAMP.room || undefined, clock: WAR.clock, own: WAR.nodes.map(n => [n.id, n.own, Math.round(n.g), n.ruin]), stock: WAR.stock, eStock: WAR.eStock, groups: WAR.groups.map(g => ({ id: g.id, side: g.side || 'E', x: g.x, z: g.z, n: g.n, to: g.to, from: g.from })), offT: WAR.offT, offP: WAR.offP, bank: Math.round(WAR.bank), built: saveBuilt(), air: airSave(), lastOrd: WAR.lastOrd || 0, reg: (WAR.regions || []).map(r => [r.id, r.down ? 1 : 0, r.lt.map(l => l.step)]) };
+  return { v: 1, t: Date.now(), pub: CAMP.kind === 'pub' ? 1 : undefined, rk: CAMP.kind === 'pub' ? undefined : CAMP.room || undefined, clock: WAR.clock, own: WAR.nodes.map(n => [n.id, n.own, Math.round(n.g), n.ruin]), stock: WAR.stock, eStock: WAR.eStock, groups: WAR.groups.map(g => ({ id: g.id, side: g.side || 'E', x: g.x, z: g.z, n: g.n, to: g.to, from: g.from })), offT: WAR.offT, offP: WAR.offP, bank: Math.round(WAR.bank), built: saveBuilt(), air: airSave(), lastOrd: WAR.lastOrd || 0, rebel: WAR.rebel | 0, reg: (WAR.regions || []).map(r => [r.id, r.down ? 1 : 0, r.lt.map(l => l.step)]) };
 }
 export function resetWarSave() { try { globalThis.localStorage?.removeItem(SAVES.own); } catch {} }
 
@@ -205,6 +206,7 @@ function take(n) {
   n.own = 'P'; n.g = Math.min(4, WAR.stock.man); WAR.stock.man -= n.g; n.hold = 0; n.stuck = 0;
   const v = { city: 1500, town: 600, village: 250 }[n.kind] || 400;
   everyone(v, Math.round(v / 2), `Took ${n.n}`); say(`${n.n} is yours (+${v} XP, +$${Math.round(v / 2)})`, 7); sfx('win');
+  rebelGain({ city: 3, town: 2, village: 1 }[n.kind] || 1);
   for (const a of [...actors]) if (a.camp?.node === n) removeActor(a);
   topUp(n);
 }
@@ -297,6 +299,8 @@ function goalFor(a) {
     return { x, z, key: `sq${a.id}:${Math.round(x / 8)}:${Math.round(z / 8)}`, hold: 'crouch', push: false };
   }
   if (c.group) { const t = WAR.byId.get(c.group.to); if (!t) return null; c.slot ||= { x: t.x + (Math.random() - .5) * zoneR(t), z: t.z + (Math.random() - .5) * zoneR(t) }; return { x: c.slot.x, z: c.slot.z, key: `g${c.group.id}`, push: true }; }
+  // drawn off by the rebels' distraction
+  if (c.lure && WAR.clock < c.lure.until) return { x: c.lure.x, z: c.lure.z, key: `l${a.id}`, push: true }; else if (c.lure) c.lure = null;
   // an officer keeps near where the mission put him
   if (c.officer) { const m = c.officer; return { x: m.x, z: m.z, key: `o${m.id}`, hold: 'crouch', push: false }; }
   const n = c.node || c.mission?.node; if (!n) return null;
@@ -431,6 +435,47 @@ function chainDone(m) {
   else say(`${lt.role} · ${lt.name}: step ${lt.step} of ${CHAIN[lt.k].length} done. Next: ${CHAIN_TXT[CHAIN[lt.k][lt.step]].toLowerCase()}`, 7);
 }
 const OFFICERS = { officer: 4, lt: 6, boss: 8 };
+// ---------------------------------------------------------------- rebel support (as in Wildlands)
+// The people of Harrow Reach help those who free them: support points come from taking places, freeing prisoners and
+// the regions' story missions, and pay for calls made where you're looking.
+export const SUPPORT = {
+  mortar: { n: 'Mortar strike', cost: 2, cd: 120, d: 'six rounds where you\'re looking' },
+  squad: { n: 'Rebel squad', cost: 3, cd: 240, d: 'four rebels fight beside you for four minutes' },
+  lure: { n: 'Distraction', cost: 1, cd: 60, d: 'OPERA soldiers nearby go to where you\'re looking' },
+  recon: { n: 'Rebel recon', cost: 1, cd: 90, d: 'shows the soldiers round you and the region\'s hidden missions' },
+};
+export const SUP_KEYS = ['mortar', 'squad', 'lure', 'recon'];
+function rebelGain(n) { if (n) WAR.rebel = Math.min(12, (WAR.rebel | 0) + n); }
+export function supportState() { return { pts: WAR.rebel | 0, cd: Object.fromEntries(SUP_KEYS.map(k => [k, Math.max(0, Math.round((WAR.supT?.[k] || 0) - WAR.clock))])) }; }
+export function callSupport(pl, k, x, z) {
+  if (!WAR.on || NETF.client) return null;
+  const S = SUPPORT[k]; if (!S) return 'Unknown call';
+  if (!pl.alive || pl.downed > 0) return 'Not now';
+  WAR.supT ||= {}; const wait = (WAR.supT[k] || 0) - WAR.clock;
+  if (wait > 0) return `${S.n} is ready again in ${Math.ceil(wait)} s`;
+  if ((WAR.rebel | 0) < S.cost) return `${S.n} needs ${S.cost} rebel support (you have ${WAR.rebel | 0}). Free places and prisoners for more`;
+  if (!Number.isFinite(x) || !Number.isFinite(z) || Math.hypot(x - pl.p.x, z - pl.p.z) > 900) { x = pl.p.x - Math.sin(pl.p.yaw) * 60; z = pl.p.z - Math.cos(pl.p.yaw) * 60; }
+  if (k === 'mortar') {
+    if (Math.hypot(x - pl.p.x, z - pl.p.z) < 35) return 'Too close to you for mortars (35 m at least)';
+    WAR.shells ||= []; for (let i = 0; i < 6; i++) { const a = Math.random() * 6.283, r = Math.sqrt(Math.random()) * 16; WAR.shells.push({ x: x + Math.cos(a) * r, z: z + Math.sin(a) * r, t: WAR.clock + 6 + i * 1.3, by: pl }); }
+  }
+  if (k === 'squad') {
+    let n = 0;
+    for (let i = 0; i < 4 && count(a => a.team === 'A') < MAXFRIEND + 4; i++) { const a = newSoldier('A', ['rifleman', 'gunner', 'rifleman', 'marksman'][i], { squad: true, lead: pl, rebel: WAR.clock + 240 }, `Rebel ${NAMES[(Math.random() * NAMES.length) | 0]}`); if (put(a, { x: pl.p.x - Math.sin(pl.p.yaw) * -30, z: pl.p.z - Math.cos(pl.p.yaw) * -30 }, 25, null)) n++; else removeActor(a); }
+    if (!n) return 'No room for the rebels to reach you here';
+  }
+  if (k === 'lure') {
+    let n = 0; for (const a of actors) if (a.alive && a.team === 'B' && a.camp && Math.hypot(a.p.x - x, a.p.z - z) < 260) { a.camp.lure = { x: x + (Math.random() - 0.5) * 12, z: z + (Math.random() - 0.5) * 12, until: WAR.clock + 40 }; n++; }
+    if (!n) return 'No OPERA soldiers near there to draw off';
+  }
+  if (k === 'recon') { WAR.reconT = WAR.clock + 60; const r = regionOf(pl.p); if (r) { let k2 = 0; while (k2++ < 4 && reveal(r, 'the rebels')); } }
+  WAR.rebel = (WAR.rebel | 0) - S.cost; WAR.supT[k] = WAR.clock + S.cd; sfx('ui');
+  return `${S.n}: ${k === 'mortar' ? 'rounds on the way, about 6 s' : k === 'squad' ? 'four rebels are coming to you' : k === 'lure' ? 'they are drawing OPERA off' : 'the rebels are passing on what they see'}`;
+}
+function updateSupport(dt) {
+  for (const sh of [...(WAR.shells || [])]) if (WAR.clock >= sh.t) { WAR.shells.splice(WAR.shells.indexOf(sh), 1); const y = heightAt(sh.x, sh.z) + 0.3; shellBlast(sh.x, y, sh.z, sh.by); GAMEref?.opsFx?.('shell', sh.x, y, sh.z); }
+  for (const a of [...actors]) if (a.camp?.rebel && WAR.clock > a.camp.rebel && nearH(a.p) > 60) { WAR.squad = WAR.squad.filter(x => x !== a); removeActor(a); }
+}
 function missionLive(m) {
   m.live = true;
   { const h = humans().reduce((b, h) => dist(m, h.p) < dist(m, b.p) ? h : b, player); navUse(m.x, m.z); const s = missionSpot(m.node, h.p); if (s) { m.x = s.x; m.z = s.z; } } // (now its ground is loaded: a spot you can get to)
@@ -448,6 +493,7 @@ function missionDone(m) {
   if (m.done) return; m.done = true;
   const rew = { officer: 450, cache: 350, intel: 300, rescue: 400, lt: 900, boss: 2500 }[m.type];
   everyone(rew, Math.round(rew / 2), MT[m.type].name);
+  rebelGain(m.type === 'boss' ? 4 : m.type === 'lt' || m.type === 'rescue' ? 2 : m.chain ? 1 : 0);
   if (m.chain && !m.void) chainDone(m);
   else if (m.type === 'officer' && WAR.regions?.length) { const r = regionOf(m.node); if (r) setTimeout(() => reveal(r, "the officer's papers"), 3000); }
   if (m.type === 'officer') { m.node.g *= 0.6; WAR.eStock.man = Math.max(0, WAR.eStock.man - 10); }
@@ -549,6 +595,7 @@ export function updateWar(dt) {
   WAR.clock += dt;
   if (WAR.intelT > 0) WAR.intelT -= dt;
   if ((WAR.tickT -= dt) <= 0) { WAR.tickT = 5; strategic(5); }
+  updateSupport(dt);
   tally();
   const H = humans();
   // the AI's route grids follow the players (one window round each group of them)
@@ -666,6 +713,8 @@ export function objectives(pl) {
     const eta = Math.max(0, Math.hypot(g.x - t.x, g.z - t.z) - zoneR(t)) / 1.6;
     out.push({ key: 'def' + g.id, kind: 'defend', icon: '⛨', text: `Defend ${t.n}`, sub: eta > 30 ? `About ${Math.round(g.n)} OPERA soldiers, there in ${Math.ceil(eta / 60)} min` : `Under attack by about ${Math.round(g.n)} OPERA soldiers`, x: t.x, z: t.z });
   }
+  // rebel recon: every OPERA soldier round you, for a minute
+  if (WAR.reconT > WAR.clock) for (const f of actors) if (f.alive && f.team === 'B' && Math.hypot(f.p.x - P.x, f.p.z - P.z) < 400) out.push({ key: 'rf' + f.id, kind: 'foe', icon: '✕', text: 'OPERA soldier', sub: '', x: f.p.x, z: f.p.z, y: f.p.y + 2.2, small: true });
   // documents in the region (shown once you're in the place where they are)
   for (const dc of WAR.docs || []) if (pl && Math.hypot(pl.p.x - dc.x, pl.p.z - dc.z) < 450) out.push({ key: 'doc' + dc.id, kind: 'mission', icon: '✉', text: `Documents · ${dc.n}`, sub: 'Intel on a hidden mission · walk over them', x: dc.x, z: dc.z });
   // side missions, nearest first
@@ -737,7 +786,7 @@ export function keepSnapshot(snap) {
 // the host's game, for each player who joined: what they need to see of the war
 const packObj = o => ({ key: o.key, kind: o.kind, icon: o.icon, text: o.text, sub: o.sub, x: Math.round(o.x), z: Math.round(o.z), y: o.y != null ? Math.round(o.y * 10) / 10 : undefined, prog: Math.round((o.prog || 0) * 100) / 100, small: o.small || undefined });
 export function warFor(a, full) {
-  const m = { o: objectives(a).slice(0, 12).map(packObj), b: Math.round(WAR.bank), mat: Math.round(WAR.stock.mat), ord: WAR.order, ld: WNET.leader?.() || '' };
+  const m = { o: objectives(a).slice(0, 24).map(packObj), sp: supportState(), b: Math.round(WAR.bank), mat: Math.round(WAR.stock.mat), ord: WAR.order, ld: WNET.leader?.() || '' };
   if (full) {
     m.n = WAR.nodes.map(n => [n.id, n.own, Math.round(n.g), n.hold > 0 ? 1 : 0]);
     m.g = WAR.groups.map(g => [g.id, g.side || 'E', Math.round(g.x), Math.round(g.z), Math.round(g.n), g.to]);
@@ -766,6 +815,7 @@ export function applyWar(m) {
   if (Array.isArray(m.mi)) WAR.missions = m.mi.map(([id, type, x, z, text]) => ({ id, type, x, z, text: String(text || ''), done: false, node: { n: '' } }));
   if (m.st) Object.assign(WAR.stock, m.st);
   if (typeof m.it === 'number') WAR.intelT = m.it;
+  if (m.sp && typeof m.sp.pts === 'number') WAR.cSup = m.sp;
   if (Array.isArray(m.bl)) syncBuilt(m.bl);
 }
 export function clientWarTick(dt) {

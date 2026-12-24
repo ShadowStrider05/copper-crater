@@ -31,7 +31,7 @@ import { rearmPulse } from './supplies.js';
 import { EYES } from './rangermodel.js';
 import { toggleMap, updateMap, mapOpen, initMapUI } from './bigmap.js';
 import { tickAI, indexFoliage, aiCfg, clearIntel } from './ai.js';
-import { CAMP, newestSave as campSave, fetchPublicWar, WNET as CWNET, objectives as campObjectives, cycleTrack, giveOrder, setUseHeld, moneyLine, ORDER_NAMES, spawnChoices as campSpawns, callJeep as campJeep, callOsprey as campOsprey } from './campaign.js';
+import { SUPPORT, SUP_KEYS, callSupport, supportState, CAMP, newestSave as campSave, fetchPublicWar, WNET as CWNET, objectives as campObjectives, cycleTrack, giveOrder, setUseHeld, moneyLine, ORDER_NAMES, spawnChoices as campSpawns, callJeep as campJeep, callOsprey as campOsprey } from './campaign.js';
 import { BM, PIECES, PIECE_KEYS, setBuildMode, buildPreview, buildPlace, aimPoint, repairInfo } from './build.js';
 import { GAME, initModes, startRange, startCamp, startCampFrom, startTDM, startFront, startOpsMode, opsCommander, refreshCommanders, lobbyLeader, castVote, placeRally, spawnOptions, teamLives, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
 import { rideCall, opsView, setUsing, drawOps, OTYPES, R_USE, R_HOLD, T as OPT, DIFFS, LIVES, BUDGETS } from './ops.js';
@@ -201,7 +201,7 @@ const FOOT_ACTIONS = [
   ['frag', 'Frag grenade', ['KeyG']], ['smoke', 'Smoke grenade', ['KeyH']], ['bandage', 'Bandage', ['KeyX']], ['medkit', 'Medkit', ['KeyV']], ['plate', 'Armor plate', ['Digit4']],
   ['use', 'Revive · use supplies · get in a vehicle · give up when downed', ['KeyF']], ['rally', 'Place a spawn point (squad leader)', ['KeyT']], ['board', 'Scoreboard', ['Tab']], ['map', 'Map', ['KeyM']],
   ['binos', 'Binoculars (click to range)', ['KeyN']],
-  ['command', 'Command map · objectives, orders, respawn (Operations)', ['KeyJ']],
+  ['command', 'Command map · objectives, orders, respawn (Operations) · rebel support (Campaign)', ['KeyJ']],
   ['drag', 'Drag a downed teammate (press again to let go)', ['KeyY']],
   ['radio', 'Radio: call riders into your 4x4 · everyone out · ask for a pickup (Campaign: a 4x4 comes for you)', ['KeyK']],
   ['osprey', 'Call the Osprey to pick you up (Operations and Campaign)', ['KeyO']],
@@ -1686,6 +1686,15 @@ function frameBody(now) {
   if ((playing || NET.role || opsScreenOpen() || mapOpen()) && GAME.state === 'play') {
     if (playing) updateBinos(dt, { binos: KP('binos') }); else BINO.on = P.binos = false;
     campBuild();
+    // rebel support (Campaign): the panel opens and closes, and while it is open 1 to 4 make the calls
+    if (GAME.mode === 'camp' && KP('command')) { SUPP.open = !SUPP.open; sfx('ui'); supportPanel(); }
+    if (SUPP.open && GAME.mode === 'camp') {
+      const pick = [['slot1'], ['slot2'], ['slot3'], ['plate']].findIndex(([k]) => KP(k));
+      for (const k of ['slot1', 'slot2', 'slot3', 'plate']) for (const c of KB[k]) pressed.delete(c);
+      if (pick >= 0) { const k = SUP_KEYS[pick], at = aimGround(); SUPP.open = false; if (isClient()) netOps({ a: 'support', k, x: at.x, z: at.z }); else msg(callSupport(ME, k, at.x, at.z) || '', 5); }
+      if ((SUPP.t -= dt) <= 0) supportPanel();
+    } else if (SUPP.open) SUPP.open = false;
+    if (!SUPP.open && $('supp')?.style.display === 'block') supportPanel();
     const inp = {
       f: K('fwd'), b: K('back'), l: K('left'), r: K('right'),
       sprint: K('sprint'), walk: K('walk'),
@@ -1925,6 +1934,26 @@ async function joinByCode() {
 }
 $('campJoin').onclick = () => { sfx('ui'); joinByCode(); };
 $('campCode').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); joinByCode(); } };
+// ---- rebel support panel (Campaign, J)
+const SUPP = { open: false, t: 0 };
+function supportPanel() {
+  let el = $('supp');
+  if (!el) { el = document.createElement('div'); el.id = 'supp'; el.style.cssText = 'position:fixed;left:50%;bottom:120px;transform:translateX(-50%);background:rgba(18,13,9,.88);border:1px solid #b8683a;border-radius:8px;padding:10px 14px;color:#eadfca;font:500 15px Barlow,sans-serif;z-index:30;min-width:360px;pointer-events:none'; document.body.appendChild(el); }
+  SUPP.t = 0.25;
+  if (!SUPP.open) { el.style.display = 'none'; return; }
+  const st = isClient() ? (GAME.war?.cSup || { pts: 0, cd: {} }) : supportState();
+  el.innerHTML = `<div style="font:700 14px 'Barlow Condensed',sans-serif;letter-spacing:.14em;color:#e8a878">REBEL SUPPORT · ${st.pts} point${st.pts === 1 ? '' : 's'}</div>` + SUP_KEYS.map((k, i) => {
+    const S = SUPPORT[k], cd = st.cd?.[k] || 0, ok = !cd && st.pts >= S.cost;
+    return `<div style="margin-top:6px;opacity:${ok ? 1 : 0.5}"><b>${i < 3 ? kn('slot' + (i + 1)) : kn('plate')}</b> ${S.n} · ${S.cost} pt${S.cost > 1 ? 's' : ''}${cd ? ` · ready in ${cd} s` : ''}<br><small style="color:#bfae90">${S.d}</small></div>`;
+  }).join('') + `<div style="margin-top:8px;color:#bfae90;font-size:13px">Free places and prisoners for more points · ${kn('command')} closes</div>`;
+  el.style.display = 'block';
+}
+// the ground where you're looking (up to 900 m), for calls made "where you're looking"
+function aimGround() {
+  const d = new THREE.Vector3(); camera.getWorldDirection(d); const o = camera.position;
+  for (let t = 4; t < 900; t += 4) { const x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t; if (y <= heightAt(x, z)) return { x, z }; }
+  return { x: o.x + d.x * 300, z: o.z + d.z * 300 };
+}
 function netOff() { if (isClient()) leave(); closeLobby(); showLobby(null); stopHosting(); }
 
 // ---------- the pre-match lobby
