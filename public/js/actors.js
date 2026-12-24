@@ -86,6 +86,9 @@ const newPlates = () => ({ front: 1, back: 1, left: 1, right: 1 });
 export const BODY_PARTS = ['head', 'chest', 'belly', 'armL', 'armR', 'legL', 'legR'];
 const PART_MAX = { head: 35, chest: 85, belly: 70, armL: 60, armR: 60, legL: 65, legR: 65 };
 const newParts = () => Object.fromEntries(BODY_PARTS.map(k => [k, 0]));
+// what a whole match did to a soldier, for the squad photo after it (the host keeps it; joiners get it at the end):
+// damage each part took (1 = enough to wreck it once), limbs blown off, and deaths. Cleared when a match starts.
+export function wearOf(a) { return a.wear ||= { d: {}, lost: {}, deaths: 0 }; }
 function sideOfHit(a, info) {
   if (info.x === undefined) return Math.random() < 0.5 ? 'L' : 'R';
   const rx = Math.cos(a.p.yaw), rz = -Math.sin(a.p.yaw);
@@ -174,7 +177,7 @@ export function damage(a, info) {
     if (a.plates) a.armor = PLATE_AREAS.reduce((s, k) => s + a.plates[k], 0) / 4 * 100;
   } else if (zone === 'leg') { dmg *= 0.75; a.legHurt = 1; }
   a.hp -= dmg;
-  { const pk = zone === 'arm' || zone === 'leg' ? zone + sideOfHit(a, info) : zone; if (a.parts && pk in a.parts) { a.parts[pk] = Math.min(1, a.parts[pk] + dmg / PART_MAX[pk]); a.partHit[pk] = 1; } }
+  { const pk = zone === 'arm' || zone === 'leg' ? zone + sideOfHit(a, info) : zone; if (a.parts && pk in a.parts) { a.parts[pk] = Math.min(1, a.parts[pk] + dmg / PART_MAX[pk]); a.partHit[pk] = 1; } if (pk in PART_MAX) { const w = wearOf(a); w.d[pk] = (w.d[pk] || 0) + dmg / PART_MAX[pk]; } }
   a.bleed += dmg * 0.014 + (dmg > 32 ? 0.6 : 0);
   a.lastAttacker = info.attacker || a.lastAttacker; a.lastHitBy = info;
   if (info.attacker && info.attacker !== a) (a.dmgBy ||= new Map()).set(info.attacker, performance.now()); // for assists
@@ -220,7 +223,7 @@ function down(a, info) {
 export function kill(a, info = a.lastHitBy || {}, head = false) {
   if (!a.alive) return;
   if (NETF.client) { if (a.isPlayer) hooks.onNetGiveUp?.(); return; }
-  a.alive = false; a.downed = 0; a.deadT = 0; a.hp = 0; a.action = null; a.deaths++; a.stab = false; releaseDrag(a);
+  a.alive = false; a.downed = 0; a.deadT = 0; a.hp = 0; a.action = null; a.deaths++; wearOf(a).deaths++; a.stab = false; releaseDrag(a);
   a.anim.fall = 0.001; a.anim.fallDir = Math.random() < 0.5 ? 1 : -1;
   if (info.dir) { const fwdx = -Math.sin(a.p.yaw), fwdz = -Math.cos(a.p.yaw); a.anim.fallDir = (info.dir.x * fwdx + info.dir.z * fwdz) > 0 ? 1 : -1; }
   for (let k = 0; k < 3; k++) bloodDrop(a.p.x, a.p.z, 0.5);
@@ -272,6 +275,7 @@ export function sever(a, part, dir) {
   const b = a.body, i = part.endsWith('L') ? 0 : 1;
   const g = part === 'head' ? b.head : part.startsWith('leg') ? b.legs[i].thigh : part.startsWith('shin') ? b.legs[i].knee : b.arms[i].sh;
   if (!g.visible || !b.root.parent) return;
+  wearOf(a).lost[part] = 1;
   b.root.updateMatrixWorld(true);
   const piece = soldierPiece(g); piece.visible = true;
   g.matrixWorld.decompose(piece.position, piece.quaternion, piece.scale);

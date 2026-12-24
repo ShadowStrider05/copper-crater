@@ -34,10 +34,11 @@ import { updateDestruct } from './destruct.js';
 import { SOPT } from './structs.js';
 import { initAudio, sfx, setVolume, setListener, startAmbience, setMicStyle, setEars, swapSamples } from './audio.js';
 import { updateCrowd, initCrowd } from './crowd.js';
-import { NET, LOBBY_SIZES, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh, netVote, openLobby, closeLobby, lobbyState, lobbyHost, lobbySet, lobbyRemap, lobbyPlan, lobbyLaunch, lobbyListed, lobbyRename, netDrag, opsAct, netOps, myNetId, netActor, netUpdating } from './netgame.js';
+import { NET, LOBBY_SIZES, initNet, netTick, startHosting, stopHosting, rehost, joinMatch, leave, isClient, cleanName, netVeh, netVote, openLobby, closeLobby, lobbyState, lobbyHost, lobbySet, lobbyRemap, lobbyPlan, lobbyLaunch, lobbyListed, lobbyRename, netDrag, opsAct, netOps, myNetId, netActor, netUpdating, netWear } from './netgame.js';
 import { onlineAvailable, listMatches, PROTO } from './net.js';
 import { UPD, BUILD, live, newer, initUpdates, startChecks, checkUpdate, readyToSwitch, switchTo } from './update.js';
 import { loadBrain, learnInfo } from './learn.js';
+import { squadPhoto, lobbyLineup, renderLobbyLineup, lobbyLabels, teamCss } from './lineup.js';
 import { RANKS, XP, MODE_XP, lengthMul, getProgress, addXP, onProgress, isUnlocked, rankFor, lockedIn, campaignKit, catalog } from './progress.js';
 
 const $ = id => document.getElementById(id);
@@ -589,6 +590,7 @@ function renderArmory() {
 const M = { on: false };
 function beginMatch() {
   if ($('aar')) $('aar').style.display = 'none';
+  for (const a of actors) a.wear = null; // what this match does to each soldier (the host's count is sent at the end)
   Object.assign(M, { on: true, mode: GAME.mode, t0: performance.now(), mins: 0, k: ME.kills | 0, s: ME.score | 0, d: ME.deaths | 0, as: ME.assists | 0, heads: 0, xp: {}, start: getProgress(), unl: new Set(catalog().flatMap(g => g.items).filter(x => isUnlocked(x.id)).map(x => x.id)), done: false, kills: 0, deaths: 0, assists: 0 });
 }
 function gain(src, n) { n = Math.round((n || 0) * (MODE_XP[M.mode] ?? 1)); if (n <= 0) return; M.xp[src] = (M.xp[src] || 0) + n; addXP(n, src); }
@@ -621,7 +623,32 @@ function endMatch(left = false) {
   gain('Match finished', XP.finish * len); if (won) gain('Win', XP.win * len);
   M.won = won; renderAAR();
 }
-{ let was = GAME.state; setInterval(() => { if (GAME.state === 'end' && was !== 'end') endMatch(false); was = GAME.state; }, 500); }
+{ let was = GAME.state; setInterval(() => { if (GAME.state === 'end' && was !== 'end') { sendWear(); endMatch(false); } was = GAME.state; }, 500); }
+// the host tells everyone what the match did to each soldier: damage per body part, lost limbs, deaths
+function sendWear() {
+  if (NET.role !== 'host') return;
+  const r2 = v => Math.round(v * 100) / 100;
+  try { netWear(actors.filter(a => a.wear).map(a => [a.id, Object.fromEntries(Object.entries(a.wear.d).map(([k, v]) => [k, r2(v)])), a.wear.lost, a.wear.deaths])); } catch (e) { reportOnce('squad photo data', e); }
+}
+// the squad for the photo: you in the middle, the other players on your side, then the soldiers who scored most
+function squadMembers(worn) {
+  if (!ME) return [];
+  const side = actors.filter(a => a !== ME && a.team === ME.team && a.body).sort((a, b) => (!!a.ai - !!b.ai) || (b.score | 0) - (a.score | 0)).slice(0, 6);
+  const list = side.slice(); list.splice(Math.floor(side.length / 2), 0, ME);
+  const none = { d: {}, lost: {}, deaths: 0 };
+  return list.map(a => ({ name: a === ME ? (S.pname || ME.name || 'You') : a.name || '', team: a.team, skin: a.skin | 0, gun: a.loadout?.primary, att: a.loadout?.att, wear: worn ? a.wear || none : null }));
+}
+function drawPhotos() {
+  const box = $('aarPhotos'); if (!box || !ME) return;
+  try {
+    const mem = squadMembers(true), cap = `${TEAMS[ME.team]?.name || 'The squad'}, ${MAP.name}`, w = 760, h = 360;
+    const before = squadPhoto(renderer, mem.map(m => ({ ...m, wear: null })), false, { w, h, caption: cap + ' · before' });
+    const after = squadPhoto(renderer, mem, true, { w, h, caption: cap + ' · after' });
+    before.className = 'ph'; after.className = 'ph';
+    box.querySelector('.phB').replaceChildren(before); box.querySelector('.phA').replaceChildren(after);
+    box.style.display = '';
+  } catch (e) { reportOnce('squad photo', e); box.style.display = 'none'; }
+}
 function renderAAR() {
   const box = $('aar'); if (!box) return;
   const p = getProgress(), s0 = M.start, total = Object.values(M.xp).reduce((a, b) => a + b, 0);
@@ -629,7 +656,8 @@ function renderAAR() {
   const ups = p.rank - s0.rank;
   const mins = Math.max(1, Math.round((performance.now() - M.t0) / 60000));
   box.innerHTML = `<div class="aarIn">
-    <div class="aarHead"><span class="rk big">${esc(p.short)}</span><div style="flex:1;min-width:0">
+    <div id="aarPhotos" style="display:none"><div class="phB"></div><div class="phA"></div></div>
+    <div class="aarStats"><div class="aarHead"><span class="rk big">${esc(p.short)}</span><div style="flex:1;min-width:0">
       <div class="aarK">After action report · ${esc(MODE_NAMES[M.mode] || 'Match')} · ${esc(MAP.name)} · ${mins} min${M.won ? ' · victory' : ''}${(MODE_XP[M.mode] ?? 1) !== 1 ? ` · XP x${MODE_XP[M.mode]}` : ''}</div>
       <h3>${ups > 0 ? `Promoted to ${esc(p.rankName)}` : esc(p.rankName)}</h3>
       <div class="aarBar"><i class="old" style="width:${ups > 0 ? 0 : Math.round(s0.frac * 100)}%"></i><i class="new" style="width:0" data-w="${Math.round(p.frac * 100)}"></i></div>
@@ -641,11 +669,13 @@ function renderAAR() {
       <div><h4>${newly.length ? 'Unlocked for the campaign' : 'Next unlock'}</h4>${newly.length ? newly.map(x => `<p class="aarU">${esc(x.label)}</p>`).join('')
         : (() => { const nx = catalog().flatMap(g => g.items).filter(x => !isUnlocked(x.id)).sort((a, b) => a.rank - b.rank)[0]; return nx ? `<p class="aarU dim">${esc(nx.label)} at ${esc(RANKS[nx.rank].name)}</p>` : '<p class="note">Everything is unlocked.</p>'; })()}</div>
     </div>
-    <div id="aarExtra"></div>
+    </div>
   </div>`;
   box.style.display = 'block';
-  requestAnimationFrame(() => requestAnimationFrame(() => { const i = box.querySelector('.aarBar .new'); if (i) i.style.width = i.dataset.w + '%'; }));
-  if (ups > 0) sfx('win');
+  // the sequence: the squad's photos first, then your numbers
+  box.classList.remove('stats'); drawPhotos();
+  clearTimeout(renderAAR.t); renderAAR.t = setTimeout(() => box.classList.add('stats'), $('aarPhotos')?.style.display === 'none' ? 0 : 4500);
+  setTimeout(() => { const i = box.querySelector('.aarBar .new'); if (i) i.style.width = i.dataset.w + '%'; if (ups > 0) sfx('win'); }, box.classList.contains('stats') ? 60 : 4700);
 }
 
 // ---------- HUD
@@ -1482,11 +1512,42 @@ function spectate(dt) {
 }
 const PLAYXZ = 5200; // (the 20 km map lets the spectator camera go wider: see spectate)
 let opsUseOn = false;
+// ---------- the pre-match area: the squad lined up behind the lobby, idling (lineup.js)
+function lineupMembers() {
+  const L = lobbyView, side = t => t === 'B' ? 'B' : t === 'A' ? 'A' : (ME?.team || 'A');
+  if (L) {
+    const me = L.m.find(x => x.id === L.you), mine = side(me?.team);
+    const list = L.m.map(x => ({ name: x.name || 'Player', team: side(x.team), skin: [...String(x.name || x.id)].reduce((n, c) => n + c.charCodeAt(0), 0) % 5, gun: x.id === L.you ? LO.primary : x.lo?.primary, att: x.id === L.you ? LO.att : x.lo?.att }))
+      .sort((a, b) => (a.team !== mine) - (b.team !== mine)).slice(0, 10);
+    if (L.s?.bots) for (let i = 0; list.length < 4; i++) list.push({ name: '', team: mine, skin: (i * 3 + 1) % 5 });
+    return list;
+  }
+  return squadMembers(false); // waiting for the host after a match: the squad from that match, cleaned up
+}
+let lineupKey = '', lineupOn = false;
+function drawLineup(dt) {
+  const waiting = started && isClient() && GAME.state === 'end' && $('board').style.display === 'none';
+  const want = menu.style.display !== 'none' && (!!lobbyView || waiting) && S.lineup !== false;
+  if (want !== lineupOn) { lineupOn = want; menu.classList.toggle('lineup', want); if (!want) $('lineLabels').innerHTML = ''; }
+  if (!want) return false;
+  try {
+    const mem = lineupMembers(), key = JSON.stringify(mem.map(m => [m.name, m.team, m.gun]));
+    if (key !== lineupKey) { lineupKey = key; lobbyLineup(mem); }
+    const w = renderer.domElement.clientWidth || innerWidth, h = renderer.domElement.clientHeight || innerHeight;
+    const panel = innerWidth > 900 ? Math.min(640, innerWidth * 0.46) / innerWidth : 0;
+    if (!renderLobbyLineup(renderer, dt, w, h, panel)) return false;
+    if ((drawLineup.t = (drawLineup.t || 0) - dt) <= 0) {
+      drawLineup.t = 0.25;
+      $('lineLabels').innerHTML = lobbyLabels(innerWidth, innerHeight).filter(l => l.name).map(l => `<span style="left:${l.x.toFixed(0)}px;top:${(l.y + 8).toFixed(0)}px;border-color:${teamCss(l.team)}">${esc(l.name)}</span>`).join('');
+    }
+    return true;
+  } catch (e) { reportOnce('lobby lineup', e); S.lineup = false; return false; }
+}
 function frameBody(now) {
   const t0 = performance.now();
   if (now - last > 60 && last) { perf.long++; perf.longMax = Math.max(perf.longMax, now - last); }
   const dt = Math.min(0.05, (now - last) / 1000); last = now; time += dt;
-  if (mapLoading) { netTick(dt); renderer.clear(); renderer.render(scene, camera); return; } // a new map is being made: only keep the connection going
+  if (mapLoading) { netTick(dt); renderer.clear(); if (!drawLineup(dt)) renderer.render(scene, camera); return; } // a new map is being made: only keep the connection going
   wind.value = time;
   // online, the match keeps running while the menu is open: other people are still playing
   if ((playing || NET.role || opsScreenOpen() || mapOpen()) && GAME.state === 'play') {
@@ -1608,6 +1669,7 @@ function frameBody(now) {
   if (STREAM) { setFoci(streamFoci()); updateStream(dt); updateStreamWorld(camera.position.x, camera.position.z, dt); }
   }
   renderer.info.reset(); renderer.clear();
+  if (drawLineup(dt)) return;
   renderWorld(renderer, scene, camera, ME);
   renderer.clearDepth();
   if (!scoped(ME) && ME.alive && !ME.veh && !ME.jet && !P.ob?.gun) renderer.render(gunScene, gunCam);
@@ -1698,6 +1760,7 @@ const netUI = {
   resupplied: m => truckGave(m.give, m.gear),
   exited: () => equip(ME, ME.cur || 0),
   left: why => { started = false; hudMode(); pause(); netUI.status(why); msg(why, 4); refreshList(); },
+  wear: () => { if ($('aar')?.style.display === 'block') drawPhotos(); },
 };
 function netOff() { if (isClient()) leave(); closeLobby(); showLobby(null); stopHosting(); }
 
