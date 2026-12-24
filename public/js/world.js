@@ -129,7 +129,7 @@ export function groundColor(x, z, h, ny, out) {
   const road = roadDist(x, z); if (road < 2) out.lerp(COL.road, Math.min(1, (2 - road) / 2.5) * 0.85);
   if (onLane(x, z, 3)) out.copy(COL.gravel);
   if (MAPID === 'delta' && h < 5.5 && h > WATER + 0.3) out.lerp(COL.reed, Math.min(1, (5.5 - h) / 3) * 0.55 * (0.6 + 0.4 * n1));
-  const snow = MAPID === 'pass' ? 150 : MAPID === 'delta' ? 999 : HUGE ? 400 : 110; if (h > snow) out.lerp(COL.snow, Math.min(1, (h - snow) / 40) * 0.85);
+  const snow = MAPID === 'pass' ? 330 : MAPID === 'delta' ? 999 : HUGE ? 400 : 110; if (h > snow) out.lerp(COL.snow, Math.min(1, (h - snow) / 40) * 0.85);
   // pavement (Calder Basin): the ground under streets, squares and buildings is grey, not grass
   const pv = h > WATER + 0.5 ? paved(x, z) : 0; if (pv) out.copy(pv === 1 || pv === 5 ? COL.asph : COL.gravel);
   return out;
@@ -139,14 +139,36 @@ export function groundColor(x, z, h, ny, out) {
 const CH = 64;
 // everything built for the current map hangs off one group, so a new map can replace it cleanly
 const WG = new THREE.Group(); scene.add(WG);
-const terrainMat = detailize(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, flatShading: true }), KIND.land);
+// smooth: the slopes are shaded from the land's own normals, not facet by facet. Steep ground breaks into bare grey rock,
+// layered and broken up, at every distance (cliffs and crags read from far off, not only up close)
+const terrainMat = (() => {
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
+  m.onBeforeCompile = sh => {
+    sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', `{
+      vec3 rWN = normalize((vec4(vNormal, 0.) * viewMatrix).xyz);
+      vec2 rq = ccWP.xz;
+      float rn1 = ccVN(rq * 0.018), rn2 = ccVN(rq * 0.11 + ccWP.y * 0.05);
+      float rk = smoothstep(0.2, 0.36, 1. - rWN.y + (rn1 - 0.5) * 0.16);
+      float strata = 0.9 + 0.1 * sin(ccWP.y * 0.41 + rn1 * 11. + rn2 * 2.5) * ccVN(rq * 0.006 + 3.);
+      vec3 rockC = vec3(0.2, 0.192, 0.175) * strata * (0.8 + 0.4 * rn2);
+      rockC *= mix(0.75, 1.1, smoothstep(0.35, 0.8, rWN.y + 0.4)); // undersides of the crags darker
+      diffuseColor.rgb = mix(diffuseColor.rgb, rockC, rk * 0.92);
+    }
+    #include <normal_fragment_begin>`);
+    sh.fragmentShader = 'float ccVH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\nfloat ccVN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(ccVH(i), ccVH(i + vec2(1., 0.)), f.x), mix(ccVH(i + vec2(0., 1.)), ccVH(i + vec2(1., 1.)), f.x), f.y); }\n' + sh.fragmentShader;
+  };
+  return detailize(m, KIND.land);
+})();
 const tchunks = [];
 let COLS = null;
 function chunkGeo(ci, cj, st) {
   const i0 = ci * CH, j0 = cj * CH, i1 = Math.min(i0 + CH, NX - 1), j1 = Math.min(j0 + CH, NZ - 1);
   const nx = Math.floor((i1 - i0) / st) + 1, nz = Math.floor((j1 - j0) / st) + 1;
-  const pos = [], col = [], idx = [];
-  const v = (i, j, drop) => { const k = i + j * NX; pos.push(X0 + i * STEP, H[k] - drop, Z0 + j * STEP); col.push(COLS[k * 3] / 255, COLS[k * 3 + 1] / 255, COLS[k * 3 + 2] / 255); return pos.length / 3 - 1; };
+  const pos = [], col = [], idx = [], nor = [];
+  // normals from the heights either side (at this level's own spacing, so far land isn't busier than it's drawn)
+  const hh = (i, j) => H[Math.min(NX - 1, Math.max(0, i)) + Math.min(NZ - 1, Math.max(0, j)) * NX];
+  const v = (i, j, drop) => { const k = i + j * NX; pos.push(X0 + i * STEP, H[k] - drop, Z0 + j * STEP); col.push(COLS[k * 3] / 255, COLS[k * 3 + 1] / 255, COLS[k * 3 + 2] / 255);
+    const hx = (hh(i + st, j) - hh(i - st, j)) / (2 * st * STEP), hz = (hh(i, j + st) - hh(i, j - st)) / (2 * st * STEP), l = Math.hypot(hx, 1, hz); nor.push(-hx / l, 1 / l, -hz / l); return pos.length / 3 - 1; };
   const gi = (a, b) => Math.min(i0 + a * st, i1), gj = (a, b) => Math.min(j0 + b * st, j1);
   for (let b = 0; b < nz; b++) for (let a = 0; a < nx; a++) v(gi(a, b), gj(a, b), 0);
   for (let b = 0; b < nz - 1; b++) for (let a = 0; a < nx - 1; a++) { const p = a + b * nx, q = p + 1, r = p + nx, s = r + 1; idx.push(p, r, q, q, r, s); }
@@ -158,7 +180,7 @@ function chunkGeo(ci, cj, st) {
   edge(top); edge(bot); edge(lef); edge(rig);
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  g.setIndex(idx); g.computeVertexNormals(); g.computeBoundingSphere();
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setIndex(idx); g.computeBoundingSphere();
   return g;
 }
 // the ground colours of the whole map, a byte per channel (kept ready-made by the launcher, see mapcache.js)

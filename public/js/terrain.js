@@ -198,13 +198,21 @@ function baseHeight(x, z) {
   let h = 14 + fbm(x * 0.0032, z * 0.0032, 5) * 30 + fbm(x * 0.0009 + 9, z * 0.0009 - 4, 3) * 34;
   h += Math.pow(1 - Math.abs(fbm(x * 0.0018 - 3, z * 0.0018 + 7, 3)), 3) * 20;
   const ex = Math.abs(x) - (PLAYX + 60), ez = Math.abs(z) - (PLAYZ + 60);
-  h += smooth(-40, 260, Math.max(ex, ez)) * (120 + fbm(x * 0.005, z * 0.005, 3) * 50);
+  h += smooth(-40, 260, Math.max(ex, ez)) * (120 + fbm(x * 0.005, z * 0.005, 3) * 50) + crags(x, z, smooth(60, 700, Math.max(ex, ez))) * 0.8;
   const cr = Math.hypot(x - CRATER.x, z - CRATER.z);
   h += 28 * Math.exp(-Math.pow(cr / (CRATER.r * 1.8), 2));
   // radio hill rises above its surroundings
   const p2 = SITES.points[1], rh = Math.hypot(x - p2.x, z - p2.z);
   h += 26 * Math.exp(-Math.pow(rh / 260, 2));
   return Math.max(h, 2.5);
+}
+// the mountains round the edge of a map, past where you can go: sharp ridges and peaks with steep faces (ridged noise,
+// sharpened), rising further out. k: how far into the mountains (0 to 1)
+export function crags(x, z, k) {
+  if (k <= 0) return 0;
+  let r = 0, a = 1, f = 0.0021;
+  for (let o = 0; o < 4; o++) { const n = 1 - Math.abs(fbm(x * f + o * 17.3, z * f - o * 9.1, 2)); r += Math.pow(n, 2.6) * a; a *= 0.48; f *= 2.1; }
+  return k * (60 + r * 260);
 }
 function edge(x, z) { const ex = Math.abs(x) - (PLAYX + 60), ez = Math.abs(z) - (PLAYZ + 60); return smooth(-40, 260, Math.max(ex, ez)); }
 function passHeight(x, z) {
@@ -214,7 +222,7 @@ function passHeight(x, z) {
   h += Math.pow(1 - Math.abs(fbm(x * 0.0022 + 5, z * 0.0022 - 2, 4)), 2.5) * 60;
   h = floor + (h - floor) * smooth(40, 420, dv) + fbm(x * 0.01, z * 0.01, 2) * 3;
   const av = SITES.points[1], ra = Math.hypot(x - av.x, z - av.z); h += 22 * Math.exp(-Math.pow(ra / 200, 2));
-  h += edge(x, z) * (150 + fbm(x * 0.005, z * 0.005, 3) * 60);
+  h += edge(x, z) * (150 + fbm(x * 0.005, z * 0.005, 3) * 60) + crags(x, z, smooth(60, 700, Math.max(Math.abs(x) - PLAYX, Math.abs(z) - PLAYZ)));
   return Math.max(h, 2.5);
 }
 function coastHeight(x, z) {

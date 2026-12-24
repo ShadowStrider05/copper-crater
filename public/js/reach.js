@@ -3,7 +3,7 @@
 // the shape of the land, three rivers running west to the sea, lakes, the cities, towns and villages with what each
 // one supplies, the airfields and bases, and the road network joining them. The game streams the land and what
 // stands on it in tiles around the players (stream.js); this file only answers "what is here".
-import { fbm, smooth, rng } from './terrain.js';
+import { fbm, smooth, rng, crags } from './terrain.js';
 
 export const HALF = 30000;          // the map runs from -HALF to +HALF on both axes
 export const EDGE = 29200;          // past this the land rises into mountains (or the sea in the west)
@@ -67,6 +67,7 @@ function landHeight(x, z) {
   // the world's edge: mountains on three sides
   const ex = Math.max(x - EDGE, Math.abs(z) - EDGE);
   h += smooth(-300, 900, ex) * (320 + fbm(x * 0.002, z * 0.002, 3) * 120);
+  h += crags(x * 0.55, z * 0.55, smooth(200, 1800, ex)) * 1.6; // sharp peaks and rock faces, past where the land can be played
   // the cities' floors
   for (const A of ANCHORS) {
     const d = Math.hypot(x - A.x, z - A.z); if (d > 4600) continue;

@@ -1,5 +1,5 @@
 // mist lying in the valleys: soft banks of low cloud sitting in the low ground some way off, as in the early morning or late
-// afternoon in the mountains. Only drawn at a distance (from about 400 m out), so you never fly into a flat card; they fade
+// afternoon in the mountains. Only drawn at a distance (from about 1 km out), so you never fly into a flat card; they fade
 // in and out as you move, and the haze softens them further off. Placed fresh round the camera every few seconds.
 import * as THREE from 'three';
 import { scene } from './world.js';
@@ -18,10 +18,10 @@ function place(x, z) {
   const gx = Math.round(x / G), gz = Math.round(z / G);
   for (let i = -R; i <= R; i++) for (let j = -R; j <= R; j++) {
     const X = (gx + i) * G + (hash(gx + i, gz + j) - 0.5) * G * 0.8, Z = (gz + j) * G + (hash(gz + j, gx + i + 7) - 0.5) * G * 0.8;
-    const d = Math.hypot(X - x, Z - z); if (d < 500 || d > 6000) continue;
+    const d = Math.hypot(X - x, Z - z); if (d < 1100 || d > 6500) continue;
     if (Math.abs(X) > PLAY + 3000 || Math.abs(Z) > PLAY + 3000) continue;
     const h = heightAt(X, Z), m = (heightAt(X + 350, Z) + heightAt(X - 350, Z) + heightAt(X, Z + 350) + heightAt(X, Z - 350)) / 4;
-    const deep = m - h; if (deep < 25) continue;
+    const deep = m - h; if (deep < 40) continue;
     spots.push({ X, Z, h, deep, k: hash(X * 0.01, Z * 0.01) });
   }
   spots.sort((a, b) => b.deep - a.deep);
@@ -38,13 +38,13 @@ export function updateMist(x, y, z, dt) {
       if (moved && s.userData.a > 0.02) { s.userData.want = 0; s.userData.next = p; continue; } // fade out before moving
       const sz = 260 + p.deep * 3 + p.k * 200;
       s.position.set(p.X, p.h + Math.min(60, p.deep * 0.35) + sz * 0.08, p.Z); s.scale.set(sz * 1.9, sz * 0.55, 1);
-      s.material.rotation = (p.k - 0.5) * 0.3; s.userData.want = 0.32 + p.k * 0.2; s.userData.next = null;
+      s.material.rotation = (p.k - 0.5) * 0.3; s.userData.want = 0.22 + p.k * 0.16; s.userData.next = null;
     }
   }
   for (const s of banks) {
     const u = s.userData, n = u.next;
-    if (n && u.a <= 0.02) { const sz = 260 + n.deep * 3 + n.k * 200; s.position.set(n.X, n.h + Math.min(60, n.deep * 0.35) + sz * 0.08, n.Z); s.scale.set(sz * 1.9, sz * 0.55, 1); u.want = 0.32 + n.k * 0.2; u.next = null; }
-    const d = Math.hypot(s.position.x - x, s.position.z - z), near = Math.min(1, Math.max(0, (d - 400) / 500)) * Math.min(1, Math.max(0, (6500 - d) / 800));
+    if (n && u.a <= 0.02) { const sz = 260 + n.deep * 3 + n.k * 200; s.position.set(n.X, n.h + Math.min(60, n.deep * 0.35) + sz * 0.08, n.Z); s.scale.set(sz * 1.9, sz * 0.55, 1); u.want = 0.22 + n.k * 0.16; u.next = null; }
+    const d = Math.hypot(s.position.x - x, s.position.z - z), near = Math.min(1, Math.max(0, (d - 900) / 700)) * Math.min(1, Math.max(0, (6500 - d) / 800));
     u.a += (u.want - u.a) * Math.min(1, dt * 0.6);
     s.material.opacity = u.a * near; s.visible = s.material.opacity > 0.01;
   }
