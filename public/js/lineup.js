@@ -186,14 +186,14 @@ function poseWorn(man, t) {
 // ---------------------------------------------------------------- the set: a sandbagged yard
 function makeSet(scene) {
   const set = new THREE.Group(); scene.add(set);
-  const ground = mesh(new THREE.PlaneGeometry(30, 20), MAT.ground, set); ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; ground.castShadow = false;
+  const ground = mesh(new THREE.PlaneGeometry(160, 90), MAT.ground, set); ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; ground.castShadow = false;
   const r = rnd(7);
-  for (let row = 0; row < 3; row++) for (let k = -16; k <= 16; k++) {
+  for (let row = 0; row < 3; row++) for (let k = -36; k <= 36; k++) {
     const bag = mesh(sph(0.36), MAT.sand, set, k * 0.58 + (row % 2) * 0.29 + (r() - 0.5) * 0.06, 0.16 + row * 0.25, 2.6 + (r() - 0.5) * 0.05);
     bag.scale.set(1, 0.42, 0.62); bag.rotation.y = (r() - 0.5) * 0.2; bag.receiveShadow = true;
   }
-  for (let k = -40; k <= 40; k++) { const p = mesh(box(0.2, 2.4 + r() * 0.3, 0.05), r() < 0.5 ? MAT.plank : MAT.wood, set, k * 0.205, 1.25, 3.1); p.rotation.z = (r() - 0.5) * 0.02; p.receiveShadow = true; p.castShadow = false; }
-  for (const y of [0.5, 2.1]) mesh(box(17, 0.12, 0.06), MAT.plank, set, 0, y, 3.05).castShadow = false;
+  for (let k = -100; k <= 100; k++) { const p = mesh(box(0.2, 2.4 + r() * 0.3, 0.05), r() < 0.5 ? MAT.plank : MAT.wood, set, k * 0.205, 1.25, 3.1); p.rotation.z = (r() - 0.5) * 0.02; p.receiveShadow = true; p.castShadow = false; }
+  for (const y of [0.5, 2.1]) mesh(box(42, 0.12, 0.06), MAT.plank, set, 0, y, 3.05).castShadow = false;
   scene.add(new THREE.HemisphereLight(0xd8d2c4, 0x4a4036, 0.9));
   const sun = new THREE.DirectionalLight(0xfff0d8, 2.2); sun.position.set(-4, 7, -6); sun.castShadow = true;
   sun.shadow.mapSize.set(1024, 1024); Object.assign(sun.shadow.camera, { left: -7, right: 7, top: 4, bottom: -2, near: 1, far: 25 }); sun.shadow.bias = -0.0005;
