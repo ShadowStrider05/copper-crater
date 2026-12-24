@@ -41,6 +41,8 @@ export function initModes(pl) {
       if (v.ai?.tac) { tacticResult(v, v.ai.tac, -1); v.ai.tac = null; }
     }
     if (k && k !== v && k.team !== v.team) { k.kills++; k.score += head ? 120 : 100; if (GAME.mode === 'tdm' && GAME.state === 'play') GAME.score[k.team]++; }
+    // assists: anyone else on the killer's side who hurt the victim in the last 15 seconds (+50 score each)
+    if (v.dmgBy && !NETF.client) { const now = performance.now(); for (const [a, t] of v.dmgBy) if (a !== k && a !== v && a.team !== v.team && now - t < 15000) { a.assists = (a.assists || 0) + 1; a.score += 50; if (a === player) GAME.onPlayerAssist?.(v); } v.dmgBy = null; }
     if (v === player) {
       const d = k ? Math.hypot(k.p.x - v.p.x, k.p.z - v.p.z) : 0;
       GAME.deathInfo = { by: k && k !== v ? k.name : null, team: k?.team, w, d, head };

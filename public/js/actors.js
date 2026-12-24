@@ -104,7 +104,7 @@ export function spawnActor(a, x, z, yaw) {
   if (!a.isPlayer && a.anim && a.anim.fall > 0 && a.body?.root.parent && a.body.root.visible) leaveBody(a);
   matchBody(a);
   const p = a.p; Object.assign(p, makePlayer(x, z, yaw));
-  Object.assign(a, { hp: 100, armor: 100, helmet: 1, helm: newHelm(), plates: newPlates(), parts: newParts(), partHit: {}, bleed: 0, legHurt: 0, armHurt: 0, alive: true, downed: 0, deadT: 0, supp: 0, action: null, spawnProt: 3, lastAttacker: null, reviveT: 0, revivedBy: null });
+  Object.assign(a, { hp: 100, armor: 100, helmet: 1, helm: newHelm(), plates: newPlates(), parts: newParts(), partHit: {}, bleed: 0, legHurt: 0, armHurt: 0, alive: true, downed: 0, deadT: 0, dmgBy: null, supp: 0, action: null, spawnProt: 3, lastAttacker: null, reviveT: 0, revivedBy: null });
   a.eq = { frag: 2, smoke: 1, bandage: 3, medkit: a.role === 'medic' ? 2 : 1, plate: 2 };
   a.ammo = a.weps.map(w => ({ mag: w.mag, reserve: w.reserve, chambered: true }));
   a.cur = 0;
@@ -177,6 +177,7 @@ export function damage(a, info) {
   { const pk = zone === 'arm' || zone === 'leg' ? zone + sideOfHit(a, info) : zone; if (a.parts && pk in a.parts) { a.parts[pk] = Math.min(1, a.parts[pk] + dmg / PART_MAX[pk]); a.partHit[pk] = 1; } }
   a.bleed += dmg * 0.014 + (dmg > 32 ? 0.6 : 0);
   a.lastAttacker = info.attacker || a.lastAttacker; a.lastHitBy = info;
+  if (info.attacker && info.attacker !== a) (a.dmgBy ||= new Map()).set(info.attacker, performance.now()); // for assists
   a.supp = Math.min(1, a.supp + 0.5);
   if (info.dir) { a.hitDir = { x: -info.dir.x, z: -info.dir.z, t: 1.2 }; if (zone !== 'head' || !head) bloodHit(info.x ?? a.p.x, info.y ?? a.p.y + 1.2, info.z ?? a.p.z, info.dir.x, info.dir.y, info.dir.z, dmg > 40 ? 1.5 : 1); }
   if (a.isPlayer) hooks.onHurtPlayer?.(a, info, dmg); else if (a.remote) hooks.onHurtRemote?.(a, info, dmg);

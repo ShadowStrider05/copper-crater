@@ -38,6 +38,7 @@ import { NET, LOBBY_SIZES, initNet, netTick, startHosting, stopHosting, rehost, 
 import { onlineAvailable, listMatches, PROTO } from './net.js';
 import { UPD, BUILD, live, newer, initUpdates, startChecks, checkUpdate, readyToSwitch, switchTo } from './update.js';
 import { loadBrain, learnInfo } from './learn.js';
+import { RANKS, XP, MODE_XP, lengthMul, getProgress, addXP, onProgress, isUnlocked, rankFor, lockedIn, campaignKit, catalog } from './progress.js';
 
 const $ = id => document.getElementById(id);
 const tick = () => new Promise(r => setTimeout(r, 0));
@@ -51,7 +52,7 @@ try { Object.assign(S, JSON.parse(localStorage.getItem('cc-settings') || '{}'));
 const saveS = () => { try { localStorage.setItem('cc-settings', JSON.stringify(S)); } catch {} };
 let LO = { primary: 'k7', att: {}, secondary: 'none', secAtt: {}, sidearm: 'p9', satt: {} };
 try { const l = JSON.parse(localStorage.getItem('cc-loadout') || 'null'); if (l && WEAPONS[l.primary]) LO = { ...LO, ...l }; } catch {}
-const saveLO = () => { try { localStorage.setItem('cc-loadout', JSON.stringify(LO)); } catch {} };
+const saveLO = () => { try { localStorage.setItem('cc-loadout', JSON.stringify(LO)); } catch {} if (typeof LOS !== 'undefined' && LOS) saveLOS(); };
 
 // ---------- renderer
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -287,69 +288,163 @@ $('bindReset').onclick = () => { resetKB(); saveKB(); listening = null; sfx('ui'
 renderBinds();
 
 // ---------- menus
+// The title screen (on top of the loading art) leads to the main menu: Play (one big Campaign button, then mode,
+// server and Create game, which opens the match setup), Loadouts, Armory, Settings and Controls, with your rank at the
+// top right. In a match, Esc shows the same menu with a pause panel instead of the play screen.
 const menu = $('menu');
 let started = false;
 let cargoMenu = null, cargoSeq = 0;
-function pause() { cargoMenu = null; playing = false; menu.style.display = 'grid'; keys.clear(); pressed.clear(); firePressed = mouseL = mouseR = false; $('resume').style.display = started ? '' : 'none'; $('mTitle').textContent = started ? 'Paused' : 'Copper Crater'; showTab('play'); }
+
+function pause() {
+  cargoMenu = null; playing = false; menu.style.display = 'grid'; keys.clear(); pressed.clear(); firePressed = mouseL = mouseR = false;
+  $('mTitle').textContent = started ? 'Paused' : 'Copper Crater';
+  playLayout(); showTab('play'); renderRank();
+}
+// which parts of the play screen show: the pause panel in a match, the lobby, or the home screen
+function playLayout() {
+  const inL = !!lobbyView;
+  $('pausePanel').style.display = started && !inL ? '' : 'none';
+  const waiting = started && !inL && isClient() && GAME.state === 'end';
+  $('resume').style.display = waiting ? 'none' : '';
+  $('pausePanel').querySelector('h3').textContent = waiting ? 'Waiting for the host' : 'Paused';
+  $('playHome').style.display = !started && !inL ? '' : 'none';
+  $('mBack').style.display = started || inL ? 'none' : '';
+  if (started) $('pauseInfo').textContent = waiting ? `${NET.hostName || 'The host'} is setting up the next match. You'll join it here when it starts.` : matchLine();
+}
+const matchLine = () => GAME.mode === 'camp' ? `Campaign · ${MAP.name}` : GAME.mode === 'range' ? `Firing range · ${MAP.name}` : `${MODE_NAMES[GAME.mode] || 'Match'} · ${MAP.name}${NET.role === 'client' ? ' · online' : NET.role === 'host' && S.listed ? ' · hosting online' : ''}`;
+const MODE_NAMES = { tdm: 'Team Deathmatch', front: 'Frontline', ops: 'Operations', range: 'Firing Range', camp: 'Campaign' };
 let warmed = false;
-function resume() { cargoMenu = null; menu.style.display = 'none'; playing = true; initAudio(); lock(); if (!warmed) { warmed = true; try { renderer.compile(scene, camera); } catch {} } last = performance.now(); $('board').style.display = 'none'; }
-function showTab(t) { if (t === 'play') lobbyLoadoutSync(); document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t)); document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'p-' + t)); if (t === 'loadout') renderLoadout(); if (listening || t === 'settings') { listening = null; renderBinds(); } }
+function resume() { cargoMenu = null; menu.style.display = 'none'; playing = true; initAudio(); lock(); if (!warmed) { warmed = true; try { renderer.compile(scene, camera); } catch {} } last = performance.now(); $('board').style.display = 'none'; if ($('aar')) $('aar').style.display = 'none'; }
+function showTab(t) {
+  if (t === 'play') lobbyLoadoutSync();
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
+  document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'p-' + t));
+  if (t === 'loadout') renderLoadout();
+  if (t === 'armory') renderArmory();
+  if (t === 'account') renderAccount();
+  if (listening || t === 'settings') { listening = null; renderBinds(); }
+}
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { sfx('ui'); showTab(b.dataset.t); });
 $('resume').onclick = resume;
+$('pauseLoad').onclick = () => { sfx('ui'); showTab('loadout'); };
+$('pauseSet').onclick = () => { sfx('ui'); showTab('settings'); };
+$('rankBtn').onclick = () => { sfx('ui'); showTab('account'); };
+$('mBack').onclick = () => { sfx('ui'); if (lobbyView) return; showTitle(); };
 // buildings break or not: the host's choice for the match (saved with the settings)
 $('destr').value = S.destr === false ? '0' : '1';
 $('destr').onchange = () => { S.destr = $('destr').value === '1'; saveS(); };
 const setDestr = on => { SOPT.on = on !== false; };
-$('goCamp').onclick = () => {
-  if (MAPID !== 'reach') { loadMap('reach', () => $('goCamp').onclick()); return; }
-  netOff(); setDestr(S.destr); applyLoadout(); startCamp(); started = true; equip(ME); hudMode(); resume();
-  msg(GAME.msg || `Campaign · ${MAP.name} · Fort Albion. Your war map is on M`, 6);
+
+// ---------- the title screen: Play, Settings, Specifications, Support, Quit Game
+const SUPPORT = 'support@wildhavengames.com';
+function showTitle() {
+  playing = false; menu.style.display = 'none';
+  const L = $('load'); L.style.display = 'grid'; L.classList.add('ready'); closePanel();
+  document.exitPointerLock?.(); setTimeout(() => $('go').focus(), 0);
+}
+function enterMenu(tab = 'play') {
+  initAudio(); $('load').style.display = 'none'; $('hud').style.display = 'block';
+  pause(); if (tab !== 'play') showTab(tab); setupOnline();
+}
+function openPanel(title, html) { $('tPanelH').textContent = title; $('tPanelB').innerHTML = html; $('tPanel').style.display = 'grid'; setTimeout(() => $('tPanelX').focus(), 0); }
+function closePanel() { $('tPanel').style.display = 'none'; }
+$('tPanelX').onclick = () => { sfx('ui'); closePanel(); $('go').focus(); };
+$('tPanel').addEventListener('keydown', e => { if (e.code === 'Escape') { closePanel(); $('go').focus(); } });
+$('tSettings').onclick = () => { sfx('ui'); enterMenu('settings'); };
+$('tSupport').onclick = () => {
+  sfx('ui');
+  openPanel('Support', `<p>Found a bug, lost progress, or need a hand? Email the WildHavenGames team and say what happened, what you were doing and which map and mode you were on. A screenshot helps.</p>
+    <div class="mail"><a href="mailto:${SUPPORT}?subject=${encodeURIComponent('Copper Crater support (build ' + BUILD + ')')}">${SUPPORT}</a><button class="ghost" id="tCopy">Copy address</button></div>
+    <p class="note">Your build is ${esc(BUILD)}${globalThis.WHG?.isLauncher ? ` · launcher ${esc(globalThis.WHG.launcherVersion || '')}` : ''}. Put it in your email so we can find the problem faster.</p>`);
+  $('tCopy').onclick = async () => { try { await navigator.clipboard.writeText(SUPPORT); $('tCopy').textContent = 'Copied'; } catch { $('tCopy').textContent = SUPPORT; } };
 };
-$('goRange').onclick = () => { netOff(); setDestr(S.destr); applyLoadout(); startRange(); started = true; equip(ME); hudMode(); resume(); msg(`${MAP.name} · firing range`, 2.5); };
-$('goTdm').onclick = () => {
+// Specifications: estimates until the game has been measured on real PCs; your own PC underneath where it can tell
+function thisPC() {
+  const pc = globalThis.WHG?.pc;
+  let gpu = pc?.gpu || '';
+  if (!gpu) { try { const gl = renderer.getContext(), x = gl.getExtension('WEBGL_debug_renderer_info'); gpu = x ? gl.getParameter(x.UNMASKED_RENDERER_WEBGL) : ''; } catch {} }
+  const cores = pc?.cpuCores || navigator.hardwareConcurrency || 0, ram = pc?.ramGB ? `${Math.round(pc.ramGB)} GB` : navigator.deviceMemory ? `at least ${navigator.deviceMemory} GB (browsers only report up to 8)` : 'not reported by the browser';
+  return `${cores ? cores + ' CPU threads' : 'CPU not reported'}${pc?.cpuModel ? ' · ' + esc(pc.cpuModel) : ''} · memory ${ram}${gpu ? ' · ' + esc(String(gpu).replace(/^ANGLE \(|\)$/g, '')) : ''}`;
+}
+$('tSpecs').onclick = () => {
+  sfx('ui');
+  openPanel('Specifications', `<p>These are estimates until Copper Crater has been measured on a range of real PCs. They'll be updated as frame rates come in.</p>
+    <table><tr><th>For</th><th>Processor</th><th>Memory</th><th>Graphics</th></tr>
+    <tr><td>Browser modes · minimum</td><td>4 cores</td><td>8 GB</td><td>GTX 1050 class, or recent integrated graphics</td></tr>
+    <tr><td>Browser modes · recommended</td><td>6 cores</td><td>16 GB</td><td>GTX 1660 or RTX 2060 class</td></tr>
+    <tr><td>Campaign (launcher)</td><td>6 to 8 cores</td><td>16 GB (the game alone may use up to 8 GB)</td><td>RTX 2060 or RX 6600 class · SSD with about 5 GB free</td></tr>
+    <tr><td>Hosting 100 v 100</td><td>8 cores</td><td>32 GB</td><td>As recommended, plus a fast upload connection</td></tr></table>
+    <p class="note">This computer: ${thisPC()}</p>
+    <p class="note">Browser modes are Team Deathmatch, Frontline, Operations and the firing range. The campaign is made for the WildHavenGames launcher on PC.</p>`);
+};
+// Quit: the launcher closes the game's window; a browser tab can't close itself, so it says so and stops the game
+$('tQuit').onclick = () => {
+  sfx('ui'); netOff();
+  if (globalThis.WHG?.isLauncher) { try { if (globalThis.WHG.quit) { globalThis.WHG.quit(); return; } } catch {} window.close(); return; }
+  try { window.close(); } catch {}
+  setTimeout(() => {
+    if (window.closed) return;
+    try { setVolume(0); } catch {}
+    openPanel('Thanks for playing', `<p>Your browser doesn't let a game close its own tab, so close this tab whenever you're ready. Your settings, loadouts and rank are saved on this computer.</p>`);
+    $('tPanelX').textContent = 'Back to the title screen';
+    $('tPanelX').onclick = () => { setVolume(S.vol); $('tPanelX').textContent = 'Back'; $('tPanelX').onclick = () => { sfx('ui'); closePanel(); $('go').focus(); }; closePanel(); $('go').focus(); };
+  }, 150);
+};
+
+// ---------- play: mode, server, create game
+const SETUP_DEF = { tdm: { size: 8, skill: 1, limit: 40 }, front: { size: 8, skill: 1, att: 'A' }, ops: { size: 8, skill: 1, att: 'A', diff: 'normal', lives: 10, minutes: 45, budget: 2000 } };
+let pickMode = ['tdm', 'front', 'ops', 'range'].includes(S.pmode) ? S.pmode : 'tdm', pickSrv = ['off', 'host', 'join'].includes(S.psrv) ? S.psrv : 'off';
+function renderPlayHome() {
+  if (!onlineOK && pickSrv !== 'off') pickSrv = 'off';
+  document.querySelectorAll('#modeCards .mcard').forEach(b => b.classList.toggle('on', b.dataset.mode === pickMode && pickSrv !== 'join'));
+  document.querySelectorAll('#srvCards .mcard').forEach(b => { b.classList.toggle('on', b.dataset.srv === pickSrv); b.disabled = b.dataset.srv !== 'off' && !onlineOK; });
+  $('onlineOff').style.display = onlineOK ? 'none' : '';
+  const range = pickMode === 'range' && pickSrv !== 'join';
+  $('srvBox').style.opacity = range ? 0.45 : 1;
+  $('mapCard').style.display = range ? '' : 'none';
+  $('online').style.display = pickSrv === 'join' && onlineOK ? '' : 'none';
+  $('goRow').style.display = pickSrv === 'join' ? 'none' : '';
+  $('createGame').textContent = range ? 'Go to the range' : 'Create game';
+  $('createNote').textContent = mapLoading ? `Loading ${MAPS[mapLoading.id].name}… ${Math.round(mapLoading.k * 100)}%`
+    : range ? `On ${MAP.name}` : `Opens the match setup: map, players, bots, buildings${pickSrv === 'host' ? ', and it\'s listed for others to join' : ''}`;
+  $('createGame').disabled = !!mapLoading;
+}
+document.querySelectorAll('#modeCards .mcard').forEach(b => b.onclick = () => { sfx('ui'); pickMode = b.dataset.mode; if (pickSrv === 'join') pickSrv = S.psrv === 'host' ? 'host' : 'off'; S.pmode = pickMode; saveS(); renderPlayHome(); });
+document.querySelectorAll('#srvCards .mcard').forEach(b => b.onclick = () => { if (b.disabled) return; sfx('ui'); pickSrv = b.dataset.srv; S.psrv = pickSrv; if (pickSrv !== 'join') { S.listed = pickSrv === 'host'; } saveS(); renderPlayHome(); if (pickSrv === 'join') refreshList(); });
+$('createGame').onclick = () => { sfx('ui'); if (pickMode === 'range') goRange(); else createGame(pickMode); };
+// the match setup for a mode, with the settings you used last time
+function createGame(mode) {
   if (isClient()) leave();
-  // listed online: open the pre-match lobby instead of starting straight away
-  if (!NET.lobby && !launching) return hostLobby({ mode: 'tdm', size: +$('tsize').value, skill: +$('diff').value, limit: +$('limit').value });
-  applyLoadout(); started = true; setDestr(S.destr);
-  startTDM({ skill: +$('diff').value, limit: +$('limit').value, teamSize: +$('tsize').value });
-  netAfterStart();
-  for (const a of actors) if (a !== ME) animate(a, 0.016, 0);
-  equip(ME); hudMode(); resume(); msg(`Team Deathmatch · ${TDM.name || MAP.name} · first to ${GAME.limit}`, 3);
+  // Calder Basin is for Operations only and Harrow Reach for the campaign: make your last ordinary map first
+  if ((mode !== 'ops' && opsOnly(MAPID)) || campOnly(MAPID)) {
+    const back = S.lastPlain && MAPS[S.lastPlain] && !opsOnly(S.lastPlain) ? S.lastPlain : 'valley';
+    loadMap(mode === 'ops' && campOnly(MAPID) ? (S.lastOps && MAPS[S.lastOps] && !campOnly(S.lastOps) ? S.lastOps : 'delta') : back, () => createGame(mode)); renderPlayHome(); return;
+  }
+  S.listed = pickSrv === 'host' && onlineOK; saveS();
+  const saved = S.setup?.[mode] || {};
+  hostLobby({ ...SETUP_DEF[mode], ...saved, mode });
+}
+function goRange() { netOff(); setDestr(S.destr); applyLoadout(); startRange(); started = true; equip(ME); hudMode(); beginMatch(); resume(); msg(`${MAP.name} · firing range`, 2.5); }
+$('goCamp').onclick = () => {
+  sfx('ui');
+  if (MAPID !== 'reach') { loadMap('reach', () => $('goCamp').onclick()); return; }
+  netOff(); setDestr(S.destr); startCamp(); applyLoadout(); started = true; equip(ME); hudMode(); beginMatch(); resume();
+  const lk = lockedIn(LO);
+  msg(GAME.msg || `Campaign · ${MAP.name} · Fort Albion. Your war map is on M${lk.length ? ` · ${lk.length} locked item${lk.length > 1 ? 's' : ''} swapped for your rank` : ''}`, 6);
 };
 $('again').onclick = () => {
-  if (isClient()) { msg('Waiting for the host to start the next match', 3); return; }
-  // hosting: everyone goes back to the lobby with the same settings
-  if (NET.role === 'host' && lastLobby) { hostLobby(lastLobby); return; }
-  (GAME.mode === 'ops' ? $('goOps') : GAME.mode === 'front' ? $('goFront') : $('goTdm')).onclick();
+  sfx('ui'); $('board').style.display = 'none'; $('aar').style.display = 'none';
+  // someone else's match: wait in the lobby area until the host starts the next one
+  if (isClient()) { pause(); return; }
+  // everyone goes back to the match setup with the same settings
+  if (lastLobby) { hostLobby(lastLobby); return; }
+  createGame(GAME.mode === 'ops' || GAME.mode === 'front' ? GAME.mode : 'tdm');
 };
-$('goOps').onclick = () => {
-  if (isClient()) leave();
-  const cfg = { side: $('oside').value, skill: +$('odiff').value, teamSize: +$('osize').value, diff: $('oobj').value, lives: $('olives').value === 'inf' ? Infinity : +$('olives').value, minutes: +$('otime').value, budget: +$('obudget').value };
-  if (!NET.lobby && !launching) return hostLobby({ mode: 'ops', size: cfg.teamSize, skill: cfg.skill, att: cfg.side === 'def' ? 'B' : 'A', diff: cfg.diff, lives: Number.isFinite(cfg.lives) ? cfg.lives : -1, minutes: cfg.minutes, budget: cfg.budget });
-  applyLoadout(); started = true; setDestr(S.destr);
-  startOpsMode(cfg);
-  netAfterStart();
-  hudMode();
-  for (const a of actors) if (a !== ME) animate(a, 0.016, 0);
-  equip(ME); resume(); opsIntro();
-};
-$('oobj').onchange = () => { const d = DIFFS[$('oobj').value]; if (d) $('olives').value = String(d.lives); };
 function opsIntro() {
   const V = opsNow(); if (!V) return;
   const att = ME.team === V.att, cmd = V.cmd === myNetId();
   msg(`Operations · ${att ? `attacking: ${V.of} objectives, hidden from the enemy` : `defending ${V.sites.length} sites: you don't know which they're after`}${cmd ? ` · you are the commander (${kn('command')} for orders)` : ` · ${kn('command')} for the command map`}`, 6);
 }
-$('goFront').onclick = () => {
-  if (isClient()) leave();
-  if (!NET.lobby && !launching) return hostLobby({ mode: 'front', size: +$('fsize').value, skill: +$('fdiff').value, att: $('fside').value === 'def' ? 'B' : 'A' });
-  applyLoadout(); started = true; setDestr(S.destr);
-  startFront({ side: $('fside').value, skill: +$('fdiff').value, teamSize: +$('fsize').value });
-  netAfterStart();
-  hudMode();
-  for (const a of actors) if (a !== ME) animate(a, 0.016, 0);
-  equip(ME); resume();
-  if (ME.leader) msg(`You are squad leader · press ${kn('rally')} to place a spawn point`, 4);
-};
 let ballotKey = '', ballotStatus = '';
 function renderVote(ballot) {
   const key = ballot ? ballot.c.map(([id]) => id).join(',') : '';
@@ -365,7 +460,9 @@ function renderVote(ballot) {
     else { const error = castVote(ME, +b.dataset.v); if (error) msg(error); }
   });
 }
-$('toMenu').onclick = () => { netOff(); $('board').style.display = 'none'; started = false; startRange(); hudMode(); pause(); };
+function leaveMatch() { endMatch(true); netOff(); $('board').style.display = 'none'; $('aar').style.display = 'none'; started = false; startRange(); hudMode(); pause(); }
+$('toMenu').onclick = () => { sfx('ui'); leaveMatch(); };
+$('leaveMatch').onclick = () => { sfx('ui'); leaveMatch(); };
 const bind = (id, key, fmt, after) => {
   const el = $(id), out = $(id + 'V'); el.value = S[key]; if (out) out.textContent = fmt(S[key]);
   el.oninput = () => { S[key] = +el.value; if (out) out.textContent = fmt(S[key]); saveS(); after?.(); };
@@ -377,7 +474,8 @@ $('perfSel').value = String(S.perf); $('perfSel').onchange = () => { S.perf = +$
 bind('fov', 'fov', v => v); bind('vol', 'vol', v => Math.round(v * 100), () => setVolume(S.vol));
 $('gfx').value = S.gfx; $('gfx').onchange = () => { S.gfx = $('gfx').value; saveS(); applyGfx(); };
 
-function applyLoadout() { setLoadout(ME, { ...LO }); if (GAME.mode === 'range' && ME.alive) { ME.ammo = ME.weps.map(w => ({ mag: w.mag, reserve: w.reserve })); } equip(ME); }
+const kitNow = () => GAME.mode === 'camp' ? campaignKit(LO) : { ...LO };
+function applyLoadout() { setLoadout(ME, kitNow()); if (GAME.mode === 'range' && ME.alive) { ME.ammo = ME.weps.map(w => ({ mag: w.mag, reserve: w.reserve })); } equip(ME); }
 let loSlot = 'primary';
 const lists = Object.fromEntries(KIT_SLOTS.map(([slot, , ids]) => [slot, ids]));
 const attKey = Object.fromEntries(KIT_SLOTS.map(([slot, att]) => [slot, att]));
@@ -389,12 +487,13 @@ function updateKit(kit, key, value) {
 }
 function renderLoadout() {
   const kit = cargoMenu?.draft || LO, stock = cargoMenu?.stock;
+  if (!cargoMenu) renderSlots();
   $('cargoTools').style.display = cargoMenu ? 'grid' : 'none';
   $('loadoutNote').style.display = cargoMenu ? 'none' : '';
   $('cargoApply').disabled = !!cargoMenu && (cargoMenu.pending || !stock);
   const tabs = `<div style="display:flex;gap:6px;margin-bottom:8px">${['primary', 'secondary', 'sidearm'].map(k => `<button data-slot="${k}" style="${loSlot === k ? '' : 'background:#2a271f'}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div>`;
   $('guns').innerHTML = tabs + lists[loSlot].map(id => id === 'none' ? `<button data-g="none" class="${(kit.secondary || 'none') === 'none' ? 'on' : ''}">Nothing<span>travel light</span></button>`
-    : `<button data-g="${id}" class="${kit[loSlot] === id ? 'on' : ''}">${esc(WEAPONS[id].name)}<span>${esc(WEAPONS[id].cls)} · ${esc(WEAPONS[id].cal)}${stock ? ` · ${stock.guns[id]} in 4x4` : ''}</span></button>`).join('');
+    : `<button data-g="${id}" class="${kit[loSlot] === id ? 'on' : ''}">${esc(WEAPONS[id].name)}<span>${esc(WEAPONS[id].cls)} · ${esc(WEAPONS[id].cal)}${stock ? ` · ${stock.guns[id]} in 4x4` : ''}${stock ? '' : lockNote(id)}</span></button>`).join('');
   $('guns').querySelectorAll('button[data-slot]').forEach(b => b.onclick = () => { loSlot = b.dataset.slot; renderLoadout(); sfx('ui'); });
   $('guns').querySelectorAll('button[data-g]').forEach(b => b.onclick = () => {
     if (cargoMenu?.pending || b.dataset.g === kit[loSlot]) return;
@@ -408,7 +507,7 @@ function renderLoadout() {
   const names = { optic: 'Optic', muzzle: 'Muzzle', under: 'Underbarrel', mag: 'Magazine' };
   $('atts').innerHTML = summary + Object.keys(w.slots).filter(k => w.slots[k].length > 1).map(k => `<label>${names[k]}<select data-s="${k}">${w.slots[k].map(v => {
     const key = stockedAttachment(id, k, v);
-    return `<option value="${v}" ${cur.att[k] === v ? 'selected' : ''}>${esc(k === 'optic' ? OPTICS[v].name : ATTACH[k][v].name)}${stock && key ? ` (${stock.attachments[key]} in 4x4)` : ''}</option>`;
+    return `<option value="${v}" ${cur.att[k] === v ? 'selected' : ''}>${esc(k === 'optic' ? OPTICS[v].name : ATTACH[k][v].name)}${stock && key ? ` (${stock.attachments[key]} in 4x4)` : ''}${!stock && !isUnlocked(k + ':' + v) ? ` · campaign: ${RANKS[rankFor(k + ':' + v)].name}` : ''}</option>`;
   }).join('')}</select><span></span></label>`).join('')
     + `<p class="note">${esc(Object.keys(w.slots).filter(k => k !== 'optic').map(k => ATTACH[k][cur.att[k]]?.note).filter(Boolean).join(' · '))}</p>`;
   $('atts').querySelectorAll('select').forEach(sel => sel.onchange = () => updateKit(kit, attKey[loSlot], { ...cur.att, [sel.dataset.s]: sel.value }));
@@ -416,6 +515,137 @@ function renderLoadout() {
     : [['Damage', cur.dmg / 220], ['Fire rate', Math.min(1, cur.rpm / 1100)], ['Range', cur.falloff[1] / 1400], ['Control', 1 - Math.min(1, cur.kick / 0.08)], ['Handling', 1 - Math.min(1, cur.ads / 0.55)], ['Magazine', Math.min(1, cur.mag / 100)]];
   $('stats').innerHTML = `<p style="margin:10px 0 4px;font:600 18px 'Barlow Condensed'">${esc(cur.name)} · ${cur.mag} round${cur.mag > 1 ? 's' : ''}${w.launcher ? ` + ${cur.reserve} spare` : ` · ${cur.rpm} rpm · ${Math.round(cur.v0)} m/s`}</p>` + st.map(([n, v]) => `<div>${n}<i style="width:${Math.max(4, Math.round(v * 100))}%"></i></div>`).join('')
     + (stock ? `<p class="note">${stock.ammo[supplyCaliber(cur)]} rounds in this 4x4 for this weapon.</p>` : '');
+}
+
+// ---------- saved loadouts: up to six, named; LO is always the one you're on (saved as before in 'cc-loadout')
+const LO_MAX = 6;
+let LOS = null;
+try { LOS = JSON.parse(localStorage.getItem('cc-loadouts') || 'null'); } catch {}
+if (!LOS || !Array.isArray(LOS.list) || !LOS.list.length) LOS = { on: 0, list: [{ name: 'Loadout 1', kit: { ...LO } }] };
+LOS.list = LOS.list.filter(x => x && x.kit && WEAPONS[x.kit.primary]).slice(0, LO_MAX); if (!LOS.list.length) LOS.list = [{ name: 'Loadout 1', kit: { ...LO } }];
+LOS.on = Math.min(Math.max(0, LOS.on | 0), LOS.list.length - 1);
+LO = { ...LO, ...LOS.list[LOS.on].kit };
+const saveLOS = () => { LOS.list[LOS.on].kit = { ...LO }; try { localStorage.setItem('cc-loadouts', JSON.stringify(LOS)); } catch {} };
+const kitLine = k => [k.primary, k.secondary !== 'none' && k.secondary, k.sidearm || 'p9'].filter(id => id && WEAPONS[id]).map(id => WEAPONS[id].name).join(' · ');
+function renderSlots() {
+  const box = $('loSlots'); if (!box) return;
+  box.innerHTML = LOS.list.map((x, i) => {
+    const lk = lockedIn(x.kit);
+    return `<button class="lslot ${i === LOS.on ? 'on' : ''}" data-i="${i}"><b>${esc(x.name)}</b><small>${esc(kitLine(x.kit))}</small>${lk.length ? `<span class="lkw">Campaign: ${lk.length} locked</span>` : ''}</button>`;
+  }).join('') + `<div style="display:flex;gap:6px;flex-wrap:wrap">${LOS.list.length < LO_MAX ? '<button class="ghost" id="loNew">New</button>' : ''}<button class="ghost" id="loRen">Rename</button>${LOS.list.length > 1 ? '<button class="ghost" id="loDel">Delete</button>' : ''}</div>`;
+  box.querySelectorAll('.lslot').forEach(b => b.onclick = () => {
+    if (cargoMenu) return; const i = +b.dataset.i; if (i === LOS.on) return;
+    sfx('ui'); saveLOS(); LOS.on = i; LO = { ...LO, ...LOS.list[i].kit }; saveLO(); saveLOS(); if (GAME.mode === 'range') applyLoadout(); renderLoadout();
+  });
+  const nw = $('loNew'), rn = $('loRen'), dl = $('loDel');
+  if (nw) nw.onclick = () => { sfx('ui'); saveLOS(); LOS.list.push({ name: `Loadout ${LOS.list.length + 1}`, kit: { ...LO } }); LOS.on = LOS.list.length - 1; saveLOS(); renderLoadout(); };
+  if (rn) rn.onclick = () => { const n = prompt('Name this loadout', LOS.list[LOS.on].name); if (n && n.trim()) { LOS.list[LOS.on].name = n.trim().slice(0, 24); saveLOS(); renderLoadout(); } };
+  if (dl) dl.onclick = () => { if (!confirm(`Delete "${LOS.list[LOS.on].name}"?`)) return; LOS.list.splice(LOS.on, 1); LOS.on = Math.max(0, LOS.on - 1); LO = { ...LO, ...LOS.list[LOS.on].kit }; saveLO(); saveLOS(); renderLoadout(); };
+}
+const lockNote = id => { const r = rankFor(id); return r && !isUnlocked(id) ? `<span class="lock">Campaign: ${esc(RANKS[r].name)}</span>` : ''; };
+
+// ---------- rank, account and the armory
+function renderRank() {
+  const p = getProgress();
+  $('rkShort').textContent = p.short; $('rkName').textContent = p.rankName;
+  $('rkUser').textContent = `${playerName()} · ${p.xp.toLocaleString()} XP`;
+  $('rkBar').style.width = Math.round(p.frac * 100) + '%';
+}
+const playerName = () => S.pname || (globalThis.WHG?.player && !globalThis.WHG.guest ? cleanName(String(globalThis.WHG.player)) : '') || 'Player';
+function renderAccount() {
+  const p = getProgress(), W = globalThis.WHG;
+  const next = catalog().flatMap(g => g.items).filter(x => !isUnlocked(x.id)).sort((a, b) => a.rank - b.rank).slice(0, 6);
+  $('account').innerHTML = `<div class="acct"><div>
+      <h3 class="sec">Your account</h3>
+      <div class="mode"><div class="me"><span class="rk big">${esc(p.short)}</span><div><h3>${esc(p.rankName)}</h3><p>${p.xp.toLocaleString()} XP${p.max ? ' · top rank' : ` · ${p.toNext.toLocaleString()} XP to ${esc(p.next)}`}</p><i class="xpbar" style="width:260px"><i style="width:${Math.round(p.frac * 100)}%"></i></i></div></div>
+        <label>Player name<input type="text" id="acName" maxlength="18" value="${esc(S.pname || '')}" placeholder="${esc(playerName())}"><span></span></label>
+        <p class="note">${W?.isLauncher ? (W.guest ? 'Playing as a guest in the WildHavenGames launcher. Sign in from the launcher to use your WildHavenGames account name.' : `Signed in to the launcher as <b>${esc(String(W.player || ''))}</b>. Your name here is what other players see in matches.`) : 'Your name is what other players see in matches. Sign-in comes with the WildHavenGames launcher.'}</p>
+        <p class="note">Your rank, XP and loadouts are saved on this computer${W?.isLauncher ? ', in the launcher' : ' in this browser'}.</p>
+      </div>
+      <h3 class="sec" style="margin-top:16px">How you earn XP</h3>
+      <div class="mode"><table>
+        <tr><td>Kill</td><td>${XP.kill} XP, headshot +${XP.head}</td></tr><tr><td>Assist</td><td>${XP.assist} XP (you hurt them in the last 15 s)</td></tr>
+        <tr><td>Score</td><td>Revives, objectives, captures and other score, 1 XP a point</td></tr>
+        <tr><td>Time played</td><td>${XP.minute} XP a minute in a match</td></tr><tr><td>Finish a match</td><td>${XP.finish} XP, a win +${XP.win}, both more for longer matches (up to 3x at 30 minutes)</td></tr>
+        <tr><td>Mode</td><td>Everything above x${MODE_XP.tdm} in Team Deathmatch, x${MODE_XP.front} in Frontline, x${MODE_XP.ops} in Operations, x${MODE_XP.camp} in the campaign</td></tr></table>
+        <p class="note">The firing range gives no XP. Top rank takes many hundreds of hours.</p></div>
+    </div><div>
+      ${next.length ? `<h3 class="sec">Next in the campaign</h3><div class="arm">${next.map(x => `<div class="shut"><b>${esc(x.label)}</b><small>${esc(x.sub)}</small><em>${esc(RANKS[x.rank].name)}</em></div>`).join('')}</div>` : ''}
+      <h3 class="sec">All ranks</h3>
+      <div class="mode"><div class="ranks">${RANKS.map((r, i) => `<div class="${i === p.rank ? 'now' : i < p.rank ? 'done' : ''}"><span>${i + 1}. ${esc(r.name)}</span><span>${r.xp.toLocaleString()}</span></div>`).join('')}</div></div>
+    </div></div>`;
+  const n = $('acName');
+  n.onchange = () => { S.pname = cleanName(n.value); n.value = S.pname; saveS(); if ($('pname')) $('pname').value = S.pname; renderRank(); };
+}
+function renderArmory() {
+  const p = getProgress();
+  $('armory').innerHTML = `<h3 class="sec">Armory · what the campaign lets you carry</h3>
+    <p class="note" style="margin:0 0 14px">You're ${esc(p.rankName)}. In Team Deathmatch, Frontline, Operations and the firing range every weapon and attachment is open. In the campaign you earn them by rank; a locked item in your loadout is swapped for an open one when you deploy.</p>`
+    + catalog().map(g => `<h3 class="sec">${esc(g.name)}</h3><div class="arm">${g.items.map(x => { const ok = isUnlocked(x.id); return `<div class="${ok ? 'open' : 'shut'}"><b>${esc(x.label)}</b><small>${esc(x.sub)}</small><em>${ok ? 'Unlocked' : `Locked · ${esc(RANKS[x.rank].name)}`}</em></div>`; }).join('')}</div>`).join('');
+}
+
+// ---------- XP: counted while you play (any mode), shown after the match
+// The tally follows your kills and score as the scoreboard has them, so it works the same hosting, offline or joined.
+const M = { on: false };
+function beginMatch() {
+  if ($('aar')) $('aar').style.display = 'none';
+  Object.assign(M, { on: true, mode: GAME.mode, t0: performance.now(), mins: 0, k: ME.kills | 0, s: ME.score | 0, d: ME.deaths | 0, as: ME.assists | 0, heads: 0, xp: {}, start: getProgress(), unl: new Set(catalog().flatMap(g => g.items).filter(x => isUnlocked(x.id)).map(x => x.id)), done: false, kills: 0, deaths: 0, assists: 0 });
+}
+function gain(src, n) { n = Math.round((n || 0) * (MODE_XP[M.mode] ?? 1)); if (n <= 0) return; M.xp[src] = (M.xp[src] || 0) + n; addXP(n, src); }
+function xpTick() {
+  if (!M.on || M.done || !started || !ME) return;
+  const k = ME.kills | 0, s = ME.score | 0, d = ME.deaths | 0, as = ME.assists | 0;
+  const dk = Math.max(0, k - M.k), ds = s - M.s, da = Math.max(0, as - M.as);
+  if (k < M.k || s < M.s - 1000) { M.k = k; M.s = s; M.d = d; M.as = as; return; } // a new round reset the scoreboard
+  if (dk) { gain('Kills', dk * XP.kill); M.kills += dk; }
+  if (da) { gain('Assists', da * XP.assist); M.assists += da; }
+  // score beyond what kills and assists gave: headshots, revives, objectives, captures
+  const extra = ds - dk * 100 - da * 50;
+  if (extra > 0) gain('Teamwork and objectives', extra * XP.score);
+  if (d > M.d) M.deaths += d - M.d;
+  M.k = k; M.s = s; M.d = d; M.as = as;
+  if (GAME.mode !== 'range' && GAME.state === 'play') { const mins = Math.floor((performance.now() - M.t0) / 60000); if (mins > M.mins) { gain('Time played', (mins - M.mins) * XP.minute); M.mins = mins; } }
+}
+setInterval(xpTick, 1000);
+GAME.onPlayerAssist = () => {};
+onProgress((p, n, why) => {
+  renderRank();
+  if (p.up && started) msg(`Promoted to ${p.rankName}`, 4);
+});
+// a match ended: finishing and winning pay out, then the after-action report shows under the scoreboard
+function endMatch(left = false) {
+  if (!M.on || M.done) return;
+  xpTick(); M.done = true;
+  if (left || M.mode === 'range' || M.mode === 'camp') { M.on = false; return; }
+  const won = !!GAME.winner && GAME.winner === ME.team, len = lengthMul((performance.now() - M.t0) / 60000);
+  gain('Match finished', XP.finish * len); if (won) gain('Win', XP.win * len);
+  M.won = won; renderAAR();
+}
+{ let was = GAME.state; setInterval(() => { if (GAME.state === 'end' && was !== 'end') endMatch(false); was = GAME.state; }, 500); }
+function renderAAR() {
+  const box = $('aar'); if (!box) return;
+  const p = getProgress(), s0 = M.start, total = Object.values(M.xp).reduce((a, b) => a + b, 0);
+  const newly = catalog().flatMap(g => g.items).filter(x => isUnlocked(x.id) && !M.unl.has(x.id));
+  const ups = p.rank - s0.rank;
+  const mins = Math.max(1, Math.round((performance.now() - M.t0) / 60000));
+  box.innerHTML = `<div class="aarIn">
+    <div class="aarHead"><span class="rk big">${esc(p.short)}</span><div style="flex:1;min-width:0">
+      <div class="aarK">After action report · ${esc(MODE_NAMES[M.mode] || 'Match')} · ${esc(MAP.name)} · ${mins} min${M.won ? ' · victory' : ''}${(MODE_XP[M.mode] ?? 1) !== 1 ? ` · XP x${MODE_XP[M.mode]}` : ''}</div>
+      <h3>${ups > 0 ? `Promoted to ${esc(p.rankName)}` : esc(p.rankName)}</h3>
+      <div class="aarBar"><i class="old" style="width:${ups > 0 ? 0 : Math.round(s0.frac * 100)}%"></i><i class="new" style="width:0" data-w="${Math.round(p.frac * 100)}"></i></div>
+      <div class="note">${p.xp.toLocaleString()} XP${p.max ? ' · top rank' : ` · ${p.toNext.toLocaleString()} to ${esc(p.next)}`}</div></div>
+      <div class="aarTot">+${total.toLocaleString()}<small>XP this match</small></div></div>
+    <div class="aarCols">
+      <div><h4>XP earned</h4><table>${Object.entries(M.xp).map(([k, v]) => `<tr><td>${esc(k)}</td><td>+${v.toLocaleString()}</td></tr>`).join('') || '<tr><td>Nothing this time</td><td></td></tr>'}</table></div>
+      <div><h4>Your match</h4><table><tr><td>Kills</td><td>${M.kills}</td></tr><tr><td>Assists</td><td>${M.assists}</td></tr><tr><td>Deaths</td><td>${M.deaths}</td></tr><tr><td>Score</td><td>${(ME.score | 0).toLocaleString()}</td></tr></table></div>
+      <div><h4>${newly.length ? 'Unlocked for the campaign' : 'Next unlock'}</h4>${newly.length ? newly.map(x => `<p class="aarU">${esc(x.label)}</p>`).join('')
+        : (() => { const nx = catalog().flatMap(g => g.items).filter(x => !isUnlocked(x.id)).sort((a, b) => a.rank - b.rank)[0]; return nx ? `<p class="aarU dim">${esc(nx.label)} at ${esc(RANKS[nx.rank].name)}</p>` : '<p class="note">Everything is unlocked.</p>'; })()}</div>
+    </div>
+    <div id="aarExtra"></div>
+  </div>`;
+  box.style.display = 'block';
+  requestAnimationFrame(() => requestAnimationFrame(() => { const i = box.querySelector('.aarBar .new'); if (i) i.style.width = i.dataset.w + '%'; }));
+  if (ups > 0) sfx('win');
 }
 
 // ---------- HUD
@@ -796,7 +1026,7 @@ const showCard = h => {
 };
 bhooks.onTarget = (s, h) => { if (s === ME) showCard(h); };
 bhooks.onImpact = (s, h) => { if (s === ME && GAME.mode === 'range') showCard(h); };
-GAME.beforeRespawn = () => { setLoadout(ME, { ...LO }); equip(ME, 0); };
+GAME.beforeRespawn = () => { setLoadout(ME, kitNow()); equip(ME, 0); };
 GAME.onPlayerKill = (v, head, downed) => msg(downed ? `Downed ${v.name}` : `Killed ${v.name}${head ? ' · headshot' : ''}`, 1.6);
 hooks.onHurtPlayer = (a, info, dmg) => {
   sfx('hurt', { vol: Math.min(1, dmg / 40) }); if (!info.explosive && dmg > 0) sfx('flesh', { dist: 0.4 }); shake = Math.min(1, shake + dmg / 60);
@@ -1421,12 +1651,13 @@ function atBreak() {
     // a match, offline against bots or hosted online: only once it's over, after a few seconds on the scoreboard
     if (GAME.state !== 'end') { SW.endT = 0; return false; }
     if (!SW.endT) SW.endT = Date.now();
-    return Date.now() - SW.endT > 10000;
+    // (a minute when the after-action report is up, so a new build doesn't cut it short)
+    return Date.now() - SW.endT > ($('aar')?.style.display === 'block' ? 60000 : 10000);
   }
   SW.endT = 0;
   if (NET.role === 'host') return !!NET.lobby && idleFor(4000) && !typing(); // the host's lobby, between matches
   // the menu (also the firing range's pause menu), once you've stopped clicking and typing for a moment
-  if (menu.style.display === 'none') return false;
+  if (menu.style.display === 'none' && $('load').style.display === 'none') return false;
   return (document.hidden || idleFor(15000)) && !typing();
 }
 initUpdates({
@@ -1457,7 +1688,7 @@ const netUI = {
   hostUpdating: b => { if (!live() || !b || newer(b, BUILD)) updateNow(b || null); },
   // someone tried to join on a build newer than ours: look now, so we switch at the next break (at once in the lobby)
   newerJoiner: () => checkUpdate(),
-  joined: m => { showLobby(null); started = true; hudMode(); $('board').style.display = 'none'; resume(); msg(`Joined ${m.mode === 'tdm' ? 'Team Deathmatch' : m.mode === 'ops' ? 'Operations' : 'Frontline'} · ${TEAMS[m.team].name}${m.mode === 'ops' ? ` · ${kn('command')} for the command map` : ''}`, 4); },
+  joined: m => { showLobby(null); started = true; hudMode(); $('board').style.display = 'none'; beginMatch(); resume(); msg(`Joined ${m.mode === 'tdm' ? 'Team Deathmatch' : m.mode === 'ops' ? 'Operations' : 'Frontline'} · ${TEAMS[m.team].name}${m.mode === 'ops' ? ` · ${kn('command')} for the command map` : ''}`, 4); },
   spawned: () => { equip(ME, 0); if (opsScreenOpen() && opsMode === 'respawn') { closeOpsScreen(); resume(); } },
   vote: renderVote,
   cargo: cargoReply,
@@ -1483,8 +1714,8 @@ function showLobby(st) {
   lobbyView = st;
   const box = $('lobbyBox'), inL = !!st;
   box.style.display = inL ? '' : 'none';
-  for (const id of ['modeCards', 'mapCard', 'online']) { const e = $(id); if (e) e.style.display = inL ? 'none' : id === 'online' ? (onlineOK ? '' : 'none') : ''; }
-  if (!inL) { box.innerHTML = ''; return; }
+  if (menu.style.display !== 'none') playLayout();
+  if (!inL) { box.innerHTML = ''; renderPlayHome(); return; }
   const host = NET.role !== 'client', s = st.s, me = st.m.find(x => x.id === st.you) || {}; // the setup screen is the host's even before the match is listed
   const opt = (v, t, cur) => `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(t)}</option>`;
   const dis = host ? '' : 'disabled';
@@ -1505,7 +1736,7 @@ function showLobby(st) {
     </div>` : ''}
     <div class="lgrid">
       <label>Mode<select id="lbMode" ${dis}>${[['tdm', 'Team Deathmatch'], ['front', 'Frontline'], ['ops', 'Operations']].map(([v, t]) => opt(v, t, s.mode).replace('<option', v !== 'ops' && opsOnly(st.map) ? '<option disabled' : '<option')).join('')}</select></label>
-      <label>Map<select id="lbMap" ${dis}>${Object.entries(MAPS).map(([k, m]) => opt(k, m.name + (m.ops ? ' (Operations only)' : ''), st.map).replace('<option', s.mode !== 'ops' && m.ops ? '<option disabled' : '<option')).join('')}</select></label>
+      <label>Map<select id="lbMap" ${dis}>${Object.entries(MAPS).filter(([k, m]) => !m.camp || k === st.map).map(([k, m]) => opt(k, m.name + (m.ops ? ' (Operations only)' : ''), st.map).replace('<option', s.mode !== 'ops' && m.ops ? '<option disabled' : '<option')).join('')}</select></label>
       <label>Players<select id="lbSize" ${dis}>${sizes.map(n => opt(n, n + ' v ' + n, s.size)).join('')}</select></label>
       <label>Difficulty<select id="lbSkill" ${dis}>${opt(0.75, 'Recruit', s.skill)}${opt(1, 'Regular', s.skill)}${opt(1.3, 'Veteran', s.skill)}</select></label>
       ${s.mode === 'tdm' ? `<label>Kill limit<select id="lbLimit" ${dis}>${[30, 40, 60, 100, 150].map(n => opt(n, n, s.limit)).join('')}</select></label>` : `<label>Attacking team<select id="lbAtt" ${dis}>${opt('A', TN('A'), s.att)}${opt('B', TN('B'), s.att)}</select></label>`}
@@ -1572,7 +1803,8 @@ function launchFromLobby() {
     if (s.mode === 'front') { const lid = plan.leader[GAME.front.attTeam]; if (who[lid]) lobbyLeader(who[lid]); }
     if (s.mode === 'ops') { refreshCommanders(); for (const t of ['A', 'B']) if (who[plan.leader[t]]) opsCommander(t, who[plan.leader[t]]); }
     for (const a of actors) if (a !== ME) animate(a, 0.016, 0);
-    showLobby(null); equip(ME); hudMode(); resume();
+    S.setup = { ...(S.setup || {}), [s.mode]: { ...s } }; saveS();
+    showLobby(null); equip(ME); hudMode(); beginMatch(); resume();
     if (s.mode === 'ops') opsIntro(); else msg(s.mode === 'front' ? `Frontline · ${ME.team === GAME.front.attTeam ? 'attacking' : 'defending'}${ME.leader ? ` · you are squad leader (${kn('rally')} places a spawn point)` : ''}` : `Team Deathmatch · ${TDM.name || MAP.name} · first to ${GAME.limit}`, 4);
   } finally { launching = false; }
 }
@@ -1589,7 +1821,7 @@ async function refreshList() {
   try { list = await listMatches(); } catch { box.innerHTML = '<p class="note">Couldn\'t load the list. Try again in a moment.</p>'; return; }
   list = list.filter(m => m.v === PROTO && m.st !== 'end' && m.id !== NET.hostConn?.id);
   lastList = list;
-  if (!list.length) { box.innerHTML = '<p class="note">No public matches right now. Start one: tick the box above, then deploy.</p>'; return; }
+  if (!list.length) { box.innerHTML = '<p class="note">No public matches right now. Host one: pick a mode, choose Host online, then Create game.</p>'; return; }
   box.innerHTML = list.map(listed).map(m => `<button data-j="${esc(m.id)}" data-map="${esc(m.map)}">${esc(m.name || 'Match')}<span>${esc(m.mode === 'tdm' ? 'Team Deathmatch' : m.mode === 'front' ? 'Frontline' : m.mode === 'ops' ? 'Operations' : m.mode)} · ${esc(m.mapName || m.map)} · ${m.n | 0}/${m.max | 0} players${m.st === 'lobby' ? ' · in the lobby' : ''}</span></button>`).join('');
   box.querySelectorAll('button').forEach(b => b.onclick = () => joinFromList(b.dataset.j, b.dataset.map));
 }
@@ -1629,8 +1861,7 @@ async function hostWait(id) {
 async function setupOnline() {
   if (setupOnline.done) return; setupOnline.done = true;
   onlineOK = await onlineAvailable();
-  $('online').style.display = onlineOK ? '' : 'none';
-  $('onlineOff').style.display = onlineOK ? 'none' : '';
+  renderPlayHome();
   if (!onlineOK) return;
   $('pname').value = S.pname || '';
   $('pname').onchange = () => { S.pname = cleanName($('pname').value); $('pname').value = S.pname; saveS(); };
@@ -1725,12 +1956,12 @@ function mapStatus() {
   if (mapLoading) $('mapBlurb').textContent = t;
   const e = document.getElementById('lbMapLoad'); if (e) e.textContent = t || 'Map ready';
   const b = document.getElementById('lbStart'); if (b && NET.role !== 'client') b.disabled = !!mapLoading || !lobbyMapsReady();
-  document.querySelectorAll('.modes button, #goRange').forEach(x => { x.disabled = !!mapLoading; });
-  // maps made only for Operations (Calder Basin): Frontline and Team Deathmatch can't be started on them
-  for (const id of ['goFront', 'goTdm']) { const b = $(id); if (!b) continue; const no = opsOnly(MAPID); b.disabled ||= no; b.title = no ? `${MAP.name} is for ${campOnly(MAPID) ? 'the campaign' : 'Operations'} only` : ''; b.textContent = no ? (campOnly(MAPID) ? 'Campaign only' : 'Operations only') : 'Deploy'; }
-  // the campaign map: only the campaign (and the other maps: everything but the campaign, which loads its own map)
-  { const b = $('goOps'); if (b) { const no = campOnly(MAPID); b.disabled ||= no; b.textContent = no ? 'Campaign only' : 'Deploy'; } }
-  { const b = $('goCamp'); if (b) { b.textContent = MAPID === 'reach' ? 'Deploy' : 'Load Harrow Reach'; } const n = $('campNote'); if (n) n.textContent = globalThis.WHG ? '' : 'In a browser this map needs a fast computer with plenty of memory; the launcher is the way to play it.'; }
+  // the home screen: Create game waits for the map; the campaign tile says what it will do
+  { const c = $('goCamp'), t = $('campCta'); if (c && t) { c.disabled = !!mapLoading; t.textContent = mapLoading?.id === 'reach' ? `Loading Harrow Reach… ${Math.round(mapLoading.k * 100)}%` : MAPID === 'reach' ? 'Deploy' : 'Deploy (loads Harrow Reach)'; } }
+  { const n = $('campNote'); if (n) n.textContent = globalThis.WHG ? '' : 'In a browser this map needs a fast computer with plenty of memory; the launcher is the way to play it.'; }
+  { const l = $('campLocks'); if (l) { const k = lockedIn(LO); l.textContent = k.length ? `Your loadout has ${k.length} item${k.length > 1 ? 's' : ''} you haven't unlocked yet (${k.slice(0, 3).map(x => x.label).join(', ')}${k.length > 3 ? '…' : ''}); open ones go in their place.` : ''; } }
+  if (!mapLoading) { if (!opsOnly(MAPID)) S.lastPlain = MAPID; else if (!campOnly(MAPID)) S.lastOps = MAPID; }
+  renderPlayHome();
 }
 globalThis.__cc = { loadMap: (id, f) => loadMap(id, f), get loading() { return mapLoading; } };
 async function boot(saved) {
@@ -1758,12 +1989,13 @@ async function boot(saved) {
   initCrowd();
   renderer.compile(scene, camera); renderer.compile(gunScene, gunCam);
   await step('Ready', 1);
-  const go = $('go'); go.style.visibility = 'visible'; go.focus();
-  go.onclick = () => { initAudio(); $('load').style.display = 'none'; $('hud').style.display = 'block'; pause(); setupOnline(); };
+  // the loading screen turns into the title screen
+  const go = $('go'); go.style.visibility = 'visible'; $('load').classList.add('ready'); go.focus();
+  go.onclick = () => { sfx('ui'); enterMenu('play'); };
   // back from a quiet switch to a new build: carry straight on to the menu (and the lobby or match we were in);
   // the browser only lets sound start after a click or a key, so it wakes on the first one
   if (UPD.back) {
-    go.onclick();
+    enterMenu('play');
     const wake = () => { initAudio(); removeEventListener('pointerdown', wake, true); removeEventListener('keydown', wake, true); };
     addEventListener('pointerdown', wake, true); addEventListener('keydown', wake, true);
   }
