@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { scene } from './world.js';
 import { heightAt, WATER } from './terrain.js';
-import { dropChaff, jets, shots, count, locked, lockNeed, gLocked, gunLead, instructor, leaveJet, dropFlares, startRearm, canRearm, bombSolution, groundHit, agl, fireMissile, dropBomb, jcfg, pilotGun, onOwnField, fieldOf, fireAGM, fireRocket, rocketStep, rocketImpact, WNAME, isBomb, isRocket, BOMBS, ROCKETS, firstOf } from './aircraft.js';
+import { SENSE, dropChaff, jets, shots, count, locked, lockNeed, gLocked, gunLead, instructor, leaveJet, dropFlares, startRearm, canRearm, bombSolution, groundHit, agl, fireMissile, dropBomb, jcfg, pilotGun, onOwnField, fieldOf, fireAGM, fireRocket, rocketStep, rocketImpact, WNAME, isBomb, isRocket, BOMBS, ROCKETS, firstOf } from './aircraft.js';
 import { A10_EYE } from './a10model.js';
 import { V22_EYE } from './v22model.js';
 import { hoverish, fwdSpeed, aboard, agl as tiltAgl, ospreySteer } from './osprey.js';
@@ -349,7 +349,7 @@ export function drawJetHud(j, camera, dt, me) {
     const qi = camera.quaternion.clone().invert(), RED = '#ff3b30', BLUE = '#4aa8ff';
     for (const t of jets) {
       if (!t.alive || t === j || t.onGround) continue;
-      const d = Math.hypot(t.x - j.x, t.y - j.y, t.z - j.z), foe = t.team !== j.team, col = foe ? RED : BLUE;
+      const d = Math.hypot(t.x - j.x, t.y - j.y, t.z - j.z), foe = t.team !== j.team, col = foe ? RED : BLUE; if (foe && d > SENSE.air) continue; // enemies show within 4 km
       const p = scr(camera, t.x, t.y, t.z, W, H), on = p && p.x > 20 && p.y > 20 && p.x < W - 20 && p.y < H - 20;
       x.strokeStyle = x.fillStyle = col; x.lineWidth = 2.2;
       if (on) {
@@ -371,8 +371,7 @@ export function drawJetHud(j, camera, dt, me) {
     }
     // missiles in the air: a small red square, MSL and the range
     for (const m of shots) {
-      if (m.k !== 'm') continue; const p = scr(camera, m.x, m.y, m.z, W, H); if (!p) continue;
-      const d = Math.hypot(m.x - j.x, m.y - j.y, m.z - j.z);
+      if (m.k !== 'm') continue; const d = Math.hypot(m.x - j.x, m.y - j.y, m.z - j.z); if (d > SENSE.msl && m.tgt !== j) continue; const p = scr(camera, m.x, m.y, m.z, W, H); if (!p) continue;
       x.strokeStyle = x.fillStyle = RED; x.lineWidth = 1.8; x.strokeRect(p.x - 5, p.y - 5, 10, 10); x.font = '600 12px ui-monospace, Menlo, Consolas, monospace'; txt(`MSL ${(d / 1000).toFixed(1)}`, p.x, p.y + 16, 'center'); x.font = '600 15px ui-monospace, Menlo, Consolas, monospace';
     }
     x.strokeStyle = x.fillStyle = G; x.lineWidth = 1.6;
@@ -401,14 +400,14 @@ export function drawJetHud(j, camera, dt, me) {
     txt(`${Math.round(msl)} MSL`, W / 2 + 237, H / 2 + 26);
     txt(`${String(Math.round(hdg)).padStart(3, '0')}°`, W / 2, H / 2 - 170, 'center');
   }
-  // radar, top right: 10 km around you, your heading up. Red enemy jets, blue friendly, small squares for missiles
-  { const R = 78, cx = W - R - 24, cy = R + 24, k = R / 10000, fa = Math.atan2(f.x, -f.z);
+  // radar, top right: 6 km around you, your heading up. Red enemy jets (within 4 km), blue friendly, small squares for missiles
+  { const R = 78, cx = W - R - 24, cy = R + 24, k = R / SENSE.scope, fa = Math.atan2(f.x, -f.z);
     x.globalAlpha = 0.85; x.strokeStyle = G; x.lineWidth = 1.2; x.beginPath(); x.arc(cx, cy, R, 0, Math.PI * 2); x.stroke(); x.beginPath(); x.arc(cx, cy, R / 2, 0, Math.PI * 2); x.stroke();
     x.beginPath(); x.moveTo(cx, cy - 7); x.lineTo(cx + 5, cy + 5); x.lineTo(cx - 5, cy + 5); x.closePath(); x.fillStyle = G; x.fill();
     const put = (wx, wz) => { const dx = wx - j.x, dz = wz - j.z, rx = dx * Math.cos(fa) + dz * Math.sin(fa), ry = -dx * Math.sin(fa) + dz * Math.cos(fa); const L = Math.hypot(rx, ry) * k, s2 = L > R ? R / L : 1; return [cx + rx * k * s2, cy + ry * k * s2]; };
-    for (const t of jets) { if (!t.alive || t === j) continue; const [px, py] = put(t.x, t.z); x.fillStyle = t.team === j.team ? '#4aa8ff' : '#ff3b30'; x.beginPath(); x.arc(px, py, t.onGround ? 2.5 : 4, 0, Math.PI * 2); x.fill(); }
-    for (const m of shots) if (m.k === 'm') { const [px, py] = put(m.x, m.z); x.fillStyle = '#ff3b30'; x.fillRect(px - 2, py - 2, 4, 4); }
-    x.globalAlpha = 1; x.fillStyle = G; x.font = '600 11px ui-monospace, Menlo, Consolas, monospace'; txt('10 km', cx, cy + R + 10, 'center'); x.font = '600 15px ui-monospace, Menlo, Consolas, monospace'; }
+    for (const t of jets) { if (!t.alive || t === j || (t.team !== j.team && Math.hypot(t.x - j.x, t.y - j.y, t.z - j.z) > SENSE.air)) continue; const [px, py] = put(t.x, t.z); x.fillStyle = t.team === j.team ? '#4aa8ff' : '#ff3b30'; x.beginPath(); x.arc(px, py, t.onGround ? 2.5 : 4, 0, Math.PI * 2); x.fill(); }
+    for (const m of shots) if (m.k === 'm' && (m.tgt === j || Math.hypot(m.x - j.x, m.y - j.y, m.z - j.z) < SENSE.msl)) { const [px, py] = put(m.x, m.z); x.fillStyle = '#ff3b30'; x.fillRect(px - 2, py - 2, 4, 4); }
+    x.globalAlpha = 1; x.fillStyle = G; x.font = '600 11px ui-monospace, Menlo, Consolas, monospace'; txt(`${SENSE.scope / 1000} km`, cx, cy + R + 10, 'center'); x.font = '600 15px ui-monospace, Menlo, Consolas, monospace'; }
   // the bottom line: throttle, gear, brakes, weapons
   const ab = j.spec.ab && j.throttle > 0.95;
   txt(`THR ${Math.round(j.throttle * 100)}%${ab ? ' AB' : ''}${j.gear ? '  GEAR' : ''}${j.ctl.brake ? '  BRK' : ''}${VIEW.zoomed ? '  ZOOM' : ''}${VIEW.free ? '  FREE LOOK' : ''}`, 24, H - 84);
@@ -477,14 +476,54 @@ function drawOspreyHud(j, camera, dt, me) {
   // status line: hover hold, ramp, gear, people aboard
   const pax = aboard(j).length, st = [];
   if (j.hold) st.push(['HOVER HOLD', AMB]); if (j.rampOpen || j.ramp < 0.3) st.push([j.rampOpen ? 'RAMP OPEN' : 'RAMP CLOSING', AMB]); st.push([j.gear ? 'GEAR DOWN' : 'GEAR UP', G]); st.push([`${pax} ABOARD`, G]);
-  st.forEach(([t, col], i) => { x.fillStyle = col; txt(t, W - 24, 28 + i * 24, 'right'); }); x.fillStyle = G;
+  st.forEach(([t, col], i) => { x.fillStyle = col; txt(t, W - 24, 230 + i * 24, 'right'); }); x.fillStyle = G;
+  // threats: enemy aircraft within 4 km (friendly ones always), missiles within 3 km or coming for you; on screen a
+  // box (enemy) or diamond (friendly) with the range, off screen an arrow round the edge; the radar scope top right
+  { const RED = '#ff3b30', BLUE = '#4aa8ff', qi = camera.quaternion.clone().invert();
+    const edge = (wx, wy, wz, col, label) => { const v = new THREE.Vector3(wx, wy, wz).sub(camera.position).applyQuaternion(qi), a = Math.atan2(-v.y, v.x), ex = W / 2 + Math.cos(a) * (W / 2 - 46), ey = H / 2 + Math.sin(a) * (H / 2 - 46);
+      x.fillStyle = col; x.save(); x.translate(ex, ey); x.rotate(a); x.beginPath(); x.moveTo(14, 0); x.lineTo(-6, -9); x.lineTo(-2, 0); x.lineTo(-6, 9); x.closePath(); x.fill(); x.restore(); txt(label, ex - Math.cos(a) * 26, ey - Math.sin(a) * 18, 'center'); };
+    x.lineWidth = 2.2;
+    for (const t of jets) {
+      if (!t.alive || t === j || t.onGround) continue;
+      const d = Math.hypot(t.x - j.x, t.y - j.y, t.z - j.z), foe = t.team !== j.team, col = foe ? RED : BLUE; if (foe && d > SENSE.air) continue;
+      const p = scr(camera, t.x, t.y, t.z, W, H), on = p && p.x > 20 && p.y > 20 && p.x < W - 20 && p.y < H - 20; x.strokeStyle = x.fillStyle = col;
+      if (on) { if (foe) x.strokeRect(p.x - 14, p.y - 14, 28, 28); else { x.beginPath(); x.moveTo(p.x, p.y - 12); x.lineTo(p.x + 12, p.y); x.lineTo(p.x, p.y + 12); x.lineTo(p.x - 12, p.y); x.closePath(); x.stroke(); } txt(`${t.spec.name.replace('MV-22B ', '')} ${(d / 1000).toFixed(1)} km`, p.x + 18, p.y + 14); }
+      else edge(t.x, t.y, t.z, col, `${foe ? '' : 'F '}${(d / 1000).toFixed(1)}`);
+    }
+    const inc = shots.filter(m => m.k === 'm' && m.tgt === j && !m.fooled && !m.decoy);
+    for (const m of shots) {
+      if (m.k !== 'm') continue; const d = Math.hypot(m.x - j.x, m.y - j.y, m.z - j.z), mine = m.tgt === j; if (d > SENSE.msl && !mine) continue;
+      const p = scr(camera, m.x, m.y, m.z, W, H), on = p && p.x > 20 && p.y > 20 && p.x < W - 20 && p.y < H - 20; x.strokeStyle = x.fillStyle = RED;
+      if (on) { x.lineWidth = 1.8; x.strokeRect(p.x - 6, p.y - 6, 12, 12); x.font = '600 12px ui-monospace, Menlo, Consolas, monospace'; txt(`MSL ${(d / 1000).toFixed(1)}`, p.x, p.y + 17, 'center'); x.font = '600 15px ui-monospace, Menlo, Consolas, monospace'; }
+      else if (mine) edge(m.x, m.y, m.z, RED, `MSL ${(d / 1000).toFixed(1)}`);
+    }
+    // the scope: heading up, 6 km
+    const R = 78, cx = W - R - 24, cy = R + 24, k = R / SENSE.scope, fa = Math.atan2(f.x, -f.z);
+    x.globalAlpha = 0.85; x.strokeStyle = G; x.lineWidth = 1.2; x.beginPath(); x.arc(cx, cy, R, 0, Math.PI * 2); x.stroke(); x.beginPath(); x.arc(cx, cy, R * SENSE.air / SENSE.scope, 0, Math.PI * 2); x.stroke();
+    x.beginPath(); x.moveTo(cx, cy - 7); x.lineTo(cx + 5, cy + 5); x.lineTo(cx - 5, cy + 5); x.closePath(); x.fillStyle = G; x.fill();
+    const put = (wx, wz) => { const dx = wx - j.x, dz = wz - j.z, rx = dx * Math.cos(fa) + dz * Math.sin(fa), ry = -dx * Math.sin(fa) + dz * Math.cos(fa); const L = Math.hypot(rx, ry) * k, s2 = L > R ? R / L : 1; return [cx + rx * k * s2, cy + ry * k * s2]; };
+    for (const t of jets) { if (!t.alive || t === j || (t.team !== j.team && Math.hypot(t.x - j.x, t.y - j.y, t.z - j.z) > SENSE.air)) continue; const [px, py] = put(t.x, t.z); x.fillStyle = t.team === j.team ? BLUE : RED; x.beginPath(); x.arc(px, py, t.onGround ? 2.5 : 4, 0, Math.PI * 2); x.fill(); }
+    for (const m of shots) if (m.k === 'm' && (m.tgt === j || Math.hypot(m.x - j.x, m.y - j.y, m.z - j.z) < SENSE.msl)) { const [px, py] = put(m.x, m.z); x.fillStyle = RED; x.fillRect(px - 3, py - 3, 6, 6); }
+    x.globalAlpha = 1; x.fillStyle = G; x.font = '600 11px ui-monospace, Menlo, Consolas, monospace'; txt(`${SENSE.scope / 1000} km · enemies ${SENSE.air / 1000} km`, cx, cy + R + 12, 'center'); x.font = '600 15px ui-monospace, Menlo, Consolas, monospace';
+    // the missile warning: what kind, which way it's coming from, what to drop; and a beep
+    if (shots.some(m => m.k === 'm' && m.tgt === j)) {
+      VIEW.warnT += dt; const blink = Math.floor(VIEW.warnT * 3) % 2 === 0, heat = m => m.sam || m.heat;
+      const near = inc.sort((p, q) => Math.hypot(p.x - j.x, p.y - j.y, p.z - j.z) - Math.hypot(q.x - j.x, q.y - j.y, q.z - j.z))[0];
+      if (near) { const v = new THREE.Vector3(near.x - j.x, 0, near.z - j.z), rel = Math.atan2(v.x, -v.z) - Math.atan2(f.x, -f.z), clock = ((Math.round(rel / (Math.PI / 6)) % 12) + 12) % 12 || 12;
+        const cx2 = W / 2, cy2 = H / 2, r2 = 64; x.strokeStyle = x.fillStyle = RED; x.lineWidth = 2; x.globalAlpha = 0.9; x.beginPath(); x.arc(cx2, cy2, r2, 0, Math.PI * 2); x.stroke();
+        x.save(); x.translate(cx2 + Math.sin(rel) * r2, cy2 - Math.cos(rel) * r2); x.rotate(rel); x.beginPath(); x.moveTo(0, 12); x.lineTo(-9, -6); x.lineTo(9, -6); x.closePath(); x.fill(); x.restore(); x.globalAlpha = 1;
+        if (blink) { x.font = '700 17px ui-monospace, Menlo, Consolas, monospace'; txt(`MISSILE ${clock} O'CLOCK · ${(Math.hypot(near.x - j.x, near.y - j.y, near.z - j.z) / 1000).toFixed(1)} km · ${heat(near) ? `${key('oFlare').toUpperCase()} FLARES` : `${key('oChaff').toUpperCase()} CHAFF`}`, W / 2, H / 2 - 150, 'center'); x.font = '600 15px ui-monospace, Menlo, Consolas, monospace'; } }
+      else if (blink) txt('MISSILE DECOYED', W / 2, H / 2 - 150, 'center');
+      if ((VIEW.beep = (VIEW.beep || 0) - dt) <= 0) { VIEW.beep = 0.35; sfx('ui'); }
+    }
+    x.strokeStyle = x.fillStyle = G; x.lineWidth = 1.6;
+  }
   // warnings
   const warn = [];
   if (j.rpm < 0.92 && j.onGround) warn.push(`ROTORS SPOOLING ${Math.round(j.rpm * 100)}%`);
   if (!j.onGround && h < 0.4 && fwdSpeed(j) < 50) warn.push('TOO SLOW FOR THE WING: NACELLES UP');
   if (!j.onGround && j.nac < 60 && alt < 60) warn.push('NACELLES UP TO LAND: THE ROTORS WILL HIT');
   if (!j.onGround && alt < 30 && j.vel.y < -6) warn.push('SINK RATE');
-  if (j.warn > 0) warn.push('MISSILE');
   x.font = '700 17px ui-monospace, Menlo, Consolas, monospace'; warn.forEach((t, i) => { x.fillStyle = t === 'MISSILE' || t === 'SINK RATE' ? RED : AMB; txt(t, W / 2, H / 2 - 120 - i * 26, 'center'); }); x.fillStyle = G;
   // the keys: a list on the left (I hides it), and a tip for what to do next
   if (VIEW.oKeys !== false) {

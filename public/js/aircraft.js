@@ -335,15 +335,18 @@ function gunStep(j, dt, trigger) {
 }
 export const pilotGun = (j, dt, trigger) => gunStep(j, dt, trigger);
 bhooks.onHE = (b, x, y, z) => { const big = b.w?.id === 'gau8'; warheadBlast(x, y, z, big ? HEI30_WH : HEI_WH, b.shooter, big ? GAU8.name : GUN.name, 'ground'); };
-// locks. AIM-120 radar: the enemy jet nearest the nose within 35 degrees and 9 km, held 1.2 s (1.8 s on a jet with an
-// ECM pod). AIM-9X heat seeker: off-boresight, within 40 degrees and 5 km, 0.6 s. Gun: tracks a jet for the lead circle.
+// how far aircraft see other aircraft and missiles (HUD markers, the radar scope, locks, bots). Shorter since Dec 24:
+// enemy aircraft 4 km (was unlimited on the HUD, 9 km for locks), missiles 3 km unless one is coming for you
+export const SENSE = { air: 4000, msl: 3000, scope: 6000 };
+// locks. AIM-120 radar: the enemy jet nearest the nose within 35 degrees and 4 km, held 1.2 s (1.8 s on a jet with an
+// ECM pod). AIM-9X heat seeker: off-boresight, within 40 degrees and 3 km, 0.6 s. Gun: tracks a jet for the lead circle.
 // AGM-65 seeker: the enemy vehicle nearest the nose within 10 degrees and 7 km, 0.8 s (or what the pod is locked on).
 function lockStep(j, dt) {
   const k = j.sel;
   if (k === 'agm') { j.lock = null; seekGround(j, dt); return; }
   j.glock = null; j.glockT = 0;
   if (!['gun', 'aim', 'aim9'].includes(k) || (k !== 'gun' && !count(j, k))) { j.lock = null; j.lockT = 0; return; }
-  const f = fwdOf(j, new THREE.Vector3()), R = k === 'gun' ? [50, 3000, 0.7] : k === 'aim9' ? [200, 5000, 0.77] : [300, 9000, 0.82];
+  const f = fwdOf(j, new THREE.Vector3()), R = k === 'gun' ? [50, 2000, 0.7] : k === 'aim9' ? [200, 3000, 0.77] : [300, SENSE.air, 0.82];
   let best = null, bs = R[2];
   for (const t of jets) { if (t === j || !t.alive || t.team === j.team || t.onGround) continue; const dx = t.x - j.x, dy = t.y - j.y, dz = t.z - j.z, d = Math.hypot(dx, dy, dz); if (d > R[1] || d < R[0]) continue; const c = (dx * f.x + dy * f.y + dz * f.z) / d; if (c > bs) { bs = c; best = t; } }
   if (best !== j.lock) { j.lock = best; j.lockT = 0; } else if (best) j.lockT += dt;
@@ -763,7 +766,7 @@ function pilotAI(j, dt) {
       const t = b.tgt, d = Math.hypot(t.x - j.x, t.y - j.y, t.z - j.z), lead = Math.min(3, d / 900);
       goTo(t.x + t.vel.x * lead, t.y + t.vel.y * lead, t.z + t.vel.z * lead);
       const msl = j.type === 'a10' ? 'aim9' : 'aim';
-      j.sel = count(j, msl) && d > (msl === 'aim9' ? 600 : 1200) && d < (msl === 'aim9' ? 3800 : 9000) ? msl : 'gun';
+      j.sel = count(j, msl) && d > (msl === 'aim9' ? 600 : 1200) && d < (msl === 'aim9' ? 2900 : SENSE.air - 100) ? msl : 'gun';
       if (j.sel === msl && j.lock === t && locked(j) && (b.relT -= dt) <= 0 && shots.filter(m => m.k === 'm' && m.from === j && m.tgt === t).length < 1) { fireMissile(j, t, null, msl === 'aim9'); b.relT = 6; }
       const ang = Math.acos(Math.max(-1, Math.min(1, _v.set(t.x - j.x, t.y - j.y, t.z - j.z).normalize().dot(fwd))));
       gunStep(j, dt, j.sel === 'gun' && d < 1000 && ang < 0.03);
@@ -835,7 +838,7 @@ function think(j, b) {
   if (b.st === 'rtb') { if (!empty && !hurt) {} else return; }
   if (empty || hurt) { b.st = 'rtb'; b.wp = 0; j.podLock = null; return; }
   // enemy jets in the air nearby (an A-10 only takes on one that comes close)
-  const foe = jets.filter(t => t.alive && t.team !== j.team && !t.onGround && Math.hypot(t.x - j.x, t.z - j.z) < (a10 ? 3000 : count(j, 'aim') ? 8000 : 3000)).sort((p, q) => Math.hypot(p.x - j.x, p.z - j.z) - Math.hypot(q.x - j.x, q.z - j.z))[0];
+  const foe = jets.filter(t => t.alive && t.team !== j.team && !t.onGround && Math.hypot(t.x - j.x, t.z - j.z) < (a10 ? 2500 : count(j, 'aim') ? SENSE.air : 2500)).sort((p, q) => Math.hypot(p.x - j.x, p.z - j.z) - Math.hypot(q.x - j.x, q.z - j.z))[0];
   if (foe && (count(j, a10 ? 'aim9' : 'aim') || j.gun > 40)) { b.st = 'fight'; b.tgt = foe; j.podLock = null; return; }
   if (b.st === 'egress' && b.t < 10) return;
   if ((b.st === 'bomb' || b.st === 'strafe' || b.st === 'agm') && b.gt && b.t < 60) return;
