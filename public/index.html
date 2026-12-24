@@ -27,7 +27,9 @@ button.ghost{background:transparent;border:1px solid #6b6450}
 <body>
 <style>
 #load{position:fixed;inset:0;z-index:50;display:grid;grid-template-rows:1fr auto;background:radial-gradient(120% 80% at 70% 110%,#6a3a1c 0%,#2b1d12 38%,#14130f 70%);overflow:hidden}
-#load .art{position:absolute;inset:auto 0 0 0;height:58%;pointer-events:none}
+/* title and loading background picture, darkened in the middle and at the bottom so the title, buttons and credits stay readable */
+#load::before{content:"";position:absolute;inset:0;background:radial-gradient(70% 60% at 50% 45%,rgba(12,9,6,.62) 0%,rgba(12,9,6,.38) 60%,rgba(12,9,6,.2) 100%),linear-gradient(180deg,rgba(12,9,6,.35) 0%,rgba(12,9,6,0) 30%,rgba(12,9,6,0) 65%,rgba(12,9,6,.6) 100%),url(img/title-bg.webp) center 40%/cover no-repeat;pointer-events:none}
+#load .art{display:none}
 #load .mid{position:relative;display:grid;place-content:center;justify-items:center;text-align:center;padding:24px;gap:6px}
 #load .studio{font:600 15px 'Barlow Condensed',sans-serif;color:var(--cu2);letter-spacing:.08em}
 #load h1{margin:0;font-size:clamp(44px,9vw,104px);line-height:.95;font-weight:700;color:#f3e6cc;text-shadow:0 4px 30px rgba(200,116,63,.35)}
@@ -525,7 +527,7 @@ if (location.hostname === 'coppercrater.pages.dev' || location.hostname.endsWith
 addEventListener('error', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Something failed to load: ' + (e.message || e.target?.src || 'unknown error') + '. Try reloading the page.'; });
 addEventListener('unhandledrejection', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Error: ' + (e.reason?.message || e.reason); });
 </script>
-<script>window.CC_BUILD = '1798089600';</script>
+<script>window.CC_BUILD = '1798089700';</script>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
 </script>
