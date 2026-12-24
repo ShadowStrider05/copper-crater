@@ -2082,3 +2082,10 @@ async function prebakeMaps() {
 }
 if (globalThis.WHG?.prebake) prebakeMaps();
 else if (hot?.ready) hot.ready(d => boot(d)); else boot(hot?.data);
+// PREVIEW ONLY (not for main): Shift+E ends the match with made-up wounds, to look at the after-match screens
+if (/glstub/.test(location.search)) addEventListener('keydown', e => {
+  if (!(e.shiftKey && e.code === 'KeyE') || GAME.state !== 'play') return;
+  const parts = ['head', 'chest', 'belly', 'armL', 'armR', 'legL', 'legR'];
+  actors.forEach((a, i) => { if (a.team !== ME.team) return; const w = { d: {}, lost: {}, deaths: i % 7 }; for (const p of parts) if (Math.random() < 0.5) w.d[p] = Math.random() * 3; if (i % 4 === 1) w.lost.legL = 1; if (i % 5 === 2) w.lost.armR = 1; if (a === ME) { w.lost.legL = 1; w.lost.shinR = 1; w.deaths = 5; } a.wear = w; });
+  GAME.state = 'end'; GAME.winner = ME.team;
+});
