@@ -52,3 +52,5 @@
     return orig.call(this, type, attrs);
   };
 })();
+// preview: P releases the mouse (like Esc in a real browser) so the pause menu can be seen
+if (/glstub/.test(location.search + location.hash)) addEventListener('keydown', e => { if (e.code === 'KeyP' && e.shiftKey) document.exitPointerLock?.(); }, true);

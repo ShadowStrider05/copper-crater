@@ -33,8 +33,12 @@ const nice = n => n < 10000 ? Math.round(n / 100) * 100 : n < 100000 ? Math.roun
 export const RANKS = NAMES.map(([name, short], i) => ({ name, short, xp: i ? nice(XP_TOP * Math.pow(i / (NAMES.length - 1), CURVE)) : 0 }));
 // what each thing is worth (the campaign adds its own sources with addXP)
 export const XP = { kill: 100, head: 50, assist: 50, score: 1, minute: 40, finish: 400, win: 600 };
+// bigger, longer modes pay more for everything (William, Dec 24): TDM least, then Frontline, Operations, the campaign most
+export const MODE_XP = { tdm: 1, front: 1.25, ops: 1.5, camp: 2, range: 0 };
+// finishing and winning pay more for longer matches: half for 5 minutes or less, full at 10, up to 3x at 30 or more
+export const lengthMul = mins => Math.min(3, Math.max(0.5, mins / 10));
 
-// What the campaign makes you earn. Starter kit: M4A1, M9, iron sights, red dot, no muzzle device, standard mags.
+// What the campaign makes you earn. Starter kit: M4A1 as it comes (red dot, flash hider, vertical grip), M9, standard mags.
 // Every gun and attachment is open by Sergeant Major of the Army (about 100 hours); the ranks above are for standing.
 export const UNLOCKS = {
   // rifles and SMGs
@@ -47,8 +51,8 @@ export const UNLOCKS = {
   mp18: 3, r357: 4, deagle: 8,
   // attachments
   'optic:holo': 2, 'optic:x3': 4, 'optic:scope': 6,
-  'muzzle:flash': 1, 'muzzle:comp': 3, 'muzzle:supp': 7,
-  'under:vgrip': 1, 'under:agrip': 4, 'under:bipod': 5,
+  'muzzle:comp': 3, 'muzzle:supp': 7,
+  'under:agrip': 4, 'under:bipod': 5,
   'mag:fast': 3, 'mag:ext': 4,
 };
 

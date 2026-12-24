@@ -38,7 +38,7 @@ import { NET, LOBBY_SIZES, initNet, netTick, startHosting, stopHosting, rehost, 
 import { onlineAvailable, listMatches, PROTO } from './net.js';
 import { UPD, BUILD, live, newer, initUpdates, startChecks, checkUpdate, readyToSwitch, switchTo } from './update.js';
 import { loadBrain, learnInfo } from './learn.js';
-import { RANKS, XP, getProgress, addXP, onProgress, isUnlocked, rankFor, lockedIn, campaignKit, catalog } from './progress.js';
+import { RANKS, XP, MODE_XP, lengthMul, getProgress, addXP, onProgress, isUnlocked, rankFor, lockedIn, campaignKit, catalog } from './progress.js';
 
 const $ = id => document.getElementById(id);
 const tick = () => new Promise(r => setTimeout(r, 0));
@@ -304,9 +304,12 @@ function pause() {
 function playLayout() {
   const inL = !!lobbyView;
   $('pausePanel').style.display = started && !inL ? '' : 'none';
+  const waiting = started && !inL && isClient() && GAME.state === 'end';
+  $('resume').style.display = waiting ? 'none' : '';
+  $('pausePanel').querySelector('h3').textContent = waiting ? 'Waiting for the host' : 'Paused';
   $('playHome').style.display = !started && !inL ? '' : 'none';
   $('mBack').style.display = started || inL ? 'none' : '';
-  if (started) $('pauseInfo').textContent = matchLine();
+  if (started) $('pauseInfo').textContent = waiting ? `${NET.hostName || 'The host'} is setting up the next match. You'll join it here when it starts.` : matchLine();
 }
 const matchLine = () => GAME.mode === 'camp' ? `Campaign · ${MAP.name}` : GAME.mode === 'range' ? `Firing range · ${MAP.name}` : `${MODE_NAMES[GAME.mode] || 'Match'} · ${MAP.name}${NET.role === 'client' ? ' · online' : NET.role === 'host' && S.listed ? ' · hosting online' : ''}`;
 const MODE_NAMES = { tdm: 'Team Deathmatch', front: 'Frontline', ops: 'Operations', range: 'Firing Range', camp: 'Campaign' };
@@ -430,7 +433,9 @@ $('goCamp').onclick = () => {
   msg(GAME.msg || `Campaign · ${MAP.name} · Fort Albion. Your war map is on M${lk.length ? ` · ${lk.length} locked item${lk.length > 1 ? 's' : ''} swapped for your rank` : ''}`, 6);
 };
 $('again').onclick = () => {
-  if (isClient()) { msg('Waiting for the host to start the next match', 3); return; }
+  sfx('ui');
+  // someone else's match: wait in the lobby area until the host starts the next one
+  if (isClient()) { $('board').style.display = 'none'; $('aar').style.display = 'none'; pause(); return; }
   // everyone goes back to the match setup with the same settings
   if (lastLobby) { hostLobby(lastLobby); return; }
   createGame(GAME.mode === 'ops' || GAME.mode === 'front' ? GAME.mode : 'tdm');
@@ -585,7 +590,7 @@ function beginMatch() {
   if ($('aar')) $('aar').style.display = 'none';
   Object.assign(M, { on: true, mode: GAME.mode, t0: performance.now(), mins: 0, k: ME.kills | 0, s: ME.score | 0, d: ME.deaths | 0, as: ME.assists | 0, heads: 0, xp: {}, start: getProgress(), unl: new Set(catalog().flatMap(g => g.items).filter(x => isUnlocked(x.id)).map(x => x.id)), done: false, kills: 0, deaths: 0, assists: 0 });
 }
-function gain(src, n) { if (!n || n <= 0) return; M.xp[src] = (M.xp[src] || 0) + n; addXP(n, src); }
+function gain(src, n) { n = Math.round((n || 0) * (MODE_XP[M.mode] ?? 1)); if (n <= 0) return; M.xp[src] = (M.xp[src] || 0) + n; addXP(n, src); }
 function xpTick() {
   if (!M.on || M.done || !started || !ME) return;
   const k = ME.kills | 0, s = ME.score | 0, d = ME.deaths | 0, as = ME.assists | 0;
@@ -611,8 +616,8 @@ function endMatch(left = false) {
   if (!M.on || M.done) return;
   xpTick(); M.done = true;
   if (left || M.mode === 'range' || M.mode === 'camp') { M.on = false; return; }
-  const won = !!GAME.winner && GAME.winner === ME.team;
-  gain('Match finished', XP.finish); if (won) gain('Win', XP.win);
+  const won = !!GAME.winner && GAME.winner === ME.team, len = lengthMul((performance.now() - M.t0) / 60000);
+  gain('Match finished', XP.finish * len); if (won) gain('Win', XP.win * len);
   M.won = won; renderAAR();
 }
 { let was = GAME.state; setInterval(() => { if (GAME.state === 'end' && was !== 'end') endMatch(false); was = GAME.state; }, 500); }
@@ -624,7 +629,7 @@ function renderAAR() {
   const mins = Math.max(1, Math.round((performance.now() - M.t0) / 60000));
   box.innerHTML = `<div class="aarIn">
     <div class="aarHead"><span class="rk big">${esc(p.short)}</span><div style="flex:1;min-width:0">
-      <div class="aarK">After action report · ${esc(MODE_NAMES[M.mode] || 'Match')} · ${esc(MAP.name)} · ${mins} min${M.won ? ' · victory' : ''}</div>
+      <div class="aarK">After action report · ${esc(MODE_NAMES[M.mode] || 'Match')} · ${esc(MAP.name)} · ${mins} min${M.won ? ' · victory' : ''}${(MODE_XP[M.mode] ?? 1) !== 1 ? ` · XP x${MODE_XP[M.mode]}` : ''}</div>
       <h3>${ups > 0 ? `Promoted to ${esc(p.rankName)}` : esc(p.rankName)}</h3>
       <div class="aarBar"><i class="old" style="width:${ups > 0 ? 0 : Math.round(s0.frac * 100)}%"></i><i class="new" style="width:0" data-w="${Math.round(p.frac * 100)}"></i></div>
       <div class="note">${p.xp.toLocaleString()} XP${p.max ? ' · top rank' : ` · ${p.toNext.toLocaleString()} to ${esc(p.next)}`}</div></div>
