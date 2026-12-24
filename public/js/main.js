@@ -46,6 +46,7 @@ import { NET, LOBBY_SIZES, initNet, netTick, startHosting, stopHosting, rehost, 
 import { onlineAvailable, listMatches, PROTO } from './net.js';
 import { UPD, BUILD, live, newer, initUpdates, startChecks, checkUpdate, readyToSwitch, switchTo } from './update.js';
 import { loadBrain, learnInfo } from './learn.js';
+import { gunPicture } from './gunshot.js';
 import { squadPhoto, lobbyLineup, renderLobbyLineup, lobbyLabels, teamCss } from './lineup.js';
 import { RANKS, XP, MODE_XP, lengthMul, getProgress, addXP, onProgress, isUnlocked, rankFor, lockedIn, campaignKit, catalog } from './progress.js';
 
@@ -543,6 +544,31 @@ function applyLoadout() { setLoadout(ME, kitNow()); if (GAME.mode === 'range' &&
 let loSlot = 'primary';
 const lists = Object.fromEntries(KIT_SLOTS.map(([slot, , ids]) => [slot, ids]));
 const attKey = Object.fromEntries(KIT_SLOTS.map(([slot, att]) => [slot, att]));
+// pictures of the guns (gunshot.js): drawn a few at a time so opening the screen doesn't stall
+const GPQ = []; let gpBusy = false;
+function gunImg(id, att, w, h) { return id && WEAPONS[id] ? `<img class="gp" alt="" data-gid="${esc(id)}" data-gatt="${esc(JSON.stringify(att || {}))}" data-w="${w}" data-h="${h}">` : ''; }
+function fillGunPics(root) {
+  root.querySelectorAll('img[data-gid]:not([src])').forEach(i => GPQ.push(i));
+  if (gpBusy || !GPQ.length) return; gpBusy = true;
+  const step = () => {
+    const t0 = performance.now();
+    while (GPQ.length && performance.now() - t0 < 14) {
+      const i = GPQ.shift(); if (!i.isConnected || i.getAttribute('src')) continue;
+      let att = {}; try { att = JSON.parse(i.dataset.gatt || '{}'); } catch {}
+      const u = gunPicture(renderer, i.dataset.gid, att, +i.dataset.w, +i.dataset.h); if (u) i.src = u; else i.remove();
+    }
+    if (GPQ.length) requestAnimationFrame(step); else gpBusy = false;
+  };
+  requestAnimationFrame(step);
+}
+function renderShowcase(kit) {
+  const box = $('loShow'); if (!box) return;
+  const desc = (id, att) => { const b = build(id, att || {}), w = WEAPONS[id]; const bits = [b.att.optic && b.att.optic !== 'iron' ? OPTICS[b.att.optic]?.name : '', ...['muzzle', 'under', 'mag'].map(k => b.att[k] && w.slots?.[k]?.length > 1 && b.att[k] !== w.slots[k][0] ? ATTACH[k][b.att[k]]?.name : '')].filter(Boolean); return `${esc(w.cls)} · ${esc(w.cal)}${bits.length ? ' · ' + esc(bits.join(', ')) : ''}`; };
+  const bay = (slot, label, main, w, h) => { const id = slot === 'sidearm' ? kit.sidearm || 'p9' : kit[slot], att = kit[attKey[slot]] || {};
+    return `<div class="bay${main ? ' main' : ''}"><div class="k">${label}</div>${id && id !== 'none' && WEAPONS[id] ? `<div class="pic">${gunImg(id, att, w, h)}</div><div><b>${esc(WEAPONS[id].name)}</b><small>${desc(id, att)}</small></div>` : '<div class="pic none">Nothing carried</div><div></div>'}</div>`; };
+  box.innerHTML = bay('primary', 'Primary', true, 640, 230) + bay('secondary', 'Secondary', false, 420, 160) + bay('sidearm', 'Sidearm', false, 320, 160);
+  fillGunPics(box);
+}
 function updateKit(kit, key, value) {
   if (cargoMenu?.pending) { renderLoadout(); return; }
   kit[key] = value;
@@ -552,13 +578,15 @@ function updateKit(kit, key, value) {
 function renderLoadout() {
   const kit = cargoMenu?.draft || LO, stock = cargoMenu?.stock;
   if (!cargoMenu) renderSlots();
+  renderShowcase(kit);
   $('cargoTools').style.display = cargoMenu ? 'grid' : 'none';
   $('loadoutNote').style.display = cargoMenu ? 'none' : '';
   $('cargoApply').disabled = !!cargoMenu && (cargoMenu.pending || !stock);
   const tabs = `<div style="display:flex;gap:6px;margin-bottom:8px">${['primary', 'secondary', 'sidearm'].map(k => `<button data-slot="${k}" style="${loSlot === k ? '' : 'background:#2a271f'}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div>`;
   $('guns').innerHTML = tabs + lists[loSlot].map(id => id === 'none' ? `<button data-g="none" class="${(kit.secondary || 'none') === 'none' ? 'on' : ''}">Nothing<span>travel light</span></button>`
-    : `<button data-g="${id}" class="${kit[loSlot] === id ? 'on' : ''}">${esc(WEAPONS[id].name)}<span>${esc(WEAPONS[id].cls)} · ${esc(WEAPONS[id].cal)}${stock ? ` · ${stock.guns[id]} in 4x4` : ''}${stock ? '' : lockNote(id)}</span></button>`).join('');
+    : `<button data-g="${id}" class="${kit[loSlot] === id ? 'on' : ''}">${gunImg(id, {}, 240, 92)}<span class="gname">${esc(WEAPONS[id].name)}</span><span>${esc(WEAPONS[id].cls)} · ${esc(WEAPONS[id].cal)}${stock ? ` · ${stock.guns[id]} in 4x4` : ''}${stock ? '' : lockNote(id)}</span></button>`).join('');
   $('guns').querySelectorAll('button[data-slot]').forEach(b => b.onclick = () => { loSlot = b.dataset.slot; renderLoadout(); sfx('ui'); });
+  fillGunPics($('guns'));
   $('guns').querySelectorAll('button[data-g]').forEach(b => b.onclick = () => {
     if (cargoMenu?.pending || b.dataset.g === kit[loSlot]) return;
     kit[attKey[loSlot]] = {}; updateKit(kit, loSlot, b.dataset.g); sfx('ui');
@@ -595,8 +623,9 @@ function renderSlots() {
   const box = $('loSlots'); if (!box) return;
   box.innerHTML = LOS.list.map((x, i) => {
     const lk = lockedIn(x.kit);
-    return `<button class="lslot ${i === LOS.on ? 'on' : ''}" data-i="${i}"><b>${esc(x.name)}</b><small>${esc(kitLine(x.kit))}</small>${lk.length ? `<span class="lkw">Campaign: ${lk.length} locked</span>` : ''}</button>`;
+    return `<button class="lslot ${i === LOS.on ? 'on' : ''}" data-i="${i}"><b>${esc(x.name)}</b>${gunImg(x.kit.primary, x.kit[attKey.primary], 320, 108)}<small>${esc(kitLine(x.kit))}</small>${lk.length ? `<span class="lkw">Campaign: ${lk.length} locked</span>` : ''}</button>`;
   }).join('') + `<div style="display:flex;gap:6px;flex-wrap:wrap">${LOS.list.length < LO_MAX ? '<button class="ghost" id="loNew">New</button>' : ''}<button class="ghost" id="loRen">Rename</button>${LOS.list.length > 1 ? '<button class="ghost" id="loDel">Delete</button>' : ''}</div>`;
+  fillGunPics(box);
   box.querySelectorAll('.lslot').forEach(b => b.onclick = () => {
     if (cargoMenu) return; const i = +b.dataset.i; if (i === LOS.on) return;
     sfx('ui'); saveLOS(); LOS.on = i; LO = { ...LO, ...LOS.list[i].kit }; saveLO(); saveLOS(); if (GAME.mode === 'range') applyLoadout(); renderLoadout();

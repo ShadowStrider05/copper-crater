@@ -333,6 +333,20 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
 .lslot.on{border-color:var(--cu);background:#3a2a1e}.lslot:hover{border-color:#6b6450}
 .lslot .lkw{color:#f1a27a;font:500 12px Barlow,sans-serif;letter-spacing:0}
 .guns{display:grid;gap:6px}
+/* the guns on display: the loadout's three guns, then a picture on every slot and every gun in the list */
+#loShow{display:grid;grid-template-columns:minmax(0,2.1fr) minmax(0,1.2fr) minmax(0,1fr);gap:14px;max-width:1500px;margin:0 auto 18px}
+#loShow .bay{position:relative;display:grid;grid-template-rows:auto 1fr auto;min-height:190px;padding:12px 16px 14px;border:1px solid #4a4334;border-radius:10px;background:radial-gradient(90% 75% at 50% 55%,rgba(214,196,160,.2) 0%,rgba(120,98,70,.1) 45%,rgba(20,17,13,0) 75%),linear-gradient(180deg,#2c2820,#17140f);overflow:hidden}
+#loShow .bay::after{content:"";position:absolute;left:8%;right:8%;bottom:56px;height:14px;border-radius:50%;background:radial-gradient(closest-side,rgba(0,0,0,.55),rgba(0,0,0,0));pointer-events:none}
+#loShow .bay.main{border-color:var(--cu)}
+#loShow .k{font:600 12px 'Barlow Condensed',sans-serif;letter-spacing:.2em;text-transform:uppercase;color:var(--cu2)}
+#loShow .pic{display:grid;place-items:center;min-height:110px}#loShow .pic img{width:100%;max-height:150px;object-fit:contain;filter:drop-shadow(0 6px 10px rgba(0,0,0,.5))}
+#loShow .bay.main .pic img{max-height:190px}
+#loShow b{display:block;font:700 22px/1.1 'Barlow Condensed',sans-serif;color:#f3e6cc}#loShow small{display:block;font:500 13px Barlow,sans-serif;color:var(--dim)}
+#loShow .none{color:var(--dim);font:500 15px Barlow,sans-serif}
+@media (max-width:980px){#loShow{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}#loShow .bay.main{grid-column:1/-1}}
+.lslot .gp{width:100%;height:54px;object-fit:contain;margin:2px 0 2px;filter:drop-shadow(0 3px 5px rgba(0,0,0,.5))}
+.guns button .gp{width:120px;height:46px;object-fit:contain;flex:none;align-self:center;filter:drop-shadow(0 3px 5px rgba(0,0,0,.5))}
+.guns button .gname{flex:1;min-width:0;align-self:center}
 .guns button{display:flex;justify-content:space-between;gap:8px;background:#26231c;border:1px solid #3d382c;text-align:left;font-size:17px;padding:10px 14px}
 .guns button span{color:var(--dim);font:500 14px Barlow,sans-serif;text-align:right}
 .guns button.on{border-color:var(--cu);background:#3a2a1e}
@@ -498,6 +512,7 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
         <div class="btns"><button id="cargoApply">Apply and resupply</button> <button class="ghost" id="cargoBack">Back to match</button></div>
         <p class="note" id="cargoStatus" role="status"></p>
       </div>
+      <div id="loShow" aria-label="Your guns"></div>
       <div class="lo3"><div><h3 class="sec">Saved loadouts</h3><div id="loSlots"></div><p class="note">Pick a loadout to use it. Changes save to the loadout you're on. Locked items are only locked in the campaign.</p></div>
         <div><div class="guns" id="guns"></div><p class="note" id="loadoutNote">Pick a primary, an optional secondary (a launcher or a second gun) and a sidearm. Changes apply when you next spawn. On the range they apply right away.</p></div><div><div id="atts"></div><div class="stats" id="stats"></div></div></div>
     </div>
