@@ -14,7 +14,7 @@ export function setDetail(q) {
     loading = true;
     const ld = new THREE.TextureLoader(), ok = () => { if (DETAIL.A.value?.image && DETAIL.N.value?.image) DETAIL.on.value = 1; };
     const prep = t => { t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; t.anisotropy = 8; t.colorSpace = THREE.NoColorSpace; return t; };
-    DETAIL.A.value = prep(ld.load('tex/detail-a.webp', ok)); DETAIL.N.value = prep(ld.load('tex/detail-n.webp', ok));
+    DETAIL.A.value = prep(ld.load('tex/detail-a.webp?2', ok)); DETAIL.N.value = prep(ld.load('tex/detail-n.webp', ok));
   }
   DETAIL.on.value = want && DETAIL.A.value?.image && DETAIL.N.value?.image ? 1 : 0;
 }
