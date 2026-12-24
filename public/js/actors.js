@@ -8,7 +8,7 @@ import { bloodDrop, bloodHit, bloodPool, clearGore, puff } from './fx.js';
 import { heightAt } from './terrain.js';
 import { startRagdoll, push as ragPush, stepRagdoll, PART, ragPelvis } from './ragdoll.js';
 import { bakeTree, mergeGeometries, disposeTree, bakeGunParts } from './bake.js';
-import { makeSoldier, fixArms, bakeSoldierGeo, remainsMat, soldierPiece, forgetSoldier, SKIN_COUNT } from './soldiermodel.js';
+import { makeSoldier, fixArms, gripGun, bakeSoldierGeo, remainsMat, soldierPiece, forgetSoldier, SKIN_COUNT } from './soldiermodel.js';
 
 export const actors = [];
 export const hooks = { onKill: null, onDown: null, onHurtPlayer: null, onHurtRemote: null, onRevive: null, onNetRevive: null, onNetGiveUp: null, onGore: null };
@@ -73,7 +73,8 @@ export function setLoadout(a, lo) {
     disposeTree(a.body.gun.root);
   }
   const g = makeGun(a.weps[0], a.weps[0].att, true);
-  a.body.gun = { ...g, root: gunLOD(a.weps[0], bakeTree(g.root)) };
+  const W0 = a.weps[0].def; // how it is carried: a pistol out in front, a launcher's tube on the shoulder, anything else in the shoulder pocket
+  a.body.gun = { ...g, kind: W0.pistol ? 'pistol' : W0.launcher && a.weps[0].id !== 'gl40' ? 'tube' : 'long', root: gunLOD(a.weps[0], bakeTree(g.root)) };
   a.body.gunMount.add(a.body.gun.root);
 }
 // the gun a soldier carries: within about 30 m the full detailed model (the same one you hold, made the first time anyone
@@ -506,8 +507,10 @@ export function animate(a, dt, aimPitch) {
   const sprintArm = p.sprinting ? 1 : 0;
   b.arms[0].sh.rotation.set(1.25 - sprintArm * 0.7, -0.5, 0.2); b.arms[0].el.rotation.set(0.7, 0, 0);
   b.arms[1].sh.rotation.set(0.9 - sprintArm * 0.5, 0.25, -0.1); b.arms[1].el.rotation.set(1.05, 0, 0);
-  b.gunMount.rotation.set(-sprintArm * 0.5 - (a.action ? 0.8 : 0), sprintArm * 0.6, 0);
+  // lying down the body is tipped forward, so the gun is tipped back up to point ahead along the ground, not into it
+  b.gunMount.rotation.set(-sprintArm * 0.5 - (a.action ? 0.8 : 0) + (a.downed > 0 ? 0 : lie * 1.12), sprintArm * 0.6, 0);
   if (a.downed > 0) { b.arms[0].sh.rotation.set(2.6, 0, 0.3); b.gunMount.visible = false; }
+  else if (b.gun?.hands && !p.sprinting) gripGun(b, b.gun, a.action ? 0 : 1, 1, 1 - lie * 0.8);
   else fixArms(b);
 }
 export { PR };

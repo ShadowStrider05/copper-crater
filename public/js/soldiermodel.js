@@ -531,6 +531,27 @@ const RIG0 = { hipY: 0.95, thigh: [[-0.1, 0, 0], [0.1, 0, 0]], kneeY: -0.44, sh:
 const procedural = new Set(); // bodies still on the built-in model
 function sub(a, b) { return new V3(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
 // use the model: buf is soldier.bin, tex = { A, B } base colour textures and the shared normal map
+// the model's elbows and knees came with a hard switch from one bone to the next, so a bent arm pinched and spiked
+// (the sleeve folding through itself). Each point of the upper and lower limb is shared out between the two bones
+// smoothly over a short stretch either side of the joint instead, by how far along the limb it sits.
+function smoothJoints(pos, si, sw, nv, J) {
+  const V = (a) => new V3().fromArray(a);
+  const joints = [[7, 8, J.shL, J.elL, J.tipL, 0.075], [9, 10, J.shR, J.elR, J.tipR, 0.075], [3, 4, J.thighL, J.kneeL, J.footL, 0.085], [5, 6, J.thighR, J.kneeR, J.footR, 0.085]];
+  const p = new V3();
+  for (const [a, b, j0, j1, j2, r] of joints) {
+    const P0 = V(j0), P1 = V(j1), P2 = V(j2), ax = new V3().subVectors(P1, P0).normalize().add(new V3().subVectors(P2, P1).normalize()).normalize();
+    for (let v = 0; v < nv; v++) {
+      let only = true, any = false;
+      for (let k = 0; k < 4; k++) { const w = sw[v * 4 + k]; if (!w) continue; const bi = si[v * 4 + k]; if (bi === a || bi === b) any = true; else only = false; }
+      if (!any || !only) continue;
+      p.set(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]);
+      const t = p.sub(P1).dot(ax), x = Math.max(0, Math.min(1, (t + r) / (2 * r))), wb = x * x * (3 - 2 * x);
+      const qb = Math.round(wb * 255);
+      si[v * 4] = a; si[v * 4 + 1] = b; si[v * 4 + 2] = 0; si[v * 4 + 3] = 0;
+      sw[v * 4] = 255 - qb; sw[v * 4 + 1] = qb; sw[v * 4 + 2] = 0; sw[v * 4 + 3] = 0;
+    }
+  }
+}
 export function useSoldierModel(buf, tex) {
   const dv = new DataView(buf), hl = dv.getUint32(0, true), head = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, hl)));
   const bin = (4 + hl + 3) & ~3, J = head.joints;
@@ -559,6 +580,7 @@ export function useSoldierModel(buf, tex) {
     const pos = new THREE.BufferAttribute(at(L.pos, Float32Array, L.nv * 3), 3), nrm = new THREE.BufferAttribute(at(L.nrm, Int16Array, L.nv * 3), 3, true);
     const uv = new THREE.BufferAttribute(at(L.uv, Uint16Array, L.nv * 2), 2, true), si = new THREE.BufferAttribute(at(L.si, Uint8Array, L.nv * 4), 4), sw = new THREE.BufferAttribute(at(L.sw, Uint8Array, L.nv * 4), 4, true);
     const idx = at(L.idx, L.i32 ? Uint32Array : Uint16Array, L.ni);
+    if (!L.smoothed) { smoothJoints(at(L.pos, Float32Array, L.nv * 3), at(L.si, Uint8Array, L.nv * 4), at(L.sw, Uint8Array, L.nv * 4), L.nv, J); L.smoothed = true; }
     return L.parts.map(([st, n]) => {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', pos); g.setAttribute('normal', nrm); g.setAttribute('uv', uv); g.setAttribute('skinIndex', si); g.setAttribute('skinWeight', sw);
@@ -588,8 +610,9 @@ function skeletonGroups(rig) {
 }
 function bodyFrom(sk, rig) {
   const B = sk.bone, gunMount = new THREE.Group(); gunMount.position.fromArray(rig.gun); B.torso.add(gunMount);
+  const gunHome = gunMount.position.clone();
   const helm = new THREE.Group(); B.head.add(helm);
-  return { root: sk.root, hips: B.hips, torso: B.torso, head: B.head, helm, gunMount, hipY: rig.hipY, armIn: rig.armIn || 0, handL: rig.hand || 0.2,
+  return { root: sk.root, hips: B.hips, torso: B.torso, head: B.head, helm, gunMount, gunHome, hipY: rig.hipY, armIn: rig.armIn || 0, handL: rig.hand || 0.2,
     legs: [{ thigh: B.thighL, knee: B.kneeL }, { thigh: B.thighR, knee: B.kneeR }], arms: [{ sh: B.shL, el: B.elL }, { sh: B.shR, el: B.elR }] };
 }
 // hang the skinned parts on a body's bones
@@ -616,19 +639,67 @@ function upgrade(b) {
   b.hips.position.y = rig.hipY; b.head.position.y = rig.headY; b.hipY = rig.hipY;
   b.legs.forEach((l, i) => { l.thigh.position.fromArray(rig.thigh[i]); l.knee.position.set(0, rig.kneeY, 0); });
   b.arms.forEach((a, i) => { a.sh.position.fromArray(rig.sh[i]); a.el.position.set(0, rig.elY, 0); });
-  b.gunMount.position.fromArray(rig.gun); b.armIn = rig.armIn; b.handL = rig.hand;
+  b.gunMount.position.fromArray(rig.gun); b.gunHome?.copy(b.gunMount.position); b.armIn = rig.armIn; b.handL = rig.hand;
   dress(b, T);
 }
 // bring the hands in to the gun: each arm reaching forward is turned at the shoulder so its hand lands armIn nearer
 // the middle (none for an arm hanging down). Call after the pose is set; the pose is set fresh every frame.
 const _fa = new V3(), _fb = new V3(), _fq = new THREE.Quaternion();
 export function fixArms(b) {
+  b.hips.rotation.y = 0; b.torso.rotation.y = 0; b.head.rotation.y = 0; for (const l of b.legs) l.thigh.rotation.y = 0; if (b.gunHome) b.gunMount.position.copy(b.gunHome);
   if (!b.armIn) return;
   for (const ar of b.arms) {
     _fa.set(0, -b.handL, 0).applyQuaternion(ar.el.quaternion).add(ar.el.position).applyQuaternion(ar.sh.quaternion);
     const len = _fa.length(), w = Math.max(0, Math.min(1, -_fa.z / len * 1.4)); if (w <= 0) continue;
     _fb.copy(_fa); _fb.x -= Math.sign(ar.sh.position.x) * b.armIn * w;
     ar.sh.quaternion.premultiply(_fq.setFromUnitVectors(_fa.normalize(), _fb.normalize()));
+  }
+}
+// hold the gun properly: each hand is placed on its grip (the right on the pistol grip, the left on the handguard or its
+// grip) by turning the shoulder and bending the elbow (two-bone reach), with the elbow dropped down and out like a
+// shooter's. Everything is worked out in the torso's space, where the shoulders and the gun mount both sit.
+const _S = new V3(), _T = new V3(), _E = new V3(), _D = new V3(), _P = new V3(), _U = new V3(), _Q1 = new THREE.Quaternion(), DOWN = new V3(0, -1, 0);
+const _BUTT = new V3(), _Q2 = new THREE.Quaternion(), _Q3 = new THREE.Quaternion();
+export function gripGun(b, gun, reachL = 1, reachR = 1, blade = 1) {
+  const hands = gun?.hands; if (!hands) return fixArms(b);
+  // a long gun is shouldered: the body turns side-on to it (left shoulder forward), the head and the gun turn back to
+  // the front, and the gun sits with its stock in the pocket of the right shoulder instead of inside the chest
+  const kind = gun.kind || (hands.l.z - hands.r.z < -0.1 ? 'long' : 'pistol'), turn = (kind === 'pistol' ? 0.18 : 0.72) * blade;
+  if (b.gunHome) b.gunMount.position.copy(b.gunHome);
+  // the turn is shared between the hips and the chest, so the waist doesn't twist all of it
+  b.hips.rotation.y = -turn * 0.45; b.torso.rotation.y = -turn * 0.55; b.head.rotation.y = turn * 0.95; b.gunMount.rotation.y += turn;
+  for (const l of b.legs) l.thigh.rotation.y = turn * 0.3;
+  const sR = b.arms[1].sh.position; b.gunMount.updateMatrix();
+  if (kind === 'long') { // the stock's butt (a hand's width behind the pistol grip) in the pocket inside the right shoulder
+    _BUTT.set(0, -0.012, hands.r.z + 0.262).applyQuaternion(b.gunMount.quaternion);
+    b.gunMount.position.set(sR.x * 0.62 - _BUTT.x, sR.y - 0.07 - _BUTT.y, sR.z - 0.075 - _BUTT.z);
+  } else if (kind === 'tube') { // the tube rests on top of the right shoulder, the grip a forearm's length in front of it
+    _BUTT.set(0, 0, hands.r.z + 0.24).applyQuaternion(b.gunMount.quaternion);
+    b.gunMount.position.set(sR.x * 0.72 - _BUTT.x, sR.y + 0.1 - _BUTT.y, sR.z - _BUTT.z);
+  } else { // a pistol is held out in front in both hands, below the eyes
+    _BUTT.copy(hands.r).applyQuaternion(b.gunMount.quaternion);
+    b.gunMount.position.set(0.03 - _BUTT.x, sR.y - 0.16 - _BUTT.y, -0.38 - _BUTT.z);
+  }
+  b.gunMount.updateMatrix();
+  for (let i = 0; i < 2; i++) {
+    const ar = b.arms[i], h = i ? hands.r : hands.l, w = i ? reachR : reachL; if (!h || w <= 0) continue;
+    const side = Math.sign(ar.sh.position.x) || (i ? 1 : -1);
+    _S.copy(ar.sh.position); _T.copy(h).applyMatrix4(b.gunMount.matrix);
+    const A = Math.abs(ar.el.position.y), B = b.handL * 1.17; // the middle of the palm (handL is 70% of the way to the fingertips)
+    if (!i) for (let k = 0; k < 4 && _T.distanceTo(_S) > A + B - 0.01; k++) _T.copy(h).setZ(h.z + 0.03 * (k + 1)).applyMatrix4(b.gunMount.matrix); // slide the hand back along the handguard to reach it
+    _D.subVectors(_T, _S); let d = _D.length(); if (d < 1e-4) continue;
+    d = Math.min(A + B - 0.002, Math.max(Math.abs(A - B) + 0.002, d)); _D.normalize();
+    // where the elbow goes: along the reach, then out toward the pole (down, out to the side, a little back)
+    const x = (A * A - B * B + d * d) / (2 * d), hh = Math.sqrt(Math.max(0, A * A - x * x));
+    _P.set(side * 0.55, -1, 0.25).normalize(); _P.addScaledVector(_D, -_P.dot(_D)); if (_P.lengthSq() < 1e-6) _P.set(side, 0, 0); _P.normalize();
+    _E.copy(_S).addScaledVector(_D, x).addScaledVector(_P, hh);
+    // shoulder: from hanging straight down to pointing at the elbow; elbow: from the upper arm's line to the hand
+    _U.subVectors(_E, _S).normalize();
+    const qs = _Q1.setFromUnitVectors(DOWN, _U);
+    if (w < 1) ar.sh.quaternion.slerp(qs, w); else ar.sh.quaternion.copy(qs);
+    _T.copy(_S).addScaledVector(_D, d); _U.subVectors(_T, _E).normalize().applyQuaternion(_Q3.copy(ar.sh.quaternion).invert());
+    const qe = _Q2.setFromUnitVectors(DOWN, _U);
+    if (w < 1) ar.el.quaternion.slerp(qe, w); else ar.el.quaternion.copy(qe);
   }
 }
 // the body: same groups and joints as ever (the old box soldier's), so all the code that poses it still works

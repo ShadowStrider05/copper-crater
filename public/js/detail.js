@@ -114,6 +114,16 @@ export function detailize(mat, kind = 0, skip = '') { // skip: a float the mater
       ccCol = mix(vec4(1.), vec4(c.rgb * 2., c.a), ccAmt); ccNrm = mix(ccNrm, m, ccAmt); ccTilt = t * ccAmt;
     }
   }
+  #if CC_KIND == 7
+    // worn edges: where the surface turns sharply (the bevelled edges of each part) the finish is rubbed through, bare
+    // metal showing on the metal parts and a paler scuff on the polymer
+    if (ccOn > 0.5) {
+      float ccE = smoothstep(0.06, 0.28, length(fwidth(normal))) * (0.75 + 0.5 * ccCol.r - 0.25);
+      bool ccMetal = metalnessFactor > 0.2;
+      diffuseColor.rgb = mix(diffuseColor.rgb, ccMetal ? vec3(0.36, 0.37, 0.38) : diffuseColor.rgb * 1.45 + 0.03, clamp(ccE, 0., 1.) * (ccMetal ? 0.6 : 0.4));
+      roughnessFactor = mix(roughnessFactor, ccMetal ? 0.32 : roughnessFactor * 0.85, clamp(ccE, 0., 1.) * 0.7);
+    }
+  #endif
   float ccKeep = ${skip || '0.'};
   diffuseColor.rgb *= mix(ccCol.rgb, vec3(1.), ccKeep);
   roughnessFactor = mix(clamp(roughnessFactor * ccNrm.b * 2., 0.04, 1.), roughnessFactor, ccKeep);
