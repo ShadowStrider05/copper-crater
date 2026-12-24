@@ -12,14 +12,28 @@ function radial(stops, size = 64) {
 }
 export const TEX = {
   soft: radial([[0, 'rgba(255,255,255,1)'], [0.4, 'rgba(255,255,255,.6)'], [1, 'rgba(255,255,255,0)']]),
+  // smoke and dust: a lumpy, billowing puff, lit a little from above so it has some roundness
+  billow: (() => {
+    const S = 128, c = document.createElement('canvas'); c.width = c.height = S; const x = c.getContext('2d'), im = x.createImageData(S, S);
+    const R0 = [], hash = (i, j, k) => { const v = Math.sin(i * 127.1 + j * 311.7 + k * 74.7) * 43758.5453; return v - Math.floor(v); };
+    const vn = (u, v, k) => { const i = Math.floor(u), j = Math.floor(v), f = u - i, g = v - j, a = f * f * (3 - 2 * f), b = g * g * (3 - 2 * g);
+      return (hash(i, j, k) * (1 - a) + hash(i + 1, j, k) * a) * (1 - b) + (hash(i, j + 1, k) * (1 - a) + hash(i + 1, j + 1, k) * a) * b; };
+    const fb = (u, v) => vn(u * 4, v * 4, 1) * 0.5 + vn(u * 8, v * 8, 2) * 0.28 + vn(u * 16, v * 16, 3) * 0.14 + vn(u * 32, v * 32, 4) * 0.08;
+    for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+      const u = i / S, v = j / S, dx = u - 0.5, dy = v - 0.5, r = Math.hypot(dx, dy) * 2, n = fb(u, v);
+      const a = Math.max(0, Math.min(1, (1 - (r + (n - 0.5) * 0.5)) / 0.6)), e = Math.max(0, Math.min(1, (1 - r) / 0.25)), al = a * a * (3 - 2 * a) * e * e * (3 - 2 * e);
+      const lit = 0.78 + 0.22 * Math.max(-1, Math.min(1, -dy * 2.2 - dx * 0.6)) + (n - 0.5) * 0.25, l = Math.max(0, Math.min(255, lit * 255)), o = (j * S + i) * 4;
+      im.data[o] = im.data[o + 1] = im.data[o + 2] = l; im.data[o + 3] = al * 255;
+    }
+    x.putImageData(im, 0, 0); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; })(),
   scorch: radial([[0, 'rgba(8,6,5,1)'], [0.35, 'rgba(24,20,15,.9)'], [0.6, 'rgba(60,50,40,.35)'], [1, 'rgba(0,0,0,0)']], 32),
   // a bullet hole: a dark centre, a ragged ring of chipped, paler surface round it and a few hairline cracks
   hole: (() => {
     const S = 64, c = document.createElement('canvas'); c.width = c.height = S; const x = c.getContext('2d'), m = S / 2;
     const blob = (r, j, col) => { x.fillStyle = col; x.beginPath(); for (let i = 0; i <= 24; i++) { const a = i / 24 * 6.2832, rr = r * (1 - j / 2 + Math.random() * j); i ? x.lineTo(m + Math.cos(a) * rr, m + Math.sin(a) * rr) : x.moveTo(m + Math.cos(a) * rr, m + Math.sin(a) * rr); } x.fill(); };
-    blob(26, 0.5, 'rgba(70,62,52,0.28)'); blob(17, 0.55, 'rgba(205,196,182,0.55)'); blob(12, 0.4, 'rgba(120,108,94,0.85)');
+    blob(24, 0.35, 'rgba(70,62,52,0.18)'); blob(17, 0.55, 'rgba(205,196,182,0.55)'); blob(12, 0.4, 'rgba(120,108,94,0.85)');
     x.strokeStyle = 'rgba(30,26,22,0.55)'; x.lineWidth = 1;
-    for (let i = 0; i < 5; i++) { let a = Math.random() * 6.2832, px = m + Math.cos(a) * 10, pz = m + Math.sin(a) * 10; x.beginPath(); x.moveTo(px, pz); for (let k = 0; k < 4; k++) { a += (Math.random() - 0.5) * 0.9; px += Math.cos(a) * 4; pz += Math.sin(a) * 4; x.lineTo(px, pz); } x.stroke(); }
+    for (let i = 0; i < 5; i++) { let a = Math.random() * 6.2832, px = m + Math.cos(a) * 10, pz = m + Math.sin(a) * 10; x.beginPath(); x.moveTo(px, pz); for (let k = 0; k < 3; k++) { a += (Math.random() - 0.5) * 1.4; px += Math.cos(a) * 3; pz += Math.sin(a) * 3; x.lineTo(px, pz); } x.stroke(); }
     const g = x.createRadialGradient(m, m, 0, m, m, 9); g.addColorStop(0, 'rgba(6,5,4,1)'); g.addColorStop(0.6, 'rgba(14,12,10,0.95)'); g.addColorStop(1, 'rgba(30,26,22,0)');
     x.fillStyle = g; x.fillRect(0, 0, S, S);
     const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; })(),
@@ -40,7 +54,7 @@ let pi = 0;
 export function puff(x, y, z, color, size, life, vx = 0, vy = 0.6, vz = 0, add = false, grow = 1.6, g = 0) {
   const s = puffs[pi = (pi + 1) % puffs.length];
   s.position.set(x, y, z); s.material.color.set(color); s.material.opacity = 1;
-  s.material.blending = add ? THREE.AdditiveBlending : THREE.NormalBlending;
+  s.material.blending = add ? THREE.AdditiveBlending : THREE.NormalBlending; s.material.map = add ? TEX.soft : TEX.billow;
   s.material.rotation = Math.random() * 6.28;
   s.scale.setScalar(size); s.visible = true; Object.assign(s.userData, { life, max: life, size, vx, vy, vz, grow, g });
 }
@@ -150,7 +164,7 @@ export function explosionFx(x, y, z, big = 1, style = '') {
 // a 500 lb bomb (the photos): a flash and a short fireball, dark brown earth thrown up in spikes, a black-brown
 // column climbing 50 m and more, a grey-brown dust skirt rolling out along the ground, debris; it hangs for half a minute
 const bigPuffs = [];
-for (let i = 0; i < 140; i++) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: TEX.soft, transparent: true, depthWrite: false })); s.visible = false; s.userData = { life: 0 }; scene.add(s); bigPuffs.push(s); }
+for (let i = 0; i < 140; i++) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: TEX.billow, transparent: true, depthWrite: false })); s.visible = false; s.userData = { life: 0 }; scene.add(s); bigPuffs.push(s); }
 let bpi = 0;
 function bigPuff(x, y, z, color, size, life, vx, vy, vz, grow, g = 0, op = 0.95) {
   const s = bigPuffs[bpi = (bpi + 1) % bigPuffs.length];
@@ -212,7 +226,7 @@ export const smokes = [];
 export function smokeCloud(x, y, z) {
   const c = { x, y: y + 1.5, z, r: 0.5, t: 0, life: 28, sprites: [] };
   for (let k = 0; k < 22; k++) {
-    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: TEX.soft, color: k % 4 ? 0xf2f1ec : 0xe2e0da, transparent: true, depthWrite: false, opacity: 0 }));
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: TEX.billow, color: k % 4 ? 0xf2f1ec : 0xe2e0da, transparent: true, depthWrite: false, opacity: 0 }));
     s.userData = { a: Math.random() * 6.28, d: 0.3 + Math.random() * 0.9, h: Math.pow(Math.random(), 1.6) * 2.6, sz: 2.6 + Math.random() * 3.4 };
     scene.add(s); c.sprites.push(s);
   }
@@ -281,8 +295,9 @@ export function updateFx(dt) {
     const op = Math.min(1, c.t / 1.5) * (c.t > c.life - 5 ? Math.max(0, (c.life - c.t) / 5) : 1);
     for (const s of c.sprites) {
       const u = s.userData; u.a += dt * 0.05;
-      s.position.set(c.x + Math.cos(u.a) * c.r * 0.85 * u.d, c.y - 1.35 + u.h * Math.min(1, c.r / 4), c.z + Math.sin(u.a) * c.r * 0.85 * u.d);
-      s.scale.setScalar(u.sz * Math.min(1.5, c.r / 3.2 + 0.35)); s.material.opacity = op * 0.92;
+      const sc = u.sz * Math.min(1.5, c.r / 3.2 + 0.35);
+      s.position.set(c.x + Math.cos(u.a) * c.r * 0.85 * u.d, c.y - 1.35 + u.h * Math.min(1, c.r / 4) + sc * 0.22, c.z + Math.sin(u.a) * c.r * 0.85 * u.d);
+      s.scale.setScalar(sc); s.material.opacity = op * 0.92;
     }
     if (c.t > c.life) { for (const s of c.sprites) { scene.remove(s); s.material.dispose(); } smokes.splice(i, 1); }
   }

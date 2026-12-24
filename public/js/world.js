@@ -14,6 +14,27 @@ export const scene = new THREE.Scene();
 const C = h => new THREE.Color(h);
 export const SKY_TOP = C(0x5d8fc4), SKY_HOR = C(0xd9d2bd);
 scene.fog = new THREE.Fog(0xcfc9b6, 1400, 4800);
+// haze, for every material that takes fog: a light haze that starts well before the fog proper, thinner on what's higher
+// up than you (hilltops stand out of the low haze), warmer looking towards the sun and a touch cooler away from it
+{
+  const SC = THREE.ShaderChunk, sd = new THREE.Vector3(-0.55, 0.62, 0.35).normalize(), v = n => n.toFixed(4);
+  SC.fog_pars_vertex += '\n#ifdef USE_FOG\n  varying vec3 vFogV;\n#endif\n';
+  SC.fog_vertex += '\n#ifdef USE_FOG\n  vFogV = mvPosition.xyz;\n#endif\n';
+  SC.fog_pars_fragment += '\n#ifdef USE_FOG\n  varying vec3 vFogV;\n#endif\n';
+  SC.fog_fragment = `#ifdef USE_FOG
+  #ifdef FOG_EXP2
+    float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
+    gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
+  #else
+    vec3 fogW = ( vec4( vFogV, 0.0 ) * viewMatrix ).xyz; float fogD = length( vFogV );
+    float fogFactor = max( smoothstep( fogNear, fogFar, fogD ), ( 1.0 - exp( - fogD / fogFar * 1.2 ) ) * 0.45 );
+    fogFactor *= mix( 0.5, 1.0, exp( - max( 0.0, fogW.y ) / 350.0 ) );
+    float fogSun = pow( max( dot( fogW / max( fogD, 1e-3 ), vec3( ${v(sd.x)}, ${v(sd.y)}, ${v(sd.z)} ) ), 0.0 ), 6.0 );
+    vec3 fogCol = fogColor * mix( vec3( 0.95, 0.98, 1.03 ), vec3( 1.16, 1.05, 0.88 ), fogSun );
+    gl_FragColor.rgb = mix( gl_FragColor.rgb, fogCol, fogFactor );
+  #endif
+#endif`;
+}
 
 export const hemi = new THREE.HemisphereLight(0xcfe0f0, 0x6a5a3c, 1.25); scene.add(hemi);
 export const sun = new THREE.DirectionalLight(0xfff0d8, 2.8);
@@ -22,8 +43,11 @@ sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
 const sc = sun.shadow.camera; sc.left = -70; sc.right = 70; sc.top = 70; sc.bottom = -70; sc.near = 1; sc.far = 400;
 sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.04;
 scene.add(sun, sun.target);
+// how much ground the sun's shadows cover round you (more on higher Graphics, with a bigger shadow picture to keep them sharp)
+let SHADOW_RANGE = 140;
+export function setShadowRange(r) { SHADOW_RANGE = r; sc.left = sc.bottom = -r / 2; sc.right = sc.top = r / 2; sc.far = Math.max(400, r * 2.2); sc.updateProjectionMatrix(); }
 export function followSun(x, y, z) {
-  const s = 140 / 2048, sx = Math.round(x / s) * s, sz = Math.round(z / s) * s;
+  const s = SHADOW_RANGE / sun.shadow.mapSize.x, sx = Math.round(x / s) * s, sz = Math.round(z / s) * s;
   sun.position.set(sx + SUN_DIR.x * 200, y + SUN_DIR.y * 200, sz + SUN_DIR.z * 200); sun.target.position.set(sx, y, sz);
 }
 const skyMat = new THREE.ShaderMaterial({

@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { generateAsync, heightAt, MAP, MAPS, MAPID, setMap, rememberMap, opsOnly, campOnly, PLAYX, H, STREAM } from './terrain.js';
 import { loadBytes, saveBytes, floats, saved as mapsSaved } from './mapcache.js';
 import { buildLayout, props, TDM, SPAWN } from './layout.js';
-import { buildEnvironment } from './world.js';
+import { buildEnvironment, setShadowRange } from './world.js';
 import { setPost, postBegin, postAO, postEnd } from './post.js';
 import { setDetail } from './detail.js';
 import { scene, sky, followSun, buildTerrain, terrainColours, buildVegetation, buildProps, updateGrass, resetGrass, updateTargets, updateLOD, wind, gfx, sun, disposeWorld, updateStreamWorld } from './world.js';
@@ -77,6 +77,7 @@ function applyGfx() {
   $('perf').style.display = S.perf ? 'block' : 'none';
   const ms = q === 'ultra' ? 4096 : q === 'high' ? 2048 : 1024;
   if (sun.shadow.mapSize.x !== ms) { sun.shadow.mapSize.set(ms, ms); sun.shadow.map?.dispose(); sun.shadow.map = null; }
+  setShadowRange(q === 'ultra' ? 260 : q === 'high' ? 170 : 140);
   gfx.grassRadius = q === 'low' ? 40 : q === 'med' ? 60 : q === 'high' ? 90 : 120; gfx.grassDensity = q === 'low' ? 0.6 : q === 'med' ? 0.9 : q === 'high' ? 1.15 : 1.3; gfx.view = q === 'low' ? 0.65 : q === 'med' ? 0.85 : q === 'high' ? 1.15 : 1.3;
   setPost(q); setDetail(q); if (envFor !== (q !== 'low')) { envFor = q !== 'low'; buildEnvironment(renderer, envFor); }
   resetGrass(); resize();
