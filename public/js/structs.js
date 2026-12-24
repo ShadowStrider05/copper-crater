@@ -297,14 +297,16 @@ function rubble(b, killed, fell) {
 // a new match: every building as new again
 export function resetStructs() {
   LOG.length = 0;
-  for (const b of BLD) {
-    if (!b.cells || b.gone) continue;
-    for (const c of b.cells) if (c.alive) removeBox(c.box);
-    for (const t of b.rub.values()) if (t.box) removeBox(t.box);
-    for (const p of b.parts) if (!p.base) addBox(p);
-    b.cells = null; b.rub = null; b.storeys = null; b.dirty = false;
-    patchNav(b.x0 - 4, b.z0 - 4, b.x1 + 4, b.z1 + 4);
-    b.hide?.(false); SH.onReset?.(b);
-  }
+  for (const b of BLD) bldRepair(b);
+}
+// one building as new again (the campaign's rebuilding)
+export function bldRepair(b) {
+  if (!b || !b.cells || b.gone) return;
+  for (const c of b.cells) if (c.alive) removeBox(c.box);
+  for (const t of b.rub.values()) if (t.box) removeBox(t.box);
+  for (const p of b.parts) if (!p.base) addBox(p);
+  b.cells = null; b.rub = null; b.storeys = null; b.dirty = false;
+  patchNav(b.x0 - 4, b.z0 - 4, b.x1 + 4, b.z1 + 4);
+  b.hide?.(false); SH.onReset?.(b);
 }
 export const structStats = () => ({ buildings: BLD.length, broken: BLD.filter(b => b.cells).length, events: LOG.length });

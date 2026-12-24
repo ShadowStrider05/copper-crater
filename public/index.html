@@ -168,6 +168,9 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
 #ctrack{position:absolute;left:16px;top:120px;width:min(340px,40vw);display:none;background:var(--panel);border-radius:8px;padding:8px 10px;text-shadow:0 1px 2px #000}
 #ctrack h4{margin:0 0 4px;font-size:15px;color:var(--dim);font-weight:600}#ctrack .o{display:grid;grid-template-columns:22px 1fr auto;gap:2px 6px;padding:4px 0;border-top:1px solid rgba(255,255,255,.08)}
 #ctrack .o i{font-style:normal;text-align:center}#ctrack .o b{font-weight:600}#ctrack .o span{grid-column:2/4;font-size:13px;color:var(--dim)}#ctrack .o em{font-style:normal;font-size:13px;color:var(--dim)}
+#cbuild{position:absolute;left:50%;bottom:110px;transform:translateX(-50%);width:min(980px,92vw);display:none;background:var(--panel);border-radius:8px;padding:8px 10px;text-shadow:0 1px 2px #000;font-size:14px}
+#cbuild .row{display:flex;flex-wrap:wrap;gap:6px;justify-content:center}#cbuild .row span{padding:3px 8px;border-radius:5px;border:1px solid rgba(255,255,255,.12)}#cbuild .row span.on{border-color:#e8c070;color:#e8c070}
+#cbuild b{margin-right:4px}#cbuild em{font-style:normal;margin-left:6px;color:var(--dim);font-size:12px}#cbuild .st{text-align:center;margin-top:6px;color:var(--dim)}
 #ctrack .o.top b{color:#e8c070}#ctrack .bar{grid-column:2/4;height:3px;background:rgba(255,255,255,.12)}#ctrack .bar i{display:block;height:100%;background:#e8c070}#ctrack .k{font-size:12px;color:var(--dim);margin-top:4px}
 #blackout{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none}
 #daze{position:absolute;inset:0;opacity:0;pointer-events:none;background:radial-gradient(ellipse at center,rgba(0,0,0,.25) 0%,rgba(0,0,0,.55) 35%,rgba(0,0,0,.92) 70%,#000 100%)}
@@ -187,7 +190,7 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
   <div id="comp"><canvas id="compC" width="460" height="28"></canvas></div>
   <div id="score"><span class="a" id="scA">0</span><span class="t" id="scT">10:00</span><span class="b" id="scB">0</span></div>
   <div id="obj"><div class="h" id="objH"></div><div class="pts" id="objPts"></div><div class="meter"><i id="objB"></i></div><div class="s" id="objS"></div></div>
-  <div id="marks"></div><div id="ctrack"></div>
+  <div id="marks"></div><div id="ctrack"></div><div id="cbuild"></div>
   <div id="xh"><i></i><i></i><i></i><i></i></div><div id="hitm"></div>
   <div id="dirs"><i></i><i></i><i></i><i></i></div>
   <div id="feed"></div>
@@ -499,7 +502,7 @@ if (location.hostname === 'coppercrater.pages.dev' || location.hostname.endsWith
 addEventListener('error', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Something failed to load: ' + (e.message || e.target?.src || 'unknown error') + '. Try reloading the page.'; });
 addEventListener('unhandledrejection', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Error: ' + (e.reason?.message || e.reason); });
 </script>
-<script>window.CC_BUILD = '1798084347';</script>
+<script>window.CC_BUILD = '1798084400';</script>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
 </script>

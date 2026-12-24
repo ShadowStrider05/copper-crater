@@ -15,8 +15,24 @@ import { isFree, segment } from './collide.js';
 import { disposeTree } from './bake.js';
 import { NAMES, RANKS } from './data.js';
 import { sfx } from './audio.js';
+import { ECON, BUILT, PIECES, initBuild, clearBuild, updateBuild, saveBuilt, loadBuilt, tents } from './build.js';
+import { fireBullet } from './bullets.js';
+import { BLD, bldRepair } from './structs.js';
+import { scene } from './world.js';
+import * as THREE from 'three';
+import { build as buildWeapon } from './data.js';
 
-const SAVE = 'cc-war-v1';
+const SAVE = 'cc-war-v1', WALLET = 'cc-wallet';
+// money: the side's budget grows with every town and city it holds (the highest-ranking officer present runs it, but
+// anyone can spend it); your own budget comes from kills, missions and taking places. Spending takes your own first.
+const INCOME = { city: 400, town: 120, village: 30, hq: 0, airfield: 80, depot: 60, quarry: 50, works: 50, outpost: 30, mast: 30 };
+export const MONEY = { wallet: 0 };
+try { MONEY.wallet = +(globalThis.localStorage?.getItem(WALLET) || 300) || 0; } catch { MONEY.wallet = 300; }
+const saveWallet = () => { try { globalThis.localStorage?.setItem(WALLET, String(Math.round(MONEY.wallet))); } catch {} };
+export function earn(n, why) { MONEY.wallet += n; saveWallet(); if (why && GAMEref && n >= 50) GAMEref.msg = `+$${n} · ${why}`; }
+const costOf = k => typeof k === 'string' ? PIECES[k] : k;
+ECON.can = (k, pl) => { const c = costOf(k); if (MONEY.wallet + WAR.bank < c.cost) return `Not enough money ($${c.cost})`; if (WAR.stock.mat < c.mat) return `Not enough materials (${c.mat})`; return null; };
+ECON.pay = (k, pl) => { const c = costOf(k), own = Math.min(MONEY.wallet, c.cost); MONEY.wallet -= own; WAR.bank -= c.cost - own; WAR.stock.mat -= c.mat; saveWallet(); };
 const LIVE = 950, UNLIVE = 1350, MAXFOE = 22, MAXFRIEND = 8, HOLD = 15;
 const RES = ['fuel', 'ammo', 'med', 'mat', 'man'];
 const CAP = { city: 60, town: 22, village: 8, hq: 60, airfield: 30, depot: 12, quarry: 10, outpost: 10, mast: 8, works: 10 };
@@ -41,7 +57,7 @@ function fresh() {
     n.ruin = 0;
   }
   WAR.byId = new Map(WAR.nodes.map(n => [n.id, n]));
-  WAR.stock = { fuel: 40, ammo: 60, med: 30, mat: 40, man: 30 };
+  WAR.stock = { fuel: 40, ammo: 60, med: 30, mat: 40, man: 30 }; WAR.bank = 1500; WAR.order = 'follow';
   WAR.eStock = { fuel: 80, ammo: 120, med: 60, mat: 80, man: 120 };
   WAR.groups = []; WAR.missions = []; WAR.clock = 0; WAR.offT = 3600; WAR.offP = 5400; WAR.intelT = 0;
 }
@@ -50,14 +66,14 @@ function load() {
   let s = null; try { s = JSON.parse(globalThis.localStorage?.getItem(SAVE) || 'null'); } catch {}
   if (!s || s.v !== 1) return 0;
   for (const [id, own, g, ruin] of s.own) { const n = WAR.byId.get(id); if (n) Object.assign(n, { own, g, ruin: ruin || 0 }); }
-  Object.assign(WAR.stock, s.stock); Object.assign(WAR.eStock, s.eStock);
+  Object.assign(WAR.stock, s.stock); Object.assign(WAR.eStock, s.eStock); WAR.bank = s.bank ?? 1500; loadBuilt(s.built);
   WAR.groups = (s.groups || []).filter(g => WAR.byId.has(g.to)); WAR.offT = s.offT ?? 3600; WAR.offP = s.offP ?? 5400;
   WAR.clock = s.clock || 0;
   return Math.max(0, (Date.now() - (s.t || Date.now())) / 1000);
 }
 export function saveWar() {
   if (!WAR.nodes.length) return;
-  const s = { v: 1, t: Date.now(), clock: WAR.clock, own: WAR.nodes.map(n => [n.id, n.own, Math.round(n.g), n.ruin]), stock: WAR.stock, eStock: WAR.eStock, groups: WAR.groups.map(g => ({ id: g.id, side: g.side || 'E', x: g.x, z: g.z, n: g.n, to: g.to, from: g.from })), offT: WAR.offT, offP: WAR.offP };
+  const s = { v: 1, t: Date.now(), clock: WAR.clock, own: WAR.nodes.map(n => [n.id, n.own, Math.round(n.g), n.ruin]), stock: WAR.stock, eStock: WAR.eStock, groups: WAR.groups.map(g => ({ id: g.id, side: g.side || 'E', x: g.x, z: g.z, n: g.n, to: g.to, from: g.from })), offT: WAR.offT, offP: WAR.offP, bank: Math.round(WAR.bank), built: saveBuilt() };
   try { globalThis.localStorage?.setItem(SAVE, JSON.stringify(s)); } catch {}
 }
 export function resetWarSave() { try { globalThis.localStorage?.removeItem(SAVE); } catch {} }
@@ -67,7 +83,7 @@ let gid = 1;
 function strategic(dt) {
   const h = dt / 3600;
   // supplies from what each side holds
-  for (const n of WAR.nodes) { const S = n.own === 'P' ? WAR.stock : WAR.eStock; for (const k in n.sup) S[k] = Math.min(9999, (S[k] || 0) + n.sup[k] * h * (n.ruin ? 0.5 : 1)); }
+  for (const n of WAR.nodes) { const S = n.own === 'P' ? WAR.stock : WAR.eStock; for (const k in n.sup) S[k] = Math.min(9999, (S[k] || 0) + n.sup[k] * h * (n.ruin ? 0.5 : 1)); if (n.own === 'P') WAR.bank = Math.min(99999, WAR.bank + (INCOME[n.kind] || 0) * h); }
   WAR.eStock.man += 6 * h; // OPERA brings men in from over the border
   // garrisons fill up from each side's manpower
   for (const n of WAR.nodes) {
@@ -164,7 +180,7 @@ function topUp(n) {
 function take(n) {
   n.own = 'P'; n.g = Math.min(4, WAR.stock.man); WAR.stock.man -= n.g; n.hold = 0; n.stuck = 0;
   const v = { city: 1500, town: 600, village: 250 }[n.kind] || 400;
-  xp(v, `Took ${n.n}`); say(`${n.n} is yours (+${v} XP)`, 7); sfx('win');
+  xp(v, `Took ${n.n}`); earn(Math.round(v / 2)); say(`${n.n} is yours (+${v} XP, +$${Math.round(v / 2)})`, 7); sfx('win');
   for (const a of [...actors]) if (a.camp?.node === n) removeActor(a);
   topUp(n);
 }
@@ -191,6 +207,8 @@ function tally() {
   for (const a of [...actors]) {
     const c = a.camp; if (!c || a.alive || c.counted) continue;
     c.counted = true;
+    if (a.team === 'B' && a.lastAttacker === player) earn(25);
+    else if (a.team === 'B' && a.lastAttacker?.camp?.squad) earn(5);
     if (c.node) c.node.g = Math.max(0, c.node.g - 1);
     if (c.group) c.group.n = Math.max(0, c.group.n - 1);
     if (c.officer) missionDone(c.officer);
@@ -213,7 +231,24 @@ function squadUp() {
 // ---------------------------------------------------------------- where the AI goes
 function goalFor(a) {
   const c = a.camp; if (!c) return null;
+  if (c.squad && WAR.order === 'hold' && WAR.holdAt) { const i = WAR.squad.indexOf(a), an = i * 2.1; return { x: WAR.holdAt.x + Math.cos(an) * 3, z: WAR.holdAt.z + Math.sin(an) * 3, key: `sh${a.id}:${Math.round(WAR.holdAt.x)}`, hold: 'crouch', push: false }; }
+  if (c.squad && WAR.order === 'build') {
+    // the nearest plan near you that nobody else of the squad is on (or the nearest at all)
+    const plans = BUILT.filter(o => o.prog < 1 && Math.hypot(o.x - player.p.x, o.z - player.p.z) < 250);
+    if (plans.length) {
+      let o = c.work && c.work.prog < 1 && plans.includes(c.work) ? c.work : null;
+      if (!o) { const free = plans.filter(p => !WAR.squad.some(b => b !== a && b.camp?.work === p)); o = (free.length ? free : plans).sort((p, q) => Math.hypot(p.x - a.p.x, p.z - a.p.z) - Math.hypot(q.x - a.p.x, q.z - a.p.z))[0]; c.work = o; }
+      const side = PIECES[o.k].d / 2 + 1.2, cx = Math.cos(o.yaw), sx = Math.sin(o.yaw);
+      return { x: o.x - sx * side * (a.id % 2 ? 1 : -1) + cx * ((a.id % 3) - 1), z: o.z - cx * side * (a.id % 2 ? 1 : -1) - sx * ((a.id % 3) - 1), key: `sb${a.id}:${o.id}`, hold: 'crouch', push: false };
+    }
+    c.work = null;
+  }
+  if (c.squad && WAR.order === 'attack') {
+    const t = objectives(player).find(o => o.kind === 'take');
+    if (t) { c.slot ||= { x: t.x + (Math.random() - .5) * 60, z: t.z + (Math.random() - .5) * 60 }; return { x: c.slot.x, z: c.slot.z, key: `sa${a.id}:${t.key}`, push: true }; }
+  }
   if (c.squad) {
+    c.slot = null;
     // keep with you, a little behind and to the sides
     const p = player.p, i = WAR.squad.indexOf(a), side = (i % 2 ? 1 : -1) * (3 + i * 2), back = 5 + i * 2;
     const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw);
@@ -279,12 +314,12 @@ function missionUnlive(m) {
 function missionDone(m) {
   if (m.done) return; m.done = true;
   const rew = { officer: 450, cache: 350, intel: 300, rescue: 400 }[m.type];
-  xp(rew, MT[m.type].name);
+  xp(rew, MT[m.type].name); earn(Math.round(rew / 2));
   if (m.type === 'officer') { m.node.g *= 0.6; WAR.eStock.man = Math.max(0, WAR.eStock.man - 10); }
   if (m.type === 'cache') { WAR.eStock.ammo = Math.max(0, WAR.eStock.ammo - 40); WAR.stock.ammo += 15; }
   if (m.type === 'intel') WAR.intelT = 1800;
   if (m.type === 'rescue') { WAR.stock.man += 4; const a = newSoldier('A', 'rifleman', { squad: true }, m.prisoner); if (put(a, m, 4, null)) WAR.squad.push(a); else removeActor(a); }
-  say(`Mission done: ${MT[m.type].name}${m.type === 'intel' ? ' · OPERA moves show on your map for 30 min' : ''} (+${rew} XP)`, 7); sfx('win');
+  say(`Mission done: ${MT[m.type].name}${m.type === 'intel' ? ' · OPERA moves show on your map for 30 min' : ''} (+${rew} XP, +$${Math.round(rew / 2)})`, 7); sfx('win');
 }
 function updateMissions(dt) {
   for (const m of [...WAR.missions]) {
@@ -359,10 +394,11 @@ export function startWar(pl, GAME) {
   aiCfg.goalFor = goalFor;
   navWindow(player.p.x, player.p.z); buildFine(player.p.x, player.p.z, 600);
   squadUp(); updateMissions(0);
+  initBuild(scene, MGW ||= buildWeapon('l240', {}));
 }
 export function stopWar() {
   if (!WAR.on) return;
-  saveWar();
+  saveWar(); clearBuild();
   for (const m of WAR.missions) if (m.live) missionUnlive(m);
   for (const n of WAR.nodes) if (n.live) unliven(n);
   for (const g of WAR.groups) if (g.live) unlivenGroup(g);
@@ -393,13 +429,29 @@ export function updateWar(dt) {
   }
   updateCapture(dt);
   updateMissions(dt);
+  updateBuild(dt, player, actors, BH);
+  // the side that holds a place puts its broken buildings back up over time (ten minutes after they broke,
+  // once you're not looking right at them); players can do it at once from build mode, for money
+  if ((WAR.fixT = (WAR.fixT || 0) - dt) <= 0) {
+    WAR.fixT = 20;
+    for (const b of BLD) {
+      if (!b.cells || b.gone) continue;
+      b.brokeAt ??= WAR.clock;
+      if (WAR.clock - b.brokeAt < 600) continue;
+      const cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
+      if (Math.hypot(cx - player.p.x, cz - player.p.z) < 160) continue;
+      if (actors.some(a => a.alive && a.camp && Math.hypot(a.p.x - cx, a.p.z - cz) < 60 && a.ai?.target)) continue;
+      b.brokeAt = undefined; bldRepair(b);
+    }
+  }
   if ((WAR.saveT -= dt) <= 0) { WAR.saveT = 30; saveWar(); }
 }
 // after a death: the place you hold nearest to where you fell (towns, cities and Fort Albion)
 export function warRespawn(pl) {
-  const ok = WAR.nodes.filter(n => n.own === 'P' && (n.kind === 'city' || n.kind === 'town' || n.kind === 'hq' || n.kind === 'airfield'));
+  const ok = WAR.nodes.filter(n => n.own === 'P' && (n.kind === 'city' || n.kind === 'town' || n.kind === 'hq' || n.kind === 'airfield')).concat(tents().map(t => ({ x: t.x + 3, z: t.z + 3, kind: 'tent', tent: true })));
   if (!ok.length) return null;
   const n = ok.reduce((b, n) => dist(n, pl.p) < dist(b, pl.p) ? n : b, ok[0]);
+  if (n.tent) return { x: n.x, z: n.z };
   return spot(n, zoneR(n)) || { x: n.x, z: n.z };
 }
 export const warStats = () => ({ mine: WAR.nodes.filter(n => n.own === 'P').length, all: WAR.nodes.length, groups: WAR.groups.length, missions: WAR.missions.filter(m => !m.done).length, stock: WAR.stock });
@@ -479,3 +531,25 @@ export function objectives(pl) {
 const kindName = n => ({ city: 'A city', town: 'A town', village: 'A village', hq: 'A headquarters', airfield: 'An airfield', depot: 'A depot', quarry: 'A quarry', outpost: 'An outpost', mast: 'A radio mast', works: 'Works' })[n.kind] || 'A place';
 // pick which objective leads the tracker (the next one each time), or null to go back to the nearest
 export function cycleTrack(pl) { const o = objectives(pl).filter(x => !x.small); if (!o.length) return null; const i = o.findIndex(x => x.key === WAR.track); WAR.track = o[(i + 1) % o.length].key; return o[(i + 1) % o.length]; }
+
+// ---------------------------------------------------------------- building and orders (see build.js)
+let MGW = null;
+// what the game tells the war each frame: is Use held (to build a plan you stand at)
+const BH = {
+  useHeld: false,
+  fire: (pl, o, d) => { if (!MGW) return; fireBullet(pl, new THREE.Vector3(o.x, o.y, o.z), new THREE.Vector3(d.x, d.y, d.z).normalize(), MGW, { tracer: Math.random() < 0.3 }); const L = aiCfg.listener, ld = L ? Math.hypot(L.x - o.x, L.z - o.z) : 50; sfx('shot', { cal: '7.62', wid: 'l240', loud: 1.1, dist: Math.max(1, ld), delay: ld / 343, at: o }); },
+  done: o => say(`${PIECES[o.k].name} built`, 3),
+  restocked: () => { if (GAMEref) GAMEref.msg = 'Restocked at the ammo crate'; },
+};
+export const setUseHeld = on => { BH.useHeld = on; };
+// the squad's orders: follow you, hold where you're looking, build the plans near you, take the place you're after.
+// Only the highest-ranking player present gives them (for now: you; with others in the war, the one of highest rank)
+const ORDERS = ['follow', 'hold', 'build', 'attack'];
+export const ORDER_NAMES = { follow: 'Follow me', hold: 'Hold that spot', build: 'Build the plans near me', attack: 'Take the next place' };
+export function nextOrder(pl, at) {
+  WAR.order = ORDERS[(ORDERS.indexOf(WAR.order) + 1) % ORDERS.length];
+  if (WAR.order === 'hold') WAR.holdAt = at || { x: pl.p.x, z: pl.p.z };
+  for (const a of WAR.squad) { if (a.camp) { a.camp.slot = null; a.camp.work = null; } if (a.ai) { a.ai.slot = null; a.ai.route = null; } }
+  return ORDER_NAMES[WAR.order];
+}
+export const moneyLine = () => `You $${Math.floor(MONEY.wallet)} · Side $${Math.floor(WAR.bank || 0)} · Materials ${Math.floor(WAR.stock.mat || 0)}`;

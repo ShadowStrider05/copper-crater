@@ -26,7 +26,8 @@ import { rearmPulse } from './supplies.js';
 import { EYES } from './rangermodel.js';
 import { toggleMap, updateMap, mapOpen, initMapUI } from './bigmap.js';
 import { tickAI, indexFoliage, aiCfg, clearIntel } from './ai.js';
-import { objectives as campObjectives, cycleTrack } from './campaign.js';
+import { objectives as campObjectives, cycleTrack, nextOrder, setUseHeld, moneyLine, ORDER_NAMES } from './campaign.js';
+import { BM, PIECES, PIECE_KEYS, setBuildMode, buildPreview, buildPlace, aimPoint, repairInfo } from './build.js';
 import { GAME, initModes, startRange, startCamp, startTDM, startFront, startOpsMode, opsCommander, refreshCommanders, lobbyLeader, castVote, placeRally, spawnOptions, teamLives, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
 import { rideCall, opsView, setUsing, drawOps, OTYPES, R_USE, R_HOLD, T as OPT, DIFFS, LIVES, BUDGETS } from './ops.js';
 import { initOpsUI, openOpsScreen, closeOpsScreen, opsScreenOpen, updateOpsScreen, opsAnswer, objLine } from './opsui.js';
@@ -186,6 +187,7 @@ const FOOT_ACTIONS = [
   ['radio', 'Radio: call riders into your 4x4 · everyone out · ask for a pickup', ['KeyK']],
   ['osprey', 'Call the Osprey to pick you up (Operations)', ['KeyO']],
   ['tracker', 'Objective tracker on / off (Campaign)', ['KeyL']], ['trackNext', 'Track the next objective (Campaign)', ['KeyP']],
+  ['build', 'Build mode on / off (Campaign): 1-8 pick, click place, R turn, right click leave', ['KeyU']], ['order', 'Next order for your squad (Campaign): follow, hold, build, attack', ['KeyI']],
 ];
 const CAR_ACTIONS = [
   ['cFwd', 'Drive forward', ['KeyW']], ['cBack', 'Brake · reverse', ['KeyS']], ['cLeft', 'Steer left', ['KeyA']], ['cRight', 'Steer right', ['KeyD']],
@@ -944,6 +946,32 @@ function marker(id, x, y, z, html, cls) {
   el.style.display = vis ? 'block' : 'none';
   if (vis) { el.style.left = ((_pv.x + 1) / 2 * innerWidth) + 'px'; el.style.top = ((1 - _pv.y) / 2 * innerHeight) + 'px'; if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; } el.className = cls || ''; }
 }
+// ---------- building in the campaign (build.js): the mode, its keys and its panel, and the squad's orders
+function campBuild() {
+  const on = GAME.mode === 'camp' && GAME.war?.on;
+  if (!on) { if (BM.on) setBuildMode(false); $('cbuild').style.display = 'none'; return; }
+  setUseHeld(playing && ME.alive && !ME.veh && K('use'));
+  const can = playing && ME.alive && !ME.veh && !ME.jet;
+  if (!can && BM.on) setBuildMode(false);
+  if (can && KP('build')) { setBuildMode(!BM.on); msg(BM.on ? `Build mode · ${PIECES[BM.k].name}` : 'Build mode off', 1.4); }
+  if (playing && ME.alive && !ME.veh && !ME.jet && KP('order')) msg(`Squad: ${nextOrder(ME, aimPoint(camera, 60))}`, 2.2);
+  if (BM.on) {
+    PIECE_KEYS.forEach((k, i) => { const c = 'Digit' + (i + 1); if (pressed.has(c)) { BM.k = k; pressed.delete(c); } });
+    if (KP('reload')) { BM.yaw += Math.PI / 2; for (const c of KB.reload) pressed.delete(c); }
+    if (wheel) { BM.yaw += Math.sign(wheel) * Math.PI / 12; wheel = 0; }
+    buildPreview(camera, ME);
+    if (firePressed) { msg(buildPlace(ME), 2.6); firePressed = false; }
+    mouseL = false; // (no shooting while building)
+    if (mouseR) { setBuildMode(false); mouseR = false; }
+  }
+  const box = $('cbuild');
+  if (!BM.on) { if (box.style.display !== 'none') box.style.display = 'none'; return; }
+  box.style.display = 'block';
+  const r = repairInfo();
+  const html = `<div class="row">${PIECE_KEYS.map((k, i) => `<span class="${k === BM.k ? 'on' : ''}"><b>${i + 1}</b> ${esc(PIECES[k].name)}<em>$${PIECES[k].cost} · ${PIECES[k].mat} mat</em></span>`).join('')}</div>`
+    + `<div class="st">${r ? `Click to repair this building · $${r.cost}, ${r.mat} materials` : BM.ok ? 'Click to place the plan, then hold ' + kn('use') + ' at it (or order your squad to build)' : esc(BM.why)} · ${esc(moneyLine())} · R turn · right click leave</div>`;
+  if (box.dataset.h !== html) { box.innerHTML = html; box.dataset.h = html; }
+}
 // ---------- the campaign on the HUD: markers over every objective (with how far), and the tracker (a key shows and hides it)
 let campObjs = [], campT = 0, trackerOn = true, campMk = 0;
 try { trackerOn = localStorage.getItem('cc-tracker') !== '0'; } catch {}
@@ -972,8 +1000,8 @@ function drawCamp() {
   box.style.display = trackerOn ? 'block' : 'none';
   if (!trackerOn) return;
   const main = campObjs.filter(o => !o.small).slice(0, 5);
-  const html = `<h4>Objectives</h4>` + (main.length ? main.map((o, i) => { const d = Math.hypot(o.x - P.x, o.z - P.z); return `<div class="o${i === 0 ? ' top' : ''}"><i>${o.icon}</i><b>${esc(o.text)}</b><em>${fmtD(d)} ${dirName(o.x - P.x, o.z - P.z)}</em><span>${esc(o.sub)}</span>${o.prog > 0 ? `<div class="bar"><i style="width:${Math.min(100, o.prog * 100)}%"></i></div>` : ''}</div>`; }).join('') : '<div class="o"><span>Nothing to do nearby</span></div>')
-    + `<div class="k">${kn('trackNext')} track the next one · ${kn('tracker')} hide · ${kn('map')} war map</div>`;
+  const html = `<h4>Objectives</h4><div class="k">${esc(moneyLine())} · Squad: ${esc(ORDER_NAMES[GAME.war.order] || '')}</div>` + (main.length ? main.map((o, i) => { const d = Math.hypot(o.x - P.x, o.z - P.z); return `<div class="o${i === 0 ? ' top' : ''}"><i>${o.icon}</i><b>${esc(o.text)}</b><em>${fmtD(d)} ${dirName(o.x - P.x, o.z - P.z)}</em><span>${esc(o.sub)}</span>${o.prog > 0 ? `<div class="bar"><i style="width:${Math.min(100, o.prog * 100)}%"></i></div>` : ''}</div>`; }).join('') : '<div class="o"><span>Nothing to do nearby</span></div>')
+    + `<div class="k">${kn('trackNext')} track the next one · ${kn('tracker')} hide · ${kn('map')} war map · ${kn('build')} build · ${kn('order')} squad orders</div>`;
   if (box.dataset.h !== html) { box.innerHTML = html; box.dataset.h = html; }
 }
 // ---------- Operations on the HUD: the objective list, markers, what Use does here, and progress
@@ -1598,6 +1626,7 @@ function frameBody(now) {
   // online, the match keeps running while the menu is open: other people are still playing
   if ((playing || NET.role || opsScreenOpen() || mapOpen()) && GAME.state === 'play') {
     if (playing) updateBinos(dt, { binos: KP('binos') }); else BINO.on = P.binos = false;
+    campBuild();
     const inp = {
       f: K('fwd'), b: K('back'), l: K('left'), r: K('right'),
       sprint: K('sprint'), walk: K('walk'),
