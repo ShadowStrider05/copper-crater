@@ -31,7 +31,7 @@ import { rearmPulse } from './supplies.js';
 import { EYES } from './rangermodel.js';
 import { toggleMap, updateMap, mapOpen, initMapUI } from './bigmap.js';
 import { tickAI, indexFoliage, aiCfg, clearIntel } from './ai.js';
-import { SUPPORT, SUP_KEYS, callSupport, supportState, CAMP, newestSave as campSave, fetchPublicWar, WNET as CWNET, objectives as campObjectives, cycleTrack, giveOrder, setUseHeld, moneyLine, ORDER_NAMES, spawnChoices as campSpawns, callJeep as campJeep, callOsprey as campOsprey } from './campaign.js';
+import { syncMark, syncFire, SUPPORT, SUP_KEYS, callSupport, supportState, CAMP, newestSave as campSave, fetchPublicWar, WNET as CWNET, objectives as campObjectives, cycleTrack, giveOrder, setUseHeld, moneyLine, ORDER_NAMES, spawnChoices as campSpawns, callJeep as campJeep, callOsprey as campOsprey } from './campaign.js';
 import { BM, PIECES, PIECE_KEYS, setBuildMode, buildPreview, buildPlace, aimPoint, repairInfo } from './build.js';
 import { GAME, initModes, startRange, startCamp, startCampFrom, startTDM, startFront, startOpsMode, opsCommander, refreshCommanders, lobbyLeader, castVote, placeRally, spawnOptions, teamLives, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
 import { rideCall, opsView, setUsing, drawOps, OTYPES, R_USE, R_HOLD, T as OPT, DIFFS, LIVES, BUDGETS } from './ops.js';
@@ -206,6 +206,7 @@ const FOOT_ACTIONS = [
   ['radio', 'Radio: call riders into your 4x4 · everyone out · ask for a pickup (Campaign: a 4x4 comes for you)', ['KeyK']],
   ['osprey', 'Call the Osprey to pick you up (Operations and Campaign)', ['KeyO']],
   ['tracker', 'Objective tracker on / off (Campaign)', ['KeyL']], ['trackNext', 'Track the next objective (Campaign)', ['KeyP']],
+  ['syncMark', 'Sync shot (Campaign): mark the OPERA soldier you aim at (up to 3; again to unmark)', ['Digit5']], ['syncFire', 'Sync shot (Campaign): your squad fires on the marks together', ['Digit6']],
   ['build', 'Build mode on / off (Campaign): 1-8 pick, click place, R turn, right click leave', ['KeyU']], ['order', 'Next order for your squad (Campaign): follow, hold, build, attack', ['KeyI']],
 ];
 const CAR_ACTIONS = [
@@ -1695,6 +1696,11 @@ function frameBody(now) {
       if ((SUPP.t -= dt) <= 0) supportPanel();
     } else if (SUPP.open) SUPP.open = false;
     if (!SUPP.open && $('supp')?.style.display === 'block') supportPanel();
+    if (GAME.mode === 'camp' && ME.alive && (KP('syncMark') || KP('syncFire'))) {
+      const o = camera.position, d = new THREE.Vector3(); camera.getWorldDirection(d);
+      if (KP('syncMark')) { if (isClient()) netOps({ a: 'sync', m: 'mark', o: { x: o.x, y: o.y, z: o.z }, d: { x: d.x, y: d.y, z: d.z } }); else msg(syncMark(ME, o, d) || '', 2); }
+      if (KP('syncFire')) { if (isClient()) netOps({ a: 'sync', m: 'fire' }); else msg(syncFire(ME) || '', 3); }
+    }
     const inp = {
       f: K('fwd'), b: K('back'), l: K('left'), r: K('right'),
       sprint: K('sprint'), walk: K('walk'),

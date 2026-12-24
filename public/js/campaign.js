@@ -10,7 +10,7 @@ import { heightAt, WATER, paved, FIELDS } from './terrain.js';
 import { jets, spawnJet, removeJet } from './aircraft.js';
 import { freeOsprey, landingSpot, ospreyPickup } from './osprey.js';
 import { enterSeat } from './vehicles.js';
-import { actors, makeActor, spawnActor, NETF } from './actors.js';
+import { actors, makeActor, spawnActor, NETF, damage, eyePos } from './actors.js';
 import { Brain, aiCfg } from './ai.js';
 import { navFollow, navReset, navUse, findPath } from './nav.js';
 import { spawnVehicle, removeVehicle, vehicleSpot } from './vehicles.js';
@@ -472,6 +472,47 @@ export function callSupport(pl, k, x, z) {
   WAR.rebel = (WAR.rebel | 0) - S.cost; WAR.supT[k] = WAR.clock + S.cd; sfx('ui');
   return `${S.n}: ${k === 'mortar' ? 'rounds on the way, about 6 s' : k === 'squad' ? 'four rebels are coming to you' : k === 'lure' ? 'they are drawing OPERA off' : 'the rebels are passing on what they see'}`;
 }
+// ---------------------------------------------------------------- sync shots
+// Mark up to three OPERA soldiers, then on your word your squad (and rebels with you) fire on them at the same moment.
+const _e = new THREE.Vector3(), _h = new THREE.Vector3();
+const headOf = (a, v) => v.set(a.p.x, a.p.y + (a.p.h || 1.75) - 0.12, a.p.z);
+const clearShot = (o, t) => !segment(o.x, o.y, o.z, t.x, t.y, t.z) && [0.25, 0.5, 0.75].every(k => o.y + (t.y - o.y) * k > heightAt(o.x + (t.x - o.x) * k, o.z + (t.z - o.z) * k) + 0.3);
+export function syncMark(pl, o, dir) {
+  if (!WAR.on || NETF.client || !pl) return null;
+  pl.syncMarks ||= [];
+  let best = null, bs = 0.045;
+  for (const a of actors) {
+    if (!a.alive || a.team !== 'B') continue;
+    headOf(a, _h); const dx = _h.x - o.x, dy = _h.y - o.y, dz = _h.z - o.z, d = Math.hypot(dx, dy, dz); if (d > 400 || d < 2) continue;
+    const off = Math.hypot(dx / d - dir.x, dy / d - dir.y, dz / d - dir.z); if (off < bs + 1.2 / d) { bs = off; best = a; }
+  }
+  if (!best) return 'Aim at an OPERA soldier to mark him';
+  const i = pl.syncMarks.indexOf(best.id);
+  if (i >= 0) { pl.syncMarks.splice(i, 1); return 'Mark taken off'; }
+  pl.syncMarks.push(best.id); if (pl.syncMarks.length > 3) pl.syncMarks.shift();
+  return `Marked ${pl.syncMarks.length} of 3 for a sync shot`;
+}
+export function syncFire(pl) {
+  if (!WAR.on || NETF.client || !pl) return null;
+  const marks = (pl.syncMarks || []).map(id => actors.find(a => a.id === id && a.alive)).filter(Boolean);
+  if (!marks.length) return 'Mark targets first';
+  const mates = actors.filter(a => a.alive && a.downed <= 0 && a.camp?.squad && a.camp.lead === pl && !a.veh && !a.jet);
+  if (!mates.length) return 'No squad with you for a sync shot';
+  let hit = 0; const used = new Set();
+  for (const t of marks) {
+    headOf(t, _h);
+    const m = mates.filter(q => !used.has(q)).map(q => ({ q, d: Math.hypot(q.p.x - t.p.x, q.p.z - t.p.z) })).filter(x => x.d < 450 && clearShot(eyePos(x.q, _e), _h)).sort((a, b) => a.d - b.d)[0]?.q;
+    if (!m) continue; used.add(m);
+    const o = eyePos(m, new THREE.Vector3()), dir = new THREE.Vector3().subVectors(headOf(t, new THREE.Vector3()), o).normalize();
+    m.p.yaw = Math.atan2(-dir.x, -dir.z); const w = m.weps?.[m.cur || 0];
+    if (w) fireBullet(m, o, dir, w, { tracer: true });
+    damage(t, { dmg: 999, zone: 'head', attacker: m, dir, x: _h.x, y: _h.y, z: _h.z, cal: w?.cal });
+    hit++;
+  }
+  pl.syncMarks = [];
+  if (!hit) return 'Nobody in your squad has a clear shot at the marks';
+  return `Sync shot: ${hit} of ${marks.length} down${hit < marks.length ? ' (no clear shot at the rest)' : ''}`;
+}
 function updateSupport(dt) {
   for (const sh of [...(WAR.shells || [])]) if (WAR.clock >= sh.t) { WAR.shells.splice(WAR.shells.indexOf(sh), 1); const y = heightAt(sh.x, sh.z) + 0.3; shellBlast(sh.x, y, sh.z, sh.by); GAMEref?.opsFx?.('shell', sh.x, y, sh.z); }
   for (const a of [...actors]) if (a.camp?.rebel && WAR.clock > a.camp.rebel && nearH(a.p) > 60) { WAR.squad = WAR.squad.filter(x => x !== a); removeActor(a); }
@@ -713,6 +754,9 @@ export function objectives(pl) {
     const eta = Math.max(0, Math.hypot(g.x - t.x, g.z - t.z) - zoneR(t)) / 1.6;
     out.push({ key: 'def' + g.id, kind: 'defend', icon: '⛨', text: `Defend ${t.n}`, sub: eta > 30 ? `About ${Math.round(g.n)} OPERA soldiers, there in ${Math.ceil(eta / 60)} min` : `Under attack by about ${Math.round(g.n)} OPERA soldiers`, x: t.x, z: t.z });
   }
+  // your sync-shot marks
+  (pl.syncMarks || []).forEach((id, i) => { const f = actors.find(q => q.id === id && q.alive); if (f) out.push({ key: 'sy' + id, kind: 'foe', icon: String(i + 1), text: 'Marked', sub: '', x: f.p.x, z: f.p.z, y: f.p.y + 2.4, small: true }); });
+  if (pl.syncMarks) pl.syncMarks = pl.syncMarks.filter(id => actors.some(q => q.id === id && q.alive));
   // rebel recon: every OPERA soldier round you, for a minute
   if (WAR.reconT > WAR.clock) for (const f of actors) if (f.alive && f.team === 'B' && Math.hypot(f.p.x - P.x, f.p.z - P.z) < 400) out.push({ key: 'rf' + f.id, kind: 'foe', icon: '✕', text: 'OPERA soldier', sub: '', x: f.p.x, z: f.p.z, y: f.p.y + 2.2, small: true });
   // documents in the region (shown once you're in the place where they are)
