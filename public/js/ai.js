@@ -79,6 +79,8 @@ function report(team, e, x, z, exact) {
 }
 const los = (ax, ay, az, bx, by, bz) => !segment(ax, ay, az, bx, by, bz) && !inSmoke(ax, ay, az, bx, by, bz);
 const EXPO = [0.15, 0.4, 0.3, 0.15, 0.1]; // how much each body part counts towards being seen
+const expoCache = new Map(); // team + casualty -> how many known enemies can see them, and when that was worked out
+const KNOWN_LOOKS = 8, KNOWN_TURN = 4, known = []; // enemies already made out, checked per look the same way
 const NEAR_LOOKS = 8, TURN_LOOKS = 4, cand = []; // unspotted enemies in view checked per look: the nearest 8, then 4 more in turn
 
 export class Brain {
@@ -151,24 +153,29 @@ export class Brain {
     };
     // enemies already made out (and our target) are checked every time; of the rest in view, the nearest few every time
     // and the others in turn, so a 64-a-side fight costs a soldier about as much looking as a small one
-    const wait = cand;
-    wait.length = 0;
+    const wait = cand, kn = known; wait.length = 0; kn.length = 0;
     for (const e of actors) {
       if (e.team === a.team || !e.alive || e.jet) continue;
       const dx = e.p.x - eye.x, dz = e.p.z - eye.z, d = Math.hypot(dx, dz);
       if (d > 300) { this.spot.delete(e.id); lt.delete(e.id); continue; }
       const s = this.spot.get(e.id) || 0, ang = Math.abs(angDiff(yawTo(dx, dz), this.aimYaw)), inView = ang < 1.5 || d < 6;
-      if (!inView || s >= 1 || e === this.target) look(e, d, ang, s, dt, inView);
-      else wait.push({ e, d, ang, s });
+      if (!inView) look(e, d, ang, s, dt, false);
+      else if (e === this.target) look(e, d, ang, s, dt, true);
+      else (s >= 1 ? kn : wait).push({ e, d, ang, s });
     }
-    if (wait.length > NEAR_LOOKS + TURN_LOOKS) wait.sort((p, q) => p.d - q.d);
-    const rest = wait.length - NEAR_LOOKS, off = rest > 0 ? (pc * TURN_LOOKS) % rest : 0;
-    for (let k = 0; k < wait.length; k++) {
-      const w = wait[k];
-      if (k >= NEAR_LOOKS && (k - NEAR_LOOKS - off + rest) % rest >= TURN_LOOKS) continue; // not this one's turn: its spotting just waits
-      const since = lt.has(w.e.id) ? clock - lt.get(w.e.id) : dt;
-      look(w.e, w.d, w.ang, w.s, Math.min(1, Math.max(dt, since)), true);
-    }
+    // in view: our target every time; of the enemies already made out and of the rest, the nearest few every time
+    // and the others in turn
+    const take = (L, near, turn) => {
+      if (L.length > near + turn) L.sort((p, q) => p.d - q.d);
+      const rest = L.length - near, off = rest > 0 ? (pc * turn) % rest : 0;
+      for (let k = 0; k < L.length; k++) {
+        const w = L[k];
+        if (k >= near && (k - near - off + rest) % rest >= turn) continue; // not this one's turn: its spotting just waits
+        const since = lt.has(w.e.id) ? clock - lt.get(w.e.id) : dt;
+        look(w.e, w.d, w.ang, w.s, Math.min(1, Math.max(dt, since)), true);
+      }
+    };
+    take(kn, KNOWN_LOOKS, KNOWN_TURN); take(wait, NEAR_LOOKS, TURN_LOOKS);
     if (best) {
       if (best !== this.target || !this.tVis) { this.reactT = (0.45 + Math.random() * 0.6) / aiCfg.skill; this.engageT = 0; }
       this.target = best; this.tVis = true; this.lastSeen = clock; this.alert = 1;
@@ -300,12 +307,19 @@ export class Brain {
     }
     return n;
   }
+  // the same for a downed teammate: one answer for the whole side, kept half a second (in a 100-a-side fight every
+  // soldier weighs up every nearby casualty, and each check is a sight line from every enemy they know of)
+  exposureOf(f) {
+    const k = this.a.team + f.id, c = expoCache.get(k);
+    if (c && clock - c.t < 0.5) return c.n;
+    const n = this.exposure(f.p.x, f.p.y, f.p.z); expoCache.set(k, { t: clock, n }); return n;
+  }
   // is going to this downed teammate worth it? (time to reach them before they bleed out, and the risk)
   rescueOk(f) {
     const a = this.a, p = a.p, d = Math.hypot(f.p.x - p.x, f.p.z - p.z);
     const left = f.stab ? 999 : f.downed, need = d / 5.2 + 1.6;
     if (need > left) return false; // can't get there in time
-    const ex = this.exposure(f.p.x, f.p.y, f.p.z);
+    const ex = this.exposureOf(f);
     if (ex >= 3 || (ex >= 2 && (a.hp < 60 || d > 25)) || (ex >= 1 && a.hp < 35)) return false; // we'd be next
     return true;
   }
@@ -317,7 +331,7 @@ export class Brain {
     for (const f of actors) {
       if (f === a || f.team !== a.team || !f.alive || f.downed <= 0 || (f.revivedBy && f.revivedBy !== a && f.revivedBy.alive)) continue;
       const d = Math.hypot(f.p.x - p.x, f.p.z - p.z); if (d > R || !this.rescueOk(f)) continue;
-      const ex = this.exposure(f.p.x, f.p.y, f.p.z), s = d + ex * 40;
+      const ex = this.exposureOf(f), s = d + ex * 40;
       if (s < bs) { bs = s; best = { f, ex, phase: 'reach', smoke: false, cover: null, t0: clock }; }
     }
     return best;
@@ -950,7 +964,7 @@ function tickBots(dt) {
   }
   rr = denied >= 0 ? denied : start + 1;
 }
-export function clearIntel() { intel.A.clear(); intel.B.clear(); clock = 0; }
+export function clearIntel() { intel.A.clear(); intel.B.clear(); expoCache.clear(); clock = 0; }
 export function aiClock() { return clock; }
 // enemies your side has actually seen in the last few seconds (for the map)
 export function seenEnemies(team, maxAge = 4) { const out = []; for (const [, o] of intel[team]) if (o.exact && clock - o.t < maxAge && o.e.alive) out.push(o); return out; }

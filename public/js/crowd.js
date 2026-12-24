@@ -1,17 +1,18 @@
-// Far-off soldiers drawn in bulk. A soldier is 12 body parts (and a gun), each its own draw call, so 128 of them would
-// be well over 1,500 draw calls a frame. Past about 110 m (counted like the soldier LOD, so a scope's zoom brings them
-// closer) a living soldier on foot is drawn instead as one copy of a ready-posed figure: standing, two running steps,
-// crouching, lying down or wounded on the ground. Two sides x six poses = 12 draw calls for everyone far away, however
-// many there are. Up close nothing changes: the full body, its animation and its gun.
+// Far-off soldiers drawn in bulk. A soldier is 12 body parts (and a gun), each its own draw call, so 200 of them would
+// be over 2,500 draw calls a frame. Past about 110 m (nearer, down to 50 m, when more than 40 soldiers are closer;
+// counted like the soldier LOD, so a scope's zoom brings them closer) a living soldier on foot is drawn instead as one
+// copy of a ready-posed figure: standing, two running steps, crouching, lying down or wounded on the ground. Two sides
+// x six poses = 12 draw calls for everyone far away, however many there are. Up close nothing changes: the full body,
+// its animation and its gun.
 import * as THREE from 'three';
 import { makeSoldier, bakeSoldierGeo, soldierMat } from './soldiermodel.js';
 import { animate } from './actors.js';
 import { scene } from './world.js';
 
 const POSES = ['stand', 'stepA', 'stepB', 'crouch', 'prone', 'down'];
-const FAR = 110, HYST = 6, T36 = Math.tan(36 * Math.PI / 180), HOT = 5; // HOT: jetview.js's thermal-picture layer
+const FAR = 110, MIN_FAR = 50, MAX_NEAR = 40, ds = [], HYST = 6, T36 = Math.tan(36 * Math.PI / 180), HOT = 5; // HOT: jetview.js's thermal-picture layer
 const C = { built: false, mesh: { A: {}, B: {} }, cap: 0 };
-export const crowdStats = { far: 0, near: 0, calls: 0 };
+export const crowdStats = { far: 0, near: 0, calls: 0, lim: FAR };
 
 // one figure per pose, baked from a real soldier posed by the same animation code (medium-low detail, no gun)
 function poseGeo(team, pose) {
@@ -67,12 +68,18 @@ export function updateCrowd(camera, list) {
   const f = camera.isPerspectiveCamera ? Math.tan(camera.fov * Math.PI / 360) / T36 / (camera.zoom || 1) : 1;
   const M = C.mesh; for (const t of ['A', 'B']) for (const k of POSES) M[t][k].count = 0;
   let far = 0, near = 0;
+  // the full body for at most the nearest MAX_NEAR or so (a 100-a-side fight can put 90 soldiers within 110 m):
+  // past the distance of the MAX_NEAR-th nearest, down to 60 m, the rest are figures too
+  ds.length = 0;
+  for (const a of list) { if (a.isPlayer || !a.body) continue; if (a._farB && a._farB !== a.body) { a._far = false; a._farB = a.body; } if (able(a)) { const p = a.p; a._cd = Math.hypot(p.x - _c.x, p.y + 1 - _c.y, p.z - _c.z) * f; ds.push(a._cd); } }
+  let lim = FAR;
+  if (ds.length > MAX_NEAR) { ds.sort((x, y) => x - y); lim = Math.max(MIN_FAR, Math.min(FAR, ds[MAX_NEAR])); }
+  C.lim = C.lim ? C.lim + (lim - C.lim) * 0.1 : lim; // eased, so soldiers don't flick between body and figure
   for (const a of list) {
     if (a.isPlayer || !a.body) continue;
-    if (a._farB && a._farB !== a.body) { a._far = false; a._farB = a.body; } // a new body (changed sides): starts shown
     if (!able(a)) { if (a._far) setNear(a, true); continue; }
-    const p = a.p, d = Math.hypot(p.x - _c.x, p.y + 1 - _c.y, p.z - _c.z) * f;
-    const isFar = a._far ? d > FAR - HYST : d > FAR + HYST;
+    const p = a.p, d = a._cd;
+    const isFar = a._far ? d > C.lim - HYST : d > C.lim + HYST;
     if (!isFar) { if (a._far) setNear(a, true); near++; continue; }
     if (!a._far) setNear(a, false);
     const m = M[a.team === 'B' ? 'B' : 'A'][pick(a)];
@@ -81,5 +88,5 @@ export function updateCrowd(camera, list) {
   }
   let calls = 0;
   for (const t of ['A', 'B']) for (const k of POSES) { const m = M[t][k]; m.visible = m.count > 0; if (m.count) { m.instanceMatrix.needsUpdate = true; calls++; } }
-  crowdStats.far = far; crowdStats.near = near; crowdStats.calls = calls;
+  crowdStats.far = far; crowdStats.near = near; crowdStats.calls = calls; crowdStats.lim = Math.round(C.lim);
 }

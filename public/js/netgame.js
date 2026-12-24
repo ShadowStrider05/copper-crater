@@ -98,7 +98,10 @@ function humans() { return 1 + NET.peers.filter(r => r.actor || r.lob).length; }
 function updateInfo() {
   if (NET.role !== 'host' || !NET.hostConn) return;
   const L = NET.lobby;
-  NET.hostConn.setInfo({ name: NET.matchName, host: NET.name, map: MAPID, mapName: MAP.name, mode: L ? L.s.mode : GAME.mode, n: humans(), max: (L ? L.s.size : GAME.teamSize) * 2, v: PROTO, st: L ? 'lobby' : GAME.state === 'end' ? 'end' : 'on' });
+  const mode = L ? L.s.mode : GAME.mode, cap = (L ? L.s.size : GAME.teamSize) * 2;
+  // the match list server keeps player counts up to 64: a bigger match puts its real size after the mode, in base 36
+  // ('front~5k' is Frontline for 200), which fits the list's 8 letters for a mode
+  NET.hostConn.setInfo({ name: NET.matchName, host: NET.name, map: MAPID, mapName: MAP.name, mode: cap > 64 ? `${mode}~${cap.toString(36)}` : mode, n: humans(), max: Math.min(64, cap), v: PROTO, st: L ? 'lobby' : GAME.state === 'end' ? 'end' : 'on' });
 }
 function cleanLoadout(lo) {
   const L = defaultLoadout('rifleman');
@@ -273,14 +276,15 @@ function lobbyMsg(rec, m) {
 const sentFeed = new WeakSet();
 let shotQ = [], snapT = 0, boardT = 0, infoT = 0, opsT = 0, snapN = 0;
 // Big matches (over 40 soldiers): each joiner gets the soldiers near them in every update, and the far-off ones less
-// often: within 200 m 15 times a second, to 500 m every 2nd update, beyond that every 4th. Anyone who just died, went
-// down, got up or changed stance goes in the next three updates whatever the distance. At 64 a side this keeps an update
-// to a few KB, where sending everyone every time would be about 10 KB, 15 times a second, to every joiner.
+// often: within 120 m 15 times a second, to 300 m every 2nd update, to 600 m every 4th, beyond that every 8th (their
+// game carries them on at their speed in between). Anyone who just died, went down, got up or changed stance goes in
+// the next three updates whatever the distance. At 100 a side sending everyone every time would be about 15 KB,
+// 15 times a second, to every joiner: too much for the host's upload once a few people join.
 function nearFirst(me, all, A) {
   const out = [], x = me.p.x, z = me.p.z;
   for (let i = 0; i < all.length; i++) {
     const a = all[i]; if (a === me) continue; // their own soldier: they don't use it
-    const d = Math.hypot(a.p.x - x, a.p.z - z), every = d < 200 ? 1 : d < 500 ? 2 : 4;
+    const d = Math.hypot(a.p.x - x, a.p.z - z), every = d < 120 ? 1 : d < 300 ? 2 : d < 600 ? 4 : 8;
     if (every === 1 || snapN - (a.netFN || 0) < 3 || (snapN + a.id) % every === 0) out.push(A[i]);
   }
   return out;
@@ -325,8 +329,8 @@ function hostTick(dt) {
   for (const r of NET.peers) { const a = r.actor; if (a && a.alive && a.spawnSeq !== r.sentSeq) { r.sentSeq = a.spawnSeq; send(r, { t: 'sp', x: r2(a.p.x), z: r2(a.p.z), yaw: r3(a.p.yaw), ss: a.spawnSeq, li: Number.isFinite(a.lives) ? a.lives : -1, lo: a.loadout }); } }
   for (const r of NET.peers) if (r.actor?.dragBy && (r.dragT = (r.dragT || 0) - dt) <= 0) { r.dragT = 0.08; send(r, { t: 'dp', x: r2(r.actor.p.x), z: r2(r.actor.p.z) }, false); }
   if ((snapT -= dt) <= 0) {
-    snapT = 1 / 15; snapN++;
     const all = actors.filter(a => a.anim || a.alive), A = all.map(packActor), g = gameState();
+    snapT = all.length > 120 ? 1 / 10 : 1 / 15; snapN++; // over 60 a side: 10 updates a second, to spare the host's upload
     for (let i = 0; i < all.length; i++) { const a = all[i], f = A[i][11]; if (a.netF !== f) { a.netF = f; a.netFN = snapN; } } // died, went down, got up, changed stance
     const VV = vehicles.map(packVehicle);
     const J = packJets(), JS = packShots();
@@ -630,7 +634,7 @@ export const isOnline = () => !!NET.role;
 // The host sets the match up (mode, map, team size, lobby type); everyone picks a team (if allowed), sorts out their
 // loadout, readies up and votes for their team's leader. The host starts the match when they're ready.
 let lobbyN = 0;
-export const LOBBY_SIZES = [4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 56, 64];
+export const LOBBY_SIZES = [4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 56, 64, 80, 100];
 export function openLobby(settings, name, matchName, listed = true) {
   if (listed) startHosting(matchName, name); else { NET.name = cleanName(name); NET.matchName = cleanName(matchName) || `${NET.name}'s match`; ME.name = NET.name; }
   NET.lobby = { listed, s: { mode: 'tdm', size: 8, skill: 1, limit: 40, att: 'A', teams: 'choose', bots: true, destr: true, diff: 'normal', lives: 10, minutes: 45, budget: 2000, ...settings }, me: { id: 'host', team: 'auto', ready: false, vote: null, mapOk: MAPID } };

@@ -1568,6 +1568,8 @@ function launchFromLobby() {
     if (s.mode === 'ops') opsIntro(); else msg(s.mode === 'front' ? `Frontline · ${ME.team === GAME.front.attTeam ? 'attacking' : 'defending'}${ME.leader ? ` · you are squad leader (${kn('rally')} places a spawn point)` : ''}` : `Team Deathmatch · ${TDM.name || MAP.name} · first to ${GAME.limit}`, 4);
   } finally { launching = false; }
 }
+// a match from the list: matches over 64 players carry their real size after the mode ('front~5k' = Frontline, 200)
+const listed = m => { const [mode, big] = String(m.mode || '').split('~'), cap = big ? parseInt(big, 36) : 0; return { ...m, mode, max: cap > 0 && cap <= 400 ? cap : m.max }; };
 function netAfterStart() {
   if (!onlineOK || !S.listed) { stopHosting(); return; }
   if (NET.role === 'host') { startHosting(S.mname, S.pname); rehost(); } else startHosting(S.mname, S.pname);
@@ -1580,7 +1582,7 @@ async function refreshList() {
   list = list.filter(m => m.v === PROTO && m.st !== 'end' && m.id !== NET.hostConn?.id);
   lastList = list;
   if (!list.length) { box.innerHTML = '<p class="note">No public matches right now. Start one: tick the box above, then deploy.</p>'; return; }
-  box.innerHTML = list.map(m => `<button data-j="${esc(m.id)}" data-map="${esc(m.map)}">${esc(m.name || 'Match')}<span>${esc(m.mode === 'tdm' ? 'Team Deathmatch' : m.mode === 'front' ? 'Frontline' : m.mode)} · ${esc(m.mapName || m.map)} · ${m.n | 0}/${m.max | 0} players${m.st === 'lobby' ? ' · in the lobby' : ''}</span></button>`).join('');
+  box.innerHTML = list.map(listed).map(m => `<button data-j="${esc(m.id)}" data-map="${esc(m.map)}">${esc(m.name || 'Match')}<span>${esc(m.mode === 'tdm' ? 'Team Deathmatch' : m.mode === 'front' ? 'Frontline' : m.mode === 'ops' ? 'Operations' : m.mode)} · ${esc(m.mapName || m.map)} · ${m.n | 0}/${m.max | 0} players${m.st === 'lobby' ? ' · in the lobby' : ''}</span></button>`).join('');
   box.querySelectorAll('button').forEach(b => b.onclick = () => joinFromList(b.dataset.j, b.dataset.map));
 }
 async function joinFromList(id, map) {

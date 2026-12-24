@@ -107,7 +107,7 @@ export class Lobby extends DurableObject {
     if (m.t === 'info' && me.role === 'host' && m.info && typeof m.info === 'object') {
       const i = m.info;
       me.info = { name: clean(i.name).slice(0, 24), host: clean(i.host).slice(0, 20), map: clean(i.map).slice(0, 12), mapName: clean(i.mapName).slice(0, 24),
-        mode: clean(i.mode).slice(0, 8), n: Math.max(0, Math.min(64, i.n | 0)), max: Math.max(0, Math.min(64, i.max | 0)), v: i.v | 0, st: clean(i.st).slice(0, 4) };
+        mode: clean(i.mode).slice(0, 8), n: Math.max(0, Math.min(200, i.n | 0)), max: Math.max(0, Math.min(200, i.max | 0)), v: i.v | 0, st: clean(i.st).slice(0, 4) };
       ws.serializeAttachment(me);
       return;
     }
