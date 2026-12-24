@@ -14,6 +14,7 @@
 //    ones you can enter, in 64 m cells.
 // A building drawn at one level is folded out of the coarser ones (its vertices collapsed), so nothing is drawn twice.
 import * as THREE from 'three';
+import { detailize, KIND } from './detail.js';
 import { URBAN, M, T, bays, winDims, roofH, layoutPlace } from './urban.js';
 
 const C = new THREE.Color(), C2 = new THREE.Color();
@@ -118,10 +119,10 @@ float lines(vec2 q, vec2 w, out float fade){ vec2 f = fract(q), d = min(f, 1.-f)
   diffuseColor.rgb = base;`).replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, 0.12, glass);\n  metalnessFactor = mix(metalnessFactor, 0.25, glass);');
   };
   m.customProgramCacheKey = () => 'cc-urban';
-  return m;
+  return detailize(m, KIND.grain, 'glass');
 }
 export const urbanMat = facadeMat();
-const plainMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, flatShading: true });
+const plainMat = detailize(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, flatShading: true }), KIND.mixed);
 const groundMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, flatShading: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
 groundMat.onBeforeCompile = sh => {
   sh.vertexShader = 'varying vec3 vWP2;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vWP2 = (modelMatrix * vec4(position, 1.0)).xyz;');
@@ -129,6 +130,7 @@ groundMat.onBeforeCompile = sh => {
     sh.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb *= 0.9 + 0.12 * gn(vWP2.xz * 0.9) + 0.06 * gn(vWP2.xz * 6.0);');
 };
 groundMat.customProgramCacheKey = () => 'cc-urban-ground';
+detailize(groundMat, KIND.road);
 
 // ---------------------------------------------------------------- a geometry builder with the shader's attributes
 class Geo {

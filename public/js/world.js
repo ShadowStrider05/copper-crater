@@ -8,6 +8,7 @@ import { buildCityDraw, updateCity, disposeCity } from './citydraw.js';
 import { STREAM } from './terrain.js';
 import { buildReach, updateReach, disposeReach } from './reachdraw.js';
 import { clearStream } from './stream.js';
+import { detailize, KIND } from './detail.js';
 
 export const scene = new THREE.Scene();
 const C = h => new THREE.Color(h);
@@ -94,7 +95,7 @@ export function groundColor(x, z, h, ny, out) {
 const CH = 64;
 // everything built for the current map hangs off one group, so a new map can replace it cleanly
 const WG = new THREE.Group(); scene.add(WG);
-const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, flatShading: true });
+const terrainMat = detailize(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, flatShading: true }), KIND.land);
 const tchunks = [];
 let COLS = null;
 function chunkGeo(ci, cj, st) {
@@ -351,12 +352,12 @@ export function resetGrass() { for (const [, m] of grassChunks) if (m) { WG.remo
 const propMats = new Map();
 function propMat(color, mat) {
   const k = color + mat; let m = propMats.get(k);
-  if (!m) propMats.set(k, m = new THREE.MeshStandardMaterial({ color, roughness: mat === 'steel' ? 0.55 : 0.92, metalness: mat === 'steel' ? 0.35 : 0, flatShading: true }));
+  if (!m) propMats.set(k, m = detailize(new THREE.MeshStandardMaterial({ color, roughness: mat === 'steel' ? 0.55 : 0.92, metalness: mat === 'steel' ? 0.35 : 0, flatShading: true }), mat === 'steel' ? KIND.metal : KIND.mixed));
   return m;
 }
 const pchunks = [];
-const batchMatte = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0, flatShading: true });
-const batchSteel = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.35, flatShading: true });
+const batchMatte = detailize(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0, flatShading: true }), KIND.mixed);
+const batchSteel = detailize(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.35, flatShading: true }), KIND.metal);
 // one batch's geometry from its pieces, in order: three.js geometries, and box records (see buildProps)
 function mergeBatch(parts, BOX) {
   const real = parts.find(g => !g.box);

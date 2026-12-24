@@ -4,6 +4,7 @@
 // Driven in a follow camera. Bullets chip it, rockets wreck it; when it goes it takes everyone aboard with it.
 import { disposeTree } from './bake.js';
 import * as THREE from 'three';
+import { detailize, KIND } from './detail.js';
 import { scene } from './world.js';
 import { heightAt, roadDist, PLAYX, PLAYZ, WATER } from './terrain.js';
 import { isFree, groundAt, segment, near } from './collide.js';
@@ -40,7 +41,7 @@ export const seatsOf = v => (v?.spec || TYPES.ranger).seats;
 export const TRUCK_FULL = TRUCK_STOCK;
 // materials are shared between all crates of a colour
 const MATS = new Map();
-function mat(c, o = {}) { const k = c + JSON.stringify(o); let m = MATS.get(k); if (!m) MATS.set(k, m = new THREE.MeshStandardMaterial({ color: c, roughness: 0.8, ...o })); return m; }
+function mat(c, o = {}) { const k = c + JSON.stringify(o); let m = MATS.get(k); if (!m) MATS.set(k, m = detailize(new THREE.MeshStandardMaterial({ color: c, roughness: 0.8, ...o }), (o.metalness || 0) > 0.2 ? KIND.metal : KIND.mixed)); return m; }
 const wreckMat = new THREE.MeshStandardMaterial({ color: 0x2a2622, roughness: 1, vertexColors: false });
 const MG = () => build('l240', {});
 

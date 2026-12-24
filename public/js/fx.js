@@ -12,7 +12,17 @@ function radial(stops, size = 64) {
 }
 export const TEX = {
   soft: radial([[0, 'rgba(255,255,255,1)'], [0.4, 'rgba(255,255,255,.6)'], [1, 'rgba(255,255,255,0)']]),
-  hole: radial([[0, 'rgba(8,6,5,1)'], [0.35, 'rgba(24,20,15,.9)'], [0.6, 'rgba(60,50,40,.35)'], [1, 'rgba(0,0,0,0)']], 32),
+  scorch: radial([[0, 'rgba(8,6,5,1)'], [0.35, 'rgba(24,20,15,.9)'], [0.6, 'rgba(60,50,40,.35)'], [1, 'rgba(0,0,0,0)']], 32),
+  // a bullet hole: a dark centre, a ragged ring of chipped, paler surface round it and a few hairline cracks
+  hole: (() => {
+    const S = 64, c = document.createElement('canvas'); c.width = c.height = S; const x = c.getContext('2d'), m = S / 2;
+    const blob = (r, j, col) => { x.fillStyle = col; x.beginPath(); for (let i = 0; i <= 24; i++) { const a = i / 24 * 6.2832, rr = r * (1 - j / 2 + Math.random() * j); i ? x.lineTo(m + Math.cos(a) * rr, m + Math.sin(a) * rr) : x.moveTo(m + Math.cos(a) * rr, m + Math.sin(a) * rr); } x.fill(); };
+    blob(26, 0.5, 'rgba(70,62,52,0.28)'); blob(17, 0.55, 'rgba(205,196,182,0.55)'); blob(12, 0.4, 'rgba(120,108,94,0.85)');
+    x.strokeStyle = 'rgba(30,26,22,0.55)'; x.lineWidth = 1;
+    for (let i = 0; i < 5; i++) { let a = Math.random() * 6.2832, px = m + Math.cos(a) * 10, pz = m + Math.sin(a) * 10; x.beginPath(); x.moveTo(px, pz); for (let k = 0; k < 4; k++) { a += (Math.random() - 0.5) * 0.9; px += Math.cos(a) * 4; pz += Math.sin(a) * 4; x.lineTo(px, pz); } x.stroke(); }
+    const g = x.createRadialGradient(m, m, 0, m, m, 9); g.addColorStop(0, 'rgba(6,5,4,1)'); g.addColorStop(0.6, 'rgba(14,12,10,0.95)'); g.addColorStop(1, 'rgba(30,26,22,0)');
+    x.fillStyle = g; x.fillRect(0, 0, S, S);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; })(),
   blood: (() => {
     const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d');
     for (let i = 0; i < 9; i++) { const r = 6 + Math.random() * 12, a = Math.random() * 6.28, d = i ? 6 + Math.random() * 16 : 0;
@@ -37,6 +47,7 @@ export function puff(x, y, z, color, size, life, vx = 0, vy = 0.6, vz = 0, add =
 // ---- decals (holes, blood)
 const decGeo = new THREE.PlaneGeometry(1, 1);
 const holeMat = new THREE.MeshBasicMaterial({ map: TEX.hole, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+const scorchMat = new THREE.MeshBasicMaterial({ map: TEX.scorch, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
 const bloodMat = new THREE.MeshLambertMaterial({ map: TEX.blood, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3 });
 const decals = []; let di = 0; const MAXD = 420;
 function decal(mat, x, y, z, nx, ny, nz, size, life = 90) {
@@ -46,7 +57,7 @@ function decal(mat, x, y, z, nx, ny, nz, size, life = 90) {
   m.position.set(x + nx * 0.012, y + ny * 0.012, z + nz * 0.012); m.lookAt(x + nx, y + ny, z + nz); m.rotateZ(Math.random() * 6.28);
   m.scale.setScalar(size); return m;
 }
-export function hole(x, y, z, nx, ny, nz) { decal(holeMat, x, y, z, nx, ny, nz, 0.07, 120); }
+export function hole(x, y, z, nx, ny, nz) { decal(holeMat, x, y, z, nx, ny, nz, 0.13, 120); }
 // blood stays where it lands until the match ends: all of it is one instanced mesh, so thousands of drops cost one draw
 const GORE_MAX = 3000;
 const gore = new THREE.InstancedMesh(decGeo, bloodMat, GORE_MAX); gore.count = 0; gore.frustumCulled = false; gore.renderOrder = 1; scene.add(gore);
@@ -106,7 +117,7 @@ export function explosionFx(x, y, z, big = 1, style = '') {
     for (let k = 0; k < 18; k++) puff(x, y + 0.3, z, 0x3a3026, 0.1 + Math.random() * 0.08, 1 + Math.random() * 0.5, rnd(10), 3 + Math.random() * 9, rnd(10), false, 0.5, 14);
     for (let k = 0; k < 16; k++) puff(x, y + 0.4, z, 0xffe0a0, 0.04 + Math.random() * 0.04, 0.25 + Math.random() * 0.25, rnd(22), 2 + Math.random() * 10, rnd(22), true, 0.1, 6);
     boomLight.position.set(x, y + 1.2, z); boomLight.intensity = 500; boomLight.distance = 30;
-    decal(holeMat, x, heightAt(x, z), z, 0, 1, 0, 2.2, 160);
+    decal(scorchMat, x, heightAt(x, z), z, 0, 1, 0, 2.2, 160);
     fxHooks.blast?.(x, y, z, 1);
     return;
   }
@@ -133,7 +144,7 @@ export function explosionFx(x, y, z, big = 1, style = '') {
   // things keep burning for a while after a big one
   if (b > 1.2) fires.push({ x, y: Math.max(y, heightAt(x, z)), z, t: 0, life: 3 + 2.5 * b, b, acc: 0 });
   boomLight.position.set(x, y + 1.5, z); boomLight.intensity = 400 * b * b; boomLight.distance = 40 * b;
-  decal(holeMat, x, heightAt(x, z), z, 0, 1, 0, 2.6 * Math.sqrt(b) * (b > 1.5 ? 1.4 : 1), 160);
+  decal(scorchMat, x, heightAt(x, z), z, 0, 1, 0, 2.6 * Math.sqrt(b) * (b > 1.5 ? 1.4 : 1), 160);
   fxHooks.blast?.(x, y, z, b);
 }
 // a 500 lb bomb (the photos): a flash and a short fireball, dark brown earth thrown up in spikes, a black-brown
@@ -178,7 +189,7 @@ export function bombFx(x, y, z) {
   { let r = rings.find(q => !q.m.visible); if (!r) { r = { m: new THREE.Mesh(ringGeo, ringMat.clone()) }; scene.add(r.m); rings.push(r); } r.m.position.set(x, g + 0.3, z); r.m.visible = true; r.t = 0; r.b = 9; }
   fires.push({ x, y, z, t: 0, life: 9, b: 3.2, acc: 0 });
   boomLight.position.set(x, y + 8, z); boomLight.intensity = 400 * 60; boomLight.distance = 400;
-  decal(holeMat, x, g, z, 0, 1, 0, 13, 400);
+  decal(scorchMat, x, g, z, 0, 1, 0, 13, 400);
   fxHooks.blast?.(x, y, z, 7);
 }
 // debris chunks: small dark tumbling bits that arc out and fall, leaving a trail of embers

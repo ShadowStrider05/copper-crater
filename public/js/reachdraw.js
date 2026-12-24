@@ -6,6 +6,7 @@
 // furniture of the towns (urban.js), bridges where a road crosses a river, the woods, bushes and rocks, and the
 // drawing of the streets and the country roads.
 import * as THREE from 'three';
+import { detailize, KIND } from './detail.js';
 import { H, NX, NZ, STEP, X0, Z0, heightAt, normalAt, roads, fbm, rng, WATER, riverDist, roadDist, paved, CHANNELS, townEdge, inSea } from './terrain.js';
 import { addLayer, tiles, TILE, TS, TN, tkey } from './stream.js';
 import { terrainMat, GEO, vegMat } from './world.js';
@@ -129,7 +130,7 @@ function buildBridge(br, made) {
 
 // ---------------------------------------------------------------- roads drawn as ribbons on the land
 const TAR = new THREE.Color(0x55534e), DIRT = new THREE.Color(0x8a7a60), VERGE = new THREE.Color(0x7a6e56), LINE = new THREE.Color(0xd8d4c4);
-const roadMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, flatShading: true, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
+const roadMat = detailize(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, flatShading: true, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }), KIND.road);
 function roadMesh(t) {
   const x0 = t.x0, x1 = x0 + TILE, z0 = t.z0, z1 = z0 + TILE, P = [], N = [], C = [], idx = [];
   const quad = (a, b, c, d, col) => { const o = P.length / 3; P.push(...a, ...b, ...c, ...d); for (let k = 0; k < 4; k++) { N.push(0, 1, 0); C.push(col.r, col.g, col.b); } idx.push(o, o + 1, o + 2, o, o + 2, o + 3); };

@@ -2,6 +2,7 @@
 // Buildings are drawn per cell: far away each is one block with its windows painted on (a shader works them out from
 // the wall, so they line up with the real ones), close up every wall, floor and stair is drawn from its collision boxes.
 import * as THREE from 'three';
+import { detailize, KIND } from './detail.js';
 import { BUILDINGS, CITY, CITYDRAW, cellOf, bays } from './basin.js';
 import { TOWN_H, heightAt, roads, townEdge } from './terrain.js';
 
@@ -37,11 +38,11 @@ function facadeMat(opts) {
   }`).replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, 0.18, glass);');
   };
   m.customProgramCacheKey = () => 'cc-facade';
-  return m;
+  return detailize(m, KIND.wall, 'glass');
 }
 const bldMat = facadeMat({ flatShading: true });
-const groundMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, flatShading: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
-const solidMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, flatShading: true });
+const groundMat = detailize(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, flatShading: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), KIND.road);
+const solidMat = detailize(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, flatShading: true }), KIND.mixed);
 
 // ---------- a geometry builder: boxes and flat quads with a colour and window info per face
 class Geo {
