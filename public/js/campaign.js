@@ -371,6 +371,9 @@ function chainMission(reg, lt) {
   const officer = type === 'boss' ? reg.boss : type === 'lt' ? lt.name : `Lieutenant ${nm(node.id * 11 + lt.step)}`;
   const m = { id: mid++, type, node, x: sp.x, z: sp.z, officer, prisoner: `Sgt ${nm(node.id * 17 + 3)}`, done: false, prog: 0, chain: { reg: reg.id, k: lt?.k || 'boss' } };
   m.label = lt ? `${lt.role} · ${lt.name}: ${CHAIN_TXT[type]}` : `${reg.city.n} · ${reg.boss}: ${CHAIN_TXT.boss}`;
+  { const a = ((m.id * 2654435761) >>> 0) / 4294967296 * 6.283, r = 200 + ((m.id * 40503) % 250); m.fx = m.x + Math.cos(a) * r; m.fz = m.z + Math.sin(a) * r; }
+  // the first story mission in a region you come to is known; the rest wait for intel
+  m.known = !reg.seen || type === 'boss' || lt.step > 0; reg.seen = true; // (a lieutenant's next step is known: the last one led to it)
   m.text = `${m.label} at ${node.n}`;
   WAR.missions.push(m); return m;
 }
@@ -383,12 +386,39 @@ function updateChains(dt) {
     const open = WAR.missions.filter(m => !m.done && m.chain?.reg === reg.id);
     if (!regLeft(reg)) { if (!open.some(m => m.type === 'boss')) { const m = chainMission(reg, null); if (m) say(`All four of ${reg.boss}'s lieutenants are down: hunt him at ${m.node.n}`, 8); } continue; }
     for (const lt of reg.lt) if (lt.step < CHAIN[lt.k].length && !open.some(m => m.chain.k === lt.k)) chainMission(reg, lt);
+    placeDocs(reg);
   }
+  // scouting: get close to a hidden mission and you see what's there
+  for (const m of WAR.missions) if (m.chain && !m.known && !m.done && nearH(m) < 350) { m.known = true; say(`You found it: ${m.label} at ${m.node.n}`, 7); }
   // story missions in a region nobody is in any more are put away (they come back when you return)
   for (const m of [...WAR.missions]) if (m.chain && !m.done && !m.live && ![...regs].some(r => r.id === m.chain.reg)) WAR.missions.splice(WAR.missions.indexOf(m), 1);
 }
+// intel: a hidden story mission in the region becomes known (finishing a mission, documents, an officer's papers)
+function reveal(reg, why) {
+  const hid = WAR.missions.filter(m => !m.done && !m.known && m.chain?.reg === reg.id); if (!hid.length) return false;
+  const m = hid.sort((a, b) => nearH(a) - nearH(b))[0]; m.known = true;
+  say(`Intel${why ? ` from ${why}` : ''}: ${m.label} at ${m.node.n}`, 8); return true;
+}
+// documents lying about in OPERA's places in the region: walk over them for intel on a hidden mission
+let did = 1;
+function updateDocs(dt) {
+  WAR.docs ||= [];
+  for (const d of [...WAR.docs]) {
+    if (humans().some(h => h.alive && Math.hypot(h.p.x - d.x, h.p.z - d.z) < 3)) { WAR.docs.splice(WAR.docs.indexOf(d), 1); const reg = WAR.regions.find(r => r.id === d.reg); if (reg && !reveal(reg, 'documents')) say('Documents: nothing new in them', 3); everyone(60, 30); }
+  }
+}
+function placeDocs(reg) {
+  WAR.docs ||= [];
+  const have = WAR.docs.filter(d => d.reg === reg.id).length;
+  if (have >= 2 || !WAR.missions.some(m => !m.done && !m.known && m.chain?.reg === reg.id)) return;
+  const cand = WAR.nodes.filter(n => n.reg === reg && (n.kind === 'town' || n.kind === 'village' || n.site) && !WAR.docs.some(d => d.node === n.id));
+  if (!cand.length) return;
+  const n = cand[(Math.random() * cand.length) | 0], sp = missionSpot(n); if (!sp) return;
+  WAR.docs.push({ id: did++, reg: reg.id, node: n.id, n: n.n, x: sp.x, z: sp.z });
+}
 function chainDone(m) {
   const reg = WAR.regions.find(r => r.id === m.chain.reg); if (!reg) return;
+  setTimeout(() => reveal(reg, 'what you found there'), 4000);
   if (m.type === 'boss') {
     reg.down = true;
     for (const n of WAR.nodes) if (n.reg === reg && n.own === 'E') n.g = Math.round(n.g * 0.5);
@@ -419,6 +449,7 @@ function missionDone(m) {
   const rew = { officer: 450, cache: 350, intel: 300, rescue: 400, lt: 900, boss: 2500 }[m.type];
   everyone(rew, Math.round(rew / 2), MT[m.type].name);
   if (m.chain && !m.void) chainDone(m);
+  else if (m.type === 'officer' && WAR.regions?.length) { const r = regionOf(m.node); if (r) setTimeout(() => reveal(r, "the officer's papers"), 3000); }
   if (m.type === 'officer') { m.node.g *= 0.6; WAR.eStock.man = Math.max(0, WAR.eStock.man - 10); }
   if (m.type === 'cache') { WAR.eStock.ammo = Math.max(0, WAR.eStock.ammo - 40); WAR.stock.ammo += 15; }
   if (m.type === 'intel') WAR.intelT = 1800;
@@ -445,7 +476,7 @@ function updateMissions(dt) {
   }
   // two side jobs at a time besides the region's story
   while (WAR.missions.filter(m => !m.done && !m.chain).length < 2) { const k = WAR.missions.length; newMission(); if (WAR.missions.length === k) break; }
-  updateChains(dt);
+  updateChains(dt); updateDocs(dt);
 }
 
 // ---------------------------------------------------------------- taking places
@@ -590,10 +621,11 @@ export function drawWar(g, me, tc, label) {
   }
   for (const m of WAR.missions) {
     if (m.done) continue;
-    const [x, y] = tc(m.x, m.z);
-    g.beginPath(); g.arc(x, y, 9, 0, 7); g.fillStyle = '#e8c070'; g.fill(); g.strokeStyle = '#111'; g.lineWidth = 2; g.stroke();
-    g.fillStyle = '#111'; g.font = 'bold 10px Barlow, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(MT[m.type].icon, x, y + 0.5);
-    label(g, m.text, x, y + 11, '#e8c070');
+    const hid = m.chain && !m.known, [x, y] = tc(hid ? m.fx : m.x, hid ? m.fz : m.z);
+    if (hid) { g.beginPath(); g.arc(x, y, Math.max(12, 450 * (tc(1, 0)[0] - tc(0, 0)[0])), 0, 7); g.fillStyle = 'rgba(232,192,112,.15)'; g.fill(); g.strokeStyle = 'rgba(232,192,112,.6)'; g.lineWidth = 1.5; g.setLineDash([4, 3]); g.stroke(); g.setLineDash([]); }
+    g.beginPath(); g.arc(x, y, 9, 0, 7); g.fillStyle = m.chain ? '#f0d48a' : '#e8c070'; g.fill(); g.strokeStyle = '#111'; g.lineWidth = 2; g.stroke();
+    g.fillStyle = '#111'; g.font = 'bold 10px Barlow, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(hid ? '?' : MT[m.type].icon, x, y + 0.5);
+    label(g, hid ? `${m.label.split(':')[0]} · intel needed` : m.label || m.text, x, y + 11, '#e8c070');
   }
   // the totals
   const s = warStats(), st = WAR.stock;
@@ -634,9 +666,12 @@ export function objectives(pl) {
     const eta = Math.max(0, Math.hypot(g.x - t.x, g.z - t.z) - zoneR(t)) / 1.6;
     out.push({ key: 'def' + g.id, kind: 'defend', icon: '⛨', text: `Defend ${t.n}`, sub: eta > 30 ? `About ${Math.round(g.n)} OPERA soldiers, there in ${Math.ceil(eta / 60)} min` : `Under attack by about ${Math.round(g.n)} OPERA soldiers`, x: t.x, z: t.z });
   }
+  // documents in the region (shown once you're in the place where they are)
+  for (const dc of WAR.docs || []) if (pl && Math.hypot(pl.p.x - dc.x, pl.p.z - dc.z) < 450) out.push({ key: 'doc' + dc.id, kind: 'mission', icon: '✉', text: `Documents · ${dc.n}`, sub: 'Intel on a hidden mission · walk over them', x: dc.x, z: dc.z });
   // side missions, nearest first
   for (const m of WAR.missions) {
     if (m.done) continue;
+    if (m.chain && !m.known) { out.push({ key: 'm' + m.id, kind: 'story', icon: '?', text: `${m.label.split(':')[0]}: somewhere round here`, sub: 'Scout the area, find documents or finish another mission in the region', x: m.fx, z: m.fz }); continue; }
     let x = m.x, z = m.z;
     if (OFFICERS[m.type] && m.who?.alive) { x = m.who.p.x; z = m.who.p.z; }
     if (m.type === 'cache' && m.truck?.alive) { x = m.truck.x; z = m.truck.z; }
@@ -706,7 +741,7 @@ export function warFor(a, full) {
   if (full) {
     m.n = WAR.nodes.map(n => [n.id, n.own, Math.round(n.g), n.hold > 0 ? 1 : 0]);
     m.g = WAR.groups.map(g => [g.id, g.side || 'E', Math.round(g.x), Math.round(g.z), Math.round(g.n), g.to]);
-    m.mi = WAR.missions.filter(q => !q.done).map(q => [q.id, q.type, Math.round(q.x), Math.round(q.z), q.text]);
+    m.mi = WAR.missions.filter(q => !q.done).map(q => q.chain && !q.known ? [q.id, 'intel', Math.round(q.fx), Math.round(q.fz), `${q.label.split(':')[0]} · intel needed`] : [q.id, q.type, Math.round(q.x), Math.round(q.z), q.label || q.text]);
     m.st = { ...WAR.stock }; m.it = Math.round(WAR.intelT || 0);
     m.bl = packBuilt();
   }
