@@ -32,7 +32,7 @@ import { rearmPulse } from './supplies.js';
 import { EYES } from './rangermodel.js';
 import { toggleMap, updateMap, mapOpen, initMapUI } from './bigmap.js';
 import { tickAI, indexFoliage, aiCfg, clearIntel } from './ai.js';
-import { syncMark, syncFire, SUPPORT, SUP_KEYS, callSupport, supportState, CAMP, newestSave as campSave, fetchPublicWar, WNET as CWNET, objectives as campObjectives, cycleTrack, giveOrder, setUseHeld, moneyLine, ORDER_NAMES, spawnChoices as campSpawns, callJeep as campJeep, callOsprey as campOsprey } from './campaign.js';
+import { syncMark, syncFire, SUPPORT as REBEL_SUP, SUP_KEYS, callSupport, supportState, CAMP, newestSave as campSave, fetchPublicWar, WNET as CWNET, objectives as campObjectives, cycleTrack, giveOrder, setUseHeld, moneyLine, ORDER_NAMES, spawnChoices as campSpawns, callJeep as campJeep, callOsprey as campOsprey } from './campaign.js';
 import { BM, PIECES, PIECE_KEYS, setBuildMode, buildPreview, buildPlace, aimPoint, repairInfo } from './build.js';
 import { GAME, initModes, startRange, startCamp, startCampFrom, startTDM, startFront, startOpsMode, opsCommander, refreshCommanders, lobbyLeader, castVote, placeRally, spawnOptions, teamLives, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
 import { rideCall, opsView, setUsing, drawOps, OTYPES, R_USE, R_HOLD, T as OPT, DIFFS, LIVES, BUDGETS } from './ops.js';
@@ -1951,7 +1951,7 @@ function supportPanel() {
   if (!SUPP.open) { el.style.display = 'none'; return; }
   const st = isClient() ? (GAME.war?.cSup || { pts: 0, cd: {} }) : supportState();
   el.innerHTML = `<div style="font:700 14px 'Barlow Condensed',sans-serif;letter-spacing:.14em;color:#e8a878">REBEL SUPPORT · ${st.pts} point${st.pts === 1 ? '' : 's'}</div>` + SUP_KEYS.map((k, i) => {
-    const S = SUPPORT[k], cd = st.cd?.[k] || 0, ok = !cd && st.pts >= S.cost;
+    const S = REBEL_SUP[k], cd = st.cd?.[k] || 0, ok = !cd && st.pts >= S.cost;
     return `<div style="margin-top:6px;opacity:${ok ? 1 : 0.5}"><b>${i < 3 ? kn('slot' + (i + 1)) : kn('plate')}</b> ${S.n} · ${S.cost} pt${S.cost > 1 ? 's' : ''}${cd ? ` · ready in ${cd} s` : ''}<br><small style="color:#bfae90">${S.d}</small></div>`;
   }).join('') + `<div style="margin-top:8px;color:#bfae90;font-size:13px">Free places and prisoners for more points · ${kn('command')} closes</div>`;
   el.style.display = 'block';
