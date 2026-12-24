@@ -25,7 +25,14 @@ import { scene } from './world.js';
 import * as THREE from 'three';
 import { build as buildWeapon } from './data.js';
 
-const SAVE = 'cc-war-v1', WALLET = 'cc-wallet';
+const WALLET = 'cc-wallet';
+// which war is being played. Your own campaign ('own', saved on this computer as before) only moves on while you play it;
+// you can let friends join it with its invite code. The public war ('pub') is the one everybody shares: it is kept on the
+// match-list server, goes on (in catch-up) for the time nobody was playing, and takes the admin's orders for OPERA.
+// A friend's campaign you joined ('visit') is kept apart, so it never overwrites your own.
+const SAVES = { own: 'cc-war-v1', pub: 'cc-war-pub', visit: 'cc-war-visit' };
+export const CAMP = { kind: 'own', room: '', myRoom: '' };
+const keyOf = k => SAVES[k] || SAVES.own;
 // money: the side's budget grows with every town and city it holds (the highest-ranking officer present runs it, but
 // anyone can spend it); your own budget comes from kills, missions and taking places. Spending takes your own first.
 const INCOME = { city: 400, town: 120, village: 30, hq: 0, airfield: 80, depot: 60, quarry: 50, works: 50, outpost: 30, mast: 30 };
@@ -50,7 +57,7 @@ const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 export const humans = () => { const h = player ? [player] : []; for (const a of actors) if (a.remote && a.team === 'A') h.push(a); return h; };
 const nearH = o => { let d = Infinity; for (const h of humans()) d = Math.min(d, Math.hypot(h.p.x - o.x, h.p.z - o.z)); return d; };
 // what joined players' games are told (netgame.js fills these in): rewards, news, a restock at an ammo crate
-export const WNET = { reward: null, say: null, restock: null, req: null, topRank: null, leader: null, me: null };
+export const WNET = { reward: null, say: null, restock: null, req: null, topRank: null, leader: null, me: null, hostId: null, taken: null };
 function reward(h, xpN, money, why) { if (!h) return; if (h.remote) { WNET.reward?.(h, xpN, money, why); return; } if (xpN) xp(xpN, why); if (money) earn(money); }
 const everyone = (xpN, money, why) => { for (const h of humans()) reward(h, xpN, money, why); };
 
@@ -74,7 +81,7 @@ function fresh() {
 }
 function load(given) {
   fresh();
-  let s = given || null; if (!s) try { s = JSON.parse(globalThis.localStorage?.getItem(SAVE) || 'null'); } catch {}
+  let s = given || null; if (!s) try { s = JSON.parse(globalThis.localStorage?.getItem(keyOf(CAMP.kind)) || 'null'); } catch {}
   if (!s || s.v !== 1) return 0;
   for (const [id, own, g, ruin] of s.own) { const n = WAR.byId.get(id); if (n) Object.assign(n, { own, g, ruin: ruin || 0 }); }
   Object.assign(WAR.stock, s.stock); Object.assign(WAR.eStock, s.eStock); WAR.bank = s.bank ?? 1500; loadBuilt(s.built);
@@ -84,14 +91,14 @@ function load(given) {
 }
 export function saveWar() {
   if (!WAR.nodes.length || NETF.client) return;
-  try { globalThis.localStorage?.setItem(SAVE, JSON.stringify(warSnapshot())); } catch {}
+  try { globalThis.localStorage?.setItem(keyOf(CAMP.kind), JSON.stringify(warSnapshot())); } catch {}
 }
 // the whole war in a few KB: kept in this browser, and online sent to everyone in the game now and then, so whoever
 // hosts next (or takes over when the host leaves) carries on from the latest
 export function warSnapshot() {
-  return { v: 1, t: Date.now(), clock: WAR.clock, own: WAR.nodes.map(n => [n.id, n.own, Math.round(n.g), n.ruin]), stock: WAR.stock, eStock: WAR.eStock, groups: WAR.groups.map(g => ({ id: g.id, side: g.side || 'E', x: g.x, z: g.z, n: g.n, to: g.to, from: g.from })), offT: WAR.offT, offP: WAR.offP, bank: Math.round(WAR.bank), built: saveBuilt(), air: airSave(), lastOrd: WAR.lastOrd || 0 };
+  return { v: 1, t: Date.now(), pub: CAMP.kind === 'pub' ? 1 : undefined, rk: CAMP.kind === 'pub' ? undefined : CAMP.room || undefined, clock: WAR.clock, own: WAR.nodes.map(n => [n.id, n.own, Math.round(n.g), n.ruin]), stock: WAR.stock, eStock: WAR.eStock, groups: WAR.groups.map(g => ({ id: g.id, side: g.side || 'E', x: g.x, z: g.z, n: g.n, to: g.to, from: g.from })), offT: WAR.offT, offP: WAR.offP, bank: Math.round(WAR.bank), built: saveBuilt(), air: airSave(), lastOrd: WAR.lastOrd || 0 };
 }
-export function resetWarSave() { try { globalThis.localStorage?.removeItem(SAVE); } catch {} }
+export function resetWarSave() { try { globalThis.localStorage?.removeItem(SAVES.own); } catch {} }
 
 // ---------------------------------------------------------------- the war as numbers (everywhere you aren't)
 let gid = 1;
@@ -418,8 +425,9 @@ export function startWar(pl, GAME, snap) {
   player = pl; GAMEref = GAME;
   const away = load(snap || newestSave());
   for (const n of WAR.nodes) { n.live = false; n.hold = 0; }
-  // what happened while nobody was playing (up to three days, in ten-minute steps)
-  const steps = Math.min(432, Math.floor(away / 600));
+  // the public war: what happened while nobody was playing (up to three days, in ten-minute steps). Your own campaign
+  // waits for you: nothing moves while it isn't being played
+  const steps = CAMP.kind === 'pub' ? Math.min(432, Math.floor(away / 600)) : 0;
   for (let k = 0; k < steps; k++) strategic(600);
   if (steps >= 6) { const lost = WAR.nodes.filter(n => n.own === 'E').length; say(`While you were away ${Math.round(away / 3600)} h went by on Harrow Reach. OPERA holds ${lost} of ${WAR.nodes.length} places.`, 8); }
   WAR.on = true; WAR.squad = []; WAR.missions = []; GAME.war = WAR;
@@ -607,14 +615,18 @@ export const moneyLine = () => `You $${Math.floor(MONEY.wallet)} · Side $${Math
 
 // ---------------------------------------------------------------- online (netgame.js carries these)
 // the newest copy of the war this browser has: its own save, or one a host sent while you played in their game
-function newestSave() {
-  let s = null; try { s = JSON.parse(globalThis.localStorage?.getItem(SAVE) || 'null'); } catch {}
+export function newestSave(kind = CAMP.kind) {
+  let s = null; try { s = JSON.parse(globalThis.localStorage?.getItem(keyOf(kind)) || 'null'); } catch {}
   return s;
 }
+// a copy of the war from the game you joined: kept as the public war's copy, as your own campaign's (a friend was running
+// it), or as a friend's campaign's, so you can carry it on if the host leaves
 export function keepSnapshot(snap) {
   if (!snap || snap.v !== 1) return;
-  const mine = newestSave(); if (mine && (mine.t || 0) >= (snap.t || 0)) return;
-  try { globalThis.localStorage?.setItem(SAVE, JSON.stringify(snap)); } catch {}
+  const kind = snap.pub ? 'pub' : snap.rk && snap.rk === CAMP.myRoom ? 'own' : 'visit';
+  CAMP.kind = kind; CAMP.room = kind === 'pub' ? '' : snap.rk || '';
+  const mine = newestSave(kind); if (mine && (mine.t || 0) >= (snap.t || 0)) return;
+  try { globalThis.localStorage?.setItem(keyOf(kind), JSON.stringify(snap)); } catch {}
 }
 // the host's game, for each player who joined: what they need to see of the war
 const packObj = o => ({ key: o.key, kind: o.kind, icon: o.icon, text: o.text, sub: o.sub, x: Math.round(o.x), z: Math.round(o.z), y: o.y != null ? Math.round(o.y * 10) / 10 : undefined, prog: Math.round((o.prog || 0) * 100) / 100, small: o.small || undefined });
@@ -738,10 +750,11 @@ export const airStats = () => AIR.map(a => ({ n: a.node.n, own: a.node.own, live
 let linkT = 3, linking = false;
 const LOBBY = () => String(globalThis.CC_LOBBY || '').replace(/\/$/, '');
 function warLink(dt) {
-  if (NETF.client || linking || !LOBBY() || typeof fetch !== 'function' || (linkT -= dt) > 0) return;
+  if (CAMP.kind !== 'pub' || NETF.client || linking || !LOBBY() || typeof fetch !== 'function' || (linkT -= dt) > 0) return;
   linkT = 60; linking = true;
-  const report = { v: 1, nodes: WAR.nodes.map(n => [n.id, n.n, n.kind, Math.round(n.x), Math.round(n.z), n.own, Math.round(n.g)]), groups: WAR.groups.map(g => [g.id, g.side || 'E', Math.round(g.x), Math.round(g.z), Math.round(g.n), g.to]), man: Math.round(WAR.eStock.man), done: WAR.lastOrd || 0, players: humans().length, host: WNET.me?.() || '' };
-  fetch(LOBBY() + '/api/war', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(report) }).catch(() => {})
+  const report = { v: 1, nodes: WAR.nodes.map(n => [n.id, n.n, n.kind, Math.round(n.x), Math.round(n.z), n.own, Math.round(n.g)]), groups: WAR.groups.map(g => [g.id, g.side || 'E', Math.round(g.x), Math.round(g.z), Math.round(g.n), g.to]), man: Math.round(WAR.eStock.man), done: WAR.lastOrd || 0, players: humans().length, host: WNET.me?.() || '', hid: WNET.hostId?.() || '', snap: warSnapshot() };
+  fetch(LOBBY() + '/api/war', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(report) })
+    .then(r => r.status === 409 ? r.json() : null).then(j => { if (j?.why === 'taken' && j.host && WAR.on) WNET.taken?.(String(j.host)); }).catch(() => {})
     .then(() => fetch(LOBBY() + '/api/war', { cache: 'no-store' })).then(r => r && r.ok ? r.json() : null)
     .then(j => { if (j && Array.isArray(j.orders) && WAR.on) for (const o of j.orders.sort((a, b) => a.id - b.id)) if ((o.id | 0) > (WAR.lastOrd || 0)) { WAR.lastOrd = o.id | 0; applyOrder(o); } })
     .catch(() => {}).finally(() => { linking = false; });
@@ -813,4 +826,11 @@ function deliveries() {
     const c = a.camp; if (!c?.delivery || !a.alive || !a.veh) continue;
     if (c.lead?.veh?.v === a.veh.v && Math.abs(a.veh.v.speed) < 2) { a.ai.order = null; a.ai.waitT = 0; a.ai.dismount = true; c.delivery = false; }
   }
+}
+// the public war as the server has it: its latest copy, and the game running it now (if one is), to join instead
+export async function fetchPublicWar() {
+  if (!LOBBY() || typeof fetch !== 'function') return null;
+  const r = await fetch(LOBBY() + '/api/war?snap=1', { cache: 'no-store' }); if (!r.ok) return null;
+  const j = await r.json(); const snap = j?.snap && j.snap.v === 1 ? { ...j.snap, pub: 1 } : null;
+  return { snap, host: typeof j?.host === 'string' ? j.host : null };
 }

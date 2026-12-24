@@ -14,8 +14,9 @@ export async function onlineAvailable() {
   if (typeof RTCPeerConnection === 'undefined' || typeof WebSocket === 'undefined') return false;
   try { const r = await fetch(API + '/api/list', { cache: 'no-store' }); return r.ok && (r.headers.get('content-type') || '').includes('json'); } catch { return false; }
 }
-export async function listMatches() {
-  const r = await fetch(API + '/api/list', { cache: 'no-store' });
+// room: a friends-only campaign's invite code (those are left off the public list)
+export async function listMatches(room = '') {
+  const r = await fetch(API + '/api/list' + (room ? '?room=' + encodeURIComponent(room) : ''), { cache: 'no-store' });
   if (!r.ok) throw new Error('list ' + r.status);
   return r.json();
 }

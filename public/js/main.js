@@ -31,7 +31,7 @@ import { rearmPulse } from './supplies.js';
 import { EYES } from './rangermodel.js';
 import { toggleMap, updateMap, mapOpen, initMapUI } from './bigmap.js';
 import { tickAI, indexFoliage, aiCfg, clearIntel } from './ai.js';
-import { objectives as campObjectives, cycleTrack, giveOrder, setUseHeld, moneyLine, ORDER_NAMES, spawnChoices as campSpawns, callJeep as campJeep, callOsprey as campOsprey } from './campaign.js';
+import { CAMP, newestSave as campSave, fetchPublicWar, WNET as CWNET, objectives as campObjectives, cycleTrack, giveOrder, setUseHeld, moneyLine, ORDER_NAMES, spawnChoices as campSpawns, callJeep as campJeep, callOsprey as campOsprey } from './campaign.js';
 import { BM, PIECES, PIECE_KEYS, setBuildMode, buildPreview, buildPlace, aimPoint, repairInfo } from './build.js';
 import { GAME, initModes, startRange, startCamp, startCampFrom, startTDM, startFront, startOpsMode, opsCommander, refreshCommanders, lobbyLeader, castVote, placeRally, spawnOptions, teamLives, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
 import { rideCall, opsView, setUsing, drawOps, OTYPES, R_USE, R_HOLD, T as OPT, DIFFS, LIVES, BUDGETS } from './ops.js';
@@ -335,7 +335,7 @@ function playLayout() {
   $('mBack').style.display = started || inL ? 'none' : '';
   if (started) $('pauseInfo').textContent = waiting ? `${NET.hostName || 'The host'} is setting up the next match. You'll join it here when it starts.` : matchLine();
 }
-const matchLine = () => GAME.mode === 'camp' ? `Campaign · ${MAP.name}` : GAME.mode === 'range' ? `Firing range · ${MAP.name}` : `${MODE_NAMES[GAME.mode] || 'Match'} · ${MAP.name}${NET.role === 'client' ? ' · online' : NET.role === 'host' && S.listed ? ' · hosting online' : ''}`;
+const matchLine = () => GAME.mode === 'camp' ? `${CAMP.kind === 'pub' ? 'The public war' : CAMP.kind === 'visit' ? `${NET.hostName || 'A friend'}'s campaign` : 'Your campaign'} · ${MAP.name}${NET.role === 'host' && NET.room ? ` · invite code ${NET.room}` : ''}` : GAME.mode === 'range' ? `Firing range · ${MAP.name}` : `${MODE_NAMES[GAME.mode] || 'Match'} · ${MAP.name}${NET.role === 'client' ? ' · online' : NET.role === 'host' && S.listed ? ' · hosting online' : ''}`;
 const MODE_NAMES = { tdm: 'Team Deathmatch', front: 'Frontline', ops: 'Operations', range: 'Firing Range', camp: 'Campaign' };
 let warmed = false;
 function resume() { cargoMenu = null; menu.style.display = 'none'; playing = true; initAudio(); lock(); if (!warmed) { warmed = true; try { renderer.compile(scene, camera); } catch {} } last = performance.now(); $('board').style.display = 'none'; if ($('aar')) $('aar').style.display = 'none'; }
@@ -454,12 +454,41 @@ function createGame(mode) {
 function goRange() { netOff(); setDestr(S.destr); applyLoadout(); startRange(); started = true; equip(ME); hudMode(); beginMatch(); resume(); msg(`${MAP.name} · firing range`, 2.5); }
 $('campHost').onclick = e => { e.stopPropagation(); sfx('ui'); S.campHost = !S.campHost; saveS(); mapStatus(); };
 $('campHost').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('campHost').onclick(e); } };
-$('goCamp').onclick = () => {
+// which war: your own campaign (yours and invited friends', moves on only while you play) or the public one everybody shares
+for (const k of $('campKind').children) {
+  k.onclick = e => { e.stopPropagation(); sfx('ui'); S.campKind = k.dataset.k; saveS(); mapStatus(); };
+  k.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); k.onclick(e); } };
+}
+// your own campaign's invite code: made once on this computer, the same every time you let friends in
+function campRoom() {
+  if (!S.campRoom) { const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let c = ''; for (let i = 0; i < 6; i++) c += A[Math.floor(Math.random() * A.length)]; S.campRoom = c; saveS(); }
+  return S.campRoom;
+}
+CAMP.myRoom = S.campRoom || '';
+const campName = () => CAMP.kind === 'pub' ? 'The public war' : `${playerName()}'s campaign`;
+let campBusy = false;
+$('goCamp').onclick = async () => {
   sfx('ui');
+  if (campBusy) return;
   if (MAPID !== 'reach') { loadMap('reach', () => $('goCamp').onclick()); return; }
-  netOff(); setDestr(S.destr); startCamp(); applyLoadout(); started = true; equip(ME); hudMode(); beginMatch(); resume();
-  // friends can join: the match is listed online and this computer runs the war for everyone
-  if (S.campHost && onlineOK) startHosting(`${playerName()}'s campaign`, playerName());
+  const pub = S.campKind === 'pub';
+  let snap = null;
+  if (pub) {
+    if (!onlineOK) { netUI.status('The public war needs an internet connection. Pick My own campaign to play on your own.'); msg('The public war needs an internet connection', 4); return; }
+    // someone is already running the public war: join their game; otherwise carry it on from the server's latest copy
+    campBusy = true; $('campCta').textContent = 'Finding the public war…';
+    let pw = null; try { pw = await fetchPublicWar(); } catch {}
+    campBusy = false; mapStatus();
+    if (pw?.host) { CAMP.kind = 'pub'; joinFromList(pw.host, 'reach'); return; }
+    const local = campSave('pub'); snap = pw?.snap && (!local || (pw.snap.t || 0) >= (local.t || 0)) ? pw.snap : local;
+  }
+  netOff(); setDestr(S.destr);
+  CAMP.kind = pub ? 'pub' : 'own'; CAMP.myRoom = campRoom(); CAMP.room = pub ? '' : CAMP.myRoom;
+  startCamp(snap); applyLoadout(); started = true; equip(ME); hudMode(); beginMatch(); resume();
+  // the public war is always listed, so anyone can join it; your own campaign only with its invite code, if you let friends in
+  if (pub) startHosting(campName(), playerName());
+  else if (S.campHost && onlineOK) startHosting(campName(), playerName(), CAMP.room);
+  if (!pub && S.campHost && onlineOK) setTimeout(() => msg(`Friends can join your campaign with the invite code ${CAMP.room}`, 9), 9500);
   const lk = lockedIn(LO);
   const first = campObjectives(ME)[0], lock = lk.length ? ` · ${lk.length} locked item${lk.length > 1 ? 's' : ''} swapped for your rank` : '';
   msg(GAME.msg || (first ? `${first.text}, ${fmtD(Math.hypot(first.x - ME.p.x, first.z - ME.p.z))} ${dirName(first.x - ME.p.x, first.z - ME.p.z)}. Follow the marker · ${kn('tracker')} tracker · ${kn('map')} war map${lock}` : `Campaign · ${MAP.name}${lock}`), 9);
@@ -1876,10 +1905,25 @@ const netUI = {
   exited: () => equip(ME, ME.cur || 0),
   left: why => { started = false; hudMode(); pause(); netUI.status(why); msg(why, 4); refreshList(); },
   // the campaign's host left or handed over: you run the war now, or you move to whoever does
-  takeOver: at => { startCampFrom(null, at); applyLoadout(); equip(ME); startHosting(`${playerName()}'s campaign`, playerName()); msg('The host left: your computer runs the war now, and your friends are joining you', 6); },
+  takeOver: at => { startCampFrom(null, at); applyLoadout(); equip(ME); startHosting(CAMP.kind === 'pub' ? campName() : NET.hostName ? `${NET.hostName}'s campaign` : campName(), playerName(), CAMP.kind === 'pub' ? '' : CAMP.room); msg('The host left: your computer runs the war now, and your friends are joining you', 6); },
   follow: (name, at) => { msg(`Moving to ${name}'s game…`, 6); followHost(name, at, 0); },
   wear: () => { if ($('aar')?.style.display === 'block') drawPhotos(); },
 };
+// the public war turned out to be running in another game as well: join that one
+CWNET.taken = host => { if (CAMP.kind !== 'pub' || NET.role !== 'host') return; msg('The public war is running in another game: moving you there', 6); joinFromList(host, 'reach'); };
+// join a friend's own campaign with the invite code they gave you
+async function joinByCode() {
+  const code = String($('campCode').value || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+  if (code.length < 4) { netUI.status('Type the invite code your friend gave you'); return; }
+  if (!onlineOK) { netUI.status('Joining a friend needs an internet connection'); return; }
+  let list = []; try { list = await listMatches(code); } catch {}
+  const m = list.find(x => x.mode === 'camp' && x.v === PROTO);
+  if (!m) { netUI.status(list.length ? 'Your friend is on another version of the game: it updates by itself at their next break' : `No campaign with the code ${code} is running right now`); msg(`No campaign with the code ${code} is running right now`, 4); return; }
+  CAMP.kind = code === S.campRoom ? 'own' : 'visit'; CAMP.room = code; lastList = [...lastList.filter(x => x.id !== m.id), m];
+  joinFromList(m.id, m.map);
+}
+$('campJoin').onclick = () => { sfx('ui'); joinByCode(); };
+$('campCode').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); joinByCode(); } };
 function netOff() { if (isClient()) leave(); closeLobby(); showLobby(null); stopHosting(); }
 
 // ---------- the pre-match lobby
@@ -2030,7 +2074,7 @@ async function joinFromList(id, map) {
   }
 }
 async function followHost(name, at, n) {
-  let list = []; try { list = await listMatches(); } catch {}
+  let list = []; try { list = await listMatches(CAMP.kind === 'pub' ? '' : CAMP.room); } catch {}
   const m = list.map(listed).find(x => x.host === name && x.mode === 'camp');
   if (m) { NET.keepAt = at; joinFromList(m.id, m.map); return; }
   if (n < 20) { setTimeout(() => followHost(name, at, n + 1), 2000); return; }
@@ -2147,7 +2191,11 @@ function mapStatus() {
   const b = document.getElementById('lbStart'); if (b && NET.role !== 'client') b.disabled = !!mapLoading || !lobbyMapsReady();
   // the home screen: Create game waits for the map; the campaign tile says what it will do
   { const c = $('goCamp'), t = $('campCta'); if (c && t) { c.disabled = !!mapLoading; t.textContent = mapLoading?.id === 'reach' ? `Loading Harrow Reach… ${Math.round(mapLoading.k * 100)}%` : MAPID === 'reach' ? 'Deploy' : 'Deploy (loads Harrow Reach)'; } }
-  { const h = $('campHost'); if (h) { h.textContent = onlineOK ? `${S.campHost ? '☑' : '☐'} Friends can join (your computer hosts the war)` : ''; h.classList.toggle('on', !!S.campHost); } }
+  { const pub = S.campKind === 'pub';
+    for (const k of $('campKind')?.children || []) { const on = (k.dataset.k === 'pub') === pub; k.classList.toggle('on', on); k.setAttribute('aria-checked', on ? 'true' : 'false'); }
+    const kn = $('campKindNote'); if (kn) kn.textContent = pub ? 'The one war everybody shares. It goes on while you\'re away, and anyone can join the game running it.' : 'Yours alone (and any friends you invite). It only moves on while you play it.';
+    const h = $('campHost'); if (h) { h.textContent = onlineOK && !pub ? `${S.campHost ? '☑' : '☐'} Friends can join with your invite code${S.campHost && S.campRoom ? ` (${S.campRoom})` : ''}` : ''; h.classList.toggle('on', !!S.campHost); }
+    const cc = $('campCode'); if (cc) cc.disabled = !onlineOK; }
   { const n = $('campNote'); if (n) n.textContent = globalThis.WHG ? '' : 'In a browser this map needs a fast computer with plenty of memory; the launcher is the way to play it.'; }
   { const l = $('campLocks'); if (l) { const k = lockedIn(LO); l.textContent = k.length ? `Your loadout has ${k.length} item${k.length > 1 ? 's' : ''} you haven't unlocked yet (${k.slice(0, 3).map(x => x.label).join(', ')}${k.length > 3 ? '…' : ''}); open ones go in their place.` : ''; } }
   if (!mapLoading) { if (!opsOnly(MAPID)) S.lastPlain = MAPID; else if (!campOnly(MAPID)) S.lastOps = MAPID; }

@@ -45,7 +45,7 @@ export function initNet(me, ui) { ME = me; UI = ui; installHooks();
   WNET.restock = a => { if (a.remote) send(a.remote, { t: 'wrs' }); };
   WNET.topRank = () => { let best = ME, br = getProgress().rank; for (const r of NET.peers) if (r.actor && (r.rank | 0) > br) { br = r.rank | 0; best = r.actor; } return best; };
   WNET.leader = () => WNET.topRank()?.name || '';
-  WNET.me = () => NET.name;
+  WNET.me = () => NET.name; WNET.hostId = () => NET.hostConn?.id || '';
   WNET.req = m => { if (NET.role === 'client') NET.peer?.send({ t: 'cw', ...m }); };
   // broken buildings: the host sends every blast that hurt one; joiners apply them in the same order
   STRUCT.onEvent = e => { if (NET.role === 'host') toAll({ t: 'bd', e }); }; GAME.opsTell = (a, text) => send(a.remote, { t: 'msg', text, big: 1 });
@@ -81,8 +81,9 @@ export const netActor = id => NET.role === 'client' ? (id === NET.myId ? ME : pu
 export function netOps(m) { NET.peer?.send({ t: 'ops', ...m }); }
 
 // ======================================================================= host
-export function startHosting(matchName, name) {
-  NET.name = cleanName(name); NET.matchName = cleanName(matchName) || `${NET.name}'s match`; ME.name = NET.name;
+// room: a campaign only friends can join, by its invite code (left off the public match list)
+export function startHosting(matchName, name, room = '') {
+  NET.name = cleanName(name); NET.matchName = cleanName(matchName) || `${NET.name}'s match`; ME.name = NET.name; NET.room = String(room || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
   if (NET.role === 'host') { updateInfo(); return; }
   if (NET.role === 'client') leave();
   NET.role = 'host'; NET.peers = []; setStatus('Listing your match…');
@@ -115,7 +116,7 @@ function updateInfo() {
   const mode = L ? L.s.mode : GAME.mode, cap = !L && GAME.mode === 'camp' ? 16 : (L ? L.s.size : GAME.teamSize) * 2;
   // the match list server keeps player counts up to 64: a bigger match puts its real size after the mode, in base 36
   // ('front~5k' is Frontline for 200), which fits the list's 8 letters for a mode
-  NET.hostConn.setInfo({ name: NET.matchName, host: NET.name, map: MAPID, mapName: MAP.name, mode: cap > 64 ? `${mode}~${cap.toString(36)}` : mode, n: humans(), max: Math.min(64, cap), v: PROTO, st: L ? 'lobby' : GAME.state === 'end' ? 'end' : 'on' });
+  NET.hostConn.setInfo({ name: NET.matchName, host: NET.name, map: MAPID, mapName: MAP.name, mode: cap > 64 ? `${mode}~${cap.toString(36)}` : mode, n: humans(), max: Math.min(64, cap), v: PROTO, st: L ? 'lobby' : GAME.state === 'end' ? 'end' : 'on', rk: NET.room || undefined });
 }
 function cleanLoadout(lo) {
   const L = defaultLoadout('rifleman');

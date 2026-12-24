@@ -120,10 +120,10 @@ export function startCampFrom(snap, at) {
   const p = at || SPAWN; respawnAt(p.x, p.z, player.p.yaw || 0);
   startWar(player, GAME, snap);
 }
-export function startCamp() {
+export function startCamp(snap = null) {
   resetWorld(); GAME.mode = 'camp'; GAME.state = 'play'; GAME.clock = 0; player.team = 'A'; player.lives = Infinity;
   respawnAt(SPAWN.x, SPAWN.z, SPAWN.yaw);
-  if (!NETF.client) startWar(player, GAME);
+  if (!NETF.client) startWar(player, GAME, snap);
   if (!NETF.client) for (let k = 0; k < 3; k++) { const s = vehicleSpot(SPAWN.x + 14 + k * 6, SPAWN.z + 14, 20, k === 2 ? 4.2 : 3); spawnVehicle('A', s.x, s.z, SPAWN.yaw, k === 2 ? 'truck' : 'ranger'); }
 }
 // ---------------- range

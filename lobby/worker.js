@@ -86,14 +86,31 @@ export class Lobby extends DurableObject {
     // ---- the campaign: whoever is running a war reports how it stands (about once a minute) and picks up the
     // orders the admin gave OPERA; the admin's own requests carry the password set as the ADMIN_KEY secret
     if (url.pathname === '/api/war') {
+      // the public war (the one everybody shares): its latest copy and the game running it now, if one is (a game that
+      // reported in the last two and a half minutes and is still listed), so a player starting it joins that game
+      const liveHost = async () => {
+        const pub = await this.ctx.storage.get('pubHost');
+        if (!pub || Date.now() - pub.at > 150000) return null;
+        return this.ctx.getWebSockets('id:' + pub.id).some(w => w.deserializeAttachment()?.role === 'host') ? pub.id : null;
+      };
       if (req.method !== 'POST') {
         const orders = ((await this.ctx.storage.get('orders')) || []).filter(o => Date.now() - o.t < 86400000);
-        return Response.json({ orders }, { headers: { 'cache-control': 'no-store' } });
+        const out = { orders };
+        if (url.searchParams.get('snap')) { out.snap = (await this.ctx.storage.get('pubSnap')) || null; out.host = await liveHost(); }
+        return Response.json(out, { headers: { 'cache-control': 'no-store' } });
       }
       const last = (await this.ctx.storage.get('warAt')) || 0;
       if (Date.now() - last < 15000) return Response.json({ ok: false, why: 'soon' }, { status: 429 });
-      let w; try { const t = await req.text(); if (t.length > 30000) throw 0; w = checkWar(JSON.parse(t)); } catch { return Response.json({ ok: false, why: 'bad' }, { status: 400 }); }
-      await this.ctx.storage.put({ war: { ...w, at: Date.now() }, warAt: Date.now() });
+      let w, raw; try { const t = await req.text(); if (t.length > 90000) throw 0; raw = JSON.parse(t); w = checkWar(raw); } catch { return Response.json({ ok: false, why: 'bad' }, { status: 400 }); }
+      const hid = clean(raw.hid).slice(0, 16), cur = await liveHost();
+      // a second game running the public war at the same time is told which one is running it
+      if (cur && hid && cur !== hid) return Response.json({ ok: false, why: 'taken', host: cur }, { status: 409 });
+      const put = { war: { ...w, at: Date.now() }, warAt: Date.now() };
+      if (hid) put.pubHost = { id: hid, at: Date.now() };
+      const sn = raw.snap; let snOk = false;
+      try { snOk = sn && typeof sn === 'object' && sn.v === 1 && Array.isArray(sn.own) && JSON.stringify(sn).length < 60000; } catch {}
+      if (snOk) put.pubSnap = { ...sn, pub: 1, t: Date.now() };
+      await this.ctx.storage.put(put);
       return Response.json({ ok: true });
     }
     if (url.pathname === '/api/cmd' && req.method === 'POST') {
@@ -120,9 +137,12 @@ export class Lobby extends DurableObject {
     }
     if (url.pathname === '/api/list') {
       const list = [];
+      // friends-only campaigns are left off; asked for by their invite code, only that game is given
+      const room = clean(url.searchParams.get('room')).toUpperCase().slice(0, 8);
       for (const ws of this.ctx.getWebSockets('host')) {
         const a = ws.deserializeAttachment();
-        if (a?.info) list.push({ id: a.id, ...a.info });
+        if (!a?.info || (room ? a.info.rk !== room : a.info.rk)) continue;
+        const { rk, ...info } = a.info; list.push({ id: a.id, ...info });
       }
       return Response.json(list.slice(0, 100), { headers: { 'cache-control': 'no-store' } });
     }
@@ -154,7 +174,8 @@ export class Lobby extends DurableObject {
     if (m.t === 'info' && me.role === 'host' && m.info && typeof m.info === 'object') {
       const i = m.info;
       me.info = { name: clean(i.name).slice(0, 24), host: clean(i.host).slice(0, 20), map: clean(i.map).slice(0, 12), mapName: clean(i.mapName).slice(0, 24),
-        mode: clean(i.mode).slice(0, 8), n: Math.max(0, Math.min(200, i.n | 0)), max: Math.max(0, Math.min(200, i.max | 0)), v: i.v | 0, st: clean(i.st).slice(0, 4) };
+        mode: clean(i.mode).slice(0, 8), n: Math.max(0, Math.min(200, i.n | 0)), max: Math.max(0, Math.min(200, i.max | 0)), v: i.v | 0, st: clean(i.st).slice(0, 4),
+        rk: clean(i.rk).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) || undefined };
       ws.serializeAttachment(me);
       return;
     }
