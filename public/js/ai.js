@@ -11,7 +11,7 @@ import { zeroFor, OPTICS } from './data.js';
 import { inSmoke, puff } from './fx.js';
 import { throwNade, throwPower, fireRocket, projAim } from './throwables.js';
 import { vehicles, aimGun, fireGun, muzzleOf, enterSeat, leaveSeat, freeSeat, nearestVehicle, localOf, truckFor, atTruckBed } from './vehicles.js';
-import { findPath, vaultAt, inFine } from './nav.js';
+import { findPath, vaultAt, inFine, localPath, walkable, sameArea, nearestReachable } from './nav.js';
 import { vehiclePath, roadRoute } from './vnav.js';
 import { sfx } from './audio.js';
 import { tryBoard, board, freeSeat as ospreySeat, toWorld, rampEnd, unboard, fallHeight, floorAt } from './osprey.js';
@@ -93,7 +93,7 @@ export class Brain {
     this.spot.clear(); this.target = null; this.tVis = false; this.state = 'advance'; this.goal = null; this.cover = null; this.reload = 0;
     this.reviveTarget = null; this.alert = 0; this.aimYaw = this.a.p.yaw; this.aimPitch = 0; this.engageT = 0; this.reactT = 0;
     this.peek = 0; this.peekT = 0; this.burst = 0; this.burstGap = 0; this.err = { x: 0, y: 0 }; this.nadeT = 8 + Math.random() * 10;
-    this.stuck = { t: 0, x: this.a.p.x, z: this.a.p.z }; this.avoidT = 0; this.avoidSide = 0; this.lean = 0; this.far = false;
+    this.stuck = { t: 0, x: this.a.p.x, z: this.a.p.z, lt: 0 }; this.avoidT = 0; this.bans = null; this.nogos = null; this.strikes = 0; this.backT = 0; this.avoidSide = 0; this.lean = 0; this.far = false;
     this.route = null; this.stanceCd = 0; this.lastSeen = -99; this.rallyT = 0;
     this.tac = null; this.counter = null; this.watch = null; this.watchT = Math.random() * 3; this.watchUntil = 0; this.dg = 0;
   }
@@ -421,6 +421,7 @@ export class Brain {
     // with some randomness so they keep finding new routes
     if (this.via && (this.via.tx !== target.x || this.via.tz !== target.z || Math.hypot(this.via.x - p.x, this.via.z - p.z) < 8 || clock > this.via.until)) this.via = null;
     const D = Math.hypot(target.x - p.x, target.z - p.z);
+    this.wantD = D;
     if (!this.via && D > 60 && clock > (this.viaT || 0) && (this.state === 'advance' || this.state === 'hunt')) {
       this.viaT = clock + 12;
       const ux = (target.x - p.x) / D, uz = (target.z - p.z) / D, team = this.a.team;
@@ -432,21 +433,130 @@ export class Brain {
       }
       this.via = best;
     }
+    // backing off from something we walked into
+    if (this.backT > 0) { this.backT -= dt; this.stuck.t = 0; return { x: p.x + this.backX * 3, z: p.z + this.backZ * 3, v: false }; }
+    // a place found to be out of reach: the nearest place that can be reached stands in for it
+    if (this.via && this.noGo(this.via)) { this.via = null; this.viaT = clock + 20; }
     if (this.via) target = this.via;
+    const ng = this.noGo(target); if (ng) target = ng.alt;
     const d = Math.hypot(target.x - p.x, target.z - p.z);
-    if (d < 7) { this.route = null; return { x: target.x, z: target.z, v: false }; }
+    if (d < 7) { if (this.route && !this.route.local) this.route = null; if (!this.route) return { x: target.x, z: target.z, v: false }; }
     const r = this.route;
     const wantFine = r && !r.fine && !r.triedFine && inFine(p.x, p.z) && inFine(target.x, target.z);
-    if (!r || wantFine || Math.hypot(r.tx - target.x, r.tz - target.z) > 5 || clock - r.t > 8 || r.bad) {
+    if (!r || wantFine || Math.hypot(r.tx - target.x, r.tz - target.z) > 5 || clock - r.t > 8 || (r.bad && clock - r.planT > 1)) {
       // only one route is planned per frame, so a squad changing plans at once never stalls the game
+      // (and a soldier whose route went bad plans again at most once a second)
       if (pathBudget <= 0) return r ? (r.pts[Math.min(r.i, r.pts.length - 1)] || target) : { x: target.x, z: target.z, v: false };
       pathBudget--;
-      const path = findPath(p.x, p.z, target.x, target.z);
-      this.route = { pts: path || [{ x: target.x, z: target.z }], i: 1, tx: target.x, tz: target.z, t: clock, fine: !!path?.fine, triedFine: !!r?.triedFine || wantFine };
+      const path = findPath(p.x, p.z, target.x, target.z, this.liveBans());
+      this.route = { pts: path || [{ x: target.x, z: target.z }], i: 1, tx: target.x, tz: target.z, t: clock, fine: !!path?.fine, triedFine: !!r?.triedFine || wantFine, found: !!path?.found, shut: !!path?.shut, sx: p.x, sz: p.z, planT: clock };
+      // no way there from here: go as near as we can get instead, and don't keep trying for a while
+      if (!path || (!path.found && (path.shut || path.gap > 30 && !sameArea(p.x, p.z, target.x, target.z)))) this.unreachable(target, path);
+      // starting from somewhere the big grid can't see into (inside a building, in a walled yard): the first stretch is
+      // worked out on a 1 m grid made for the spot, so the way out is through the door
+      else if (path && !path.fine && path.snapped && path.length > 1) this.detour(pointAlong(path, 1, p, 30));
     }
     const R = this.route, pts = R.pts;
     while (R.i < pts.length - 1 && Math.hypot(pts[R.i].x - p.x, pts[R.i].z - p.z) < (pts[R.i].v ? 0.6 : 1.4)) R.i++;
+    const end = pts[pts.length - 1];
+    // the route has run out but the place is still some way off (it's somewhere the big grid can't see into, like a
+    // yard or a room): find the last bit on a 1 m grid made for the spot
+    if (R.i >= pts.length - 1 && !R.local && Math.hypot(end.x - p.x, end.z - p.z) < 1.5 && d > 3 && clock - (this.lastLocalT ?? -9) > 3) {
+      this.lastLocalT = clock;
+      if (this.detour(target)) { const Q = this.route; return Q.pts[Math.min(Q.i, Q.pts.length - 1)]; }
+      if (R.found || d < 8) this.unreachable(target, null, true); // this is as near as it gets
+    }
+    if (R.i >= pts.length - 1 && !R.found && !R.local && Math.hypot(end.x - p.x, end.z - p.z) < 1.5 && d > 8) {
+      // at the end of a route that stopped short: search on from here, or if every way was tried, this is as near as it gets
+      if (R.shut || Math.hypot(p.x - (R.sx ?? p.x), p.z - (R.sz ?? p.z)) < 10) this.unreachable(target, null, true); else R.bad = true;
+    }
+    if (R.local && R.i >= pts.length - 1 && Math.hypot(end.x - p.x, end.z - p.z) < 1.5) R.bad = true; // round the obstacle: back to the full route
     return pts[Math.min(R.i, pts.length - 1)] || target;
+  }
+  // ---- getting unstuck
+  liveBans() { if (!this.bans) return null; this.bans = this.bans.filter(b => clock - b.t < 45); return this.bans.length ? this.bans : null; }
+  noGo(t) {
+    if (!this.nogos) return null;
+    let hit = null;
+    for (let k = this.nogos.length - 1; k >= 0; k--) { const n = this.nogos[k]; if (clock > n.until) { this.nogos.splice(k, 1); continue; } if (!hit && Math.hypot(t.x - n.x, t.z - n.z) < n.r) hit = n; }
+    return hit;
+  }
+  // somewhere we can walk to, between r0 and r1 metres away and not back the way we were blocked (fx, fz)
+  freePlace(fx, fz, r0, r1) {
+    const p = this.a.p;
+    for (let k = 0; k < 14; k++) {
+      const an = Math.random() * Math.PI * 2, ux = Math.cos(an), uz = Math.sin(an); if (ux * fx + uz * fz > 0.2) continue;
+      const r = r0 + Math.random() * (r1 - r0), x = p.x + ux * r, z = p.z + uz * r;
+      if (walkable(x, z) && sameArea(p.x, p.z, x, z) && !(this.bans || []).some(b => Math.hypot(b.x - x, b.z - z) < b.r + 1)) return { x, z };
+    }
+    return null;
+  }
+  // can't get to (target): the nearest place we can reach stands in for it for a while; a place we chose ourselves
+  // is given up for another one
+  unreachable(t, path, here) {
+    const a = this.a, p = a.p;
+    stuckStats.unreach++;
+    let alt = here ? { x: p.x, z: p.z } : null;
+    if (!alt) {
+      const e = path && path.length ? path[path.length - 1] : null, nr = nearestReachable(p.x, p.z, t.x, t.z, 400);
+      const de = e ? Math.hypot(e.x - t.x, e.z - t.z) : 1e9, dn = nr ? Math.hypot(nr.x - t.x, nr.z - t.z) : 1e9;
+      alt = nr && dn < de - 4 && dn > 2 ? nr : e && Math.hypot(e.x - p.x, e.z - p.z) > 3 ? e : nr && dn > 2 ? nr : null;
+    }
+    if (!alt) alt = this.freePlace(0, 0, 10, 30) || { x: p.x, z: p.z };
+    (this.nogos ||= []).push({ x: t.x, z: t.z, r: 6, until: clock + (here ? 30 : 20), alt });
+    if (this.via && Math.hypot(this.via.x - t.x, this.via.z - t.z) < 6) { this.via = null; this.viaT = clock + 20; }
+    if (!this.obj && this.state === 'advance') { this.counter = null; if (!aiCfg.goalFor) this.goal = this.pickGoal(); }
+    if (this.route) this.route.bad = true;
+  }
+  // a way to (to) on a 1 m grid made for the spot, then on with the rest of the route from there
+  detour(to) {
+    const p = this.a.p, R = this.route;
+    const lp = localPath(p.x, p.z, to.x, to.z, this.liveBans(), vehicleDiscs(p.x, p.z, 60));
+    if (!lp || lp.length < 2 || !(lp.found || lp.gap < 2.5)) return false;
+    stuckStats.local++;
+    let rest = [];
+    if (R && R.pts.length > 1) { let k = R.i, best = 1e9; for (let i = R.i; i < R.pts.length; i++) { const dd = Math.hypot(R.pts[i].x - to.x, R.pts[i].z - to.z); if (dd < best) { best = dd; k = i; } } if (Math.hypot(R.tx - to.x, R.tz - to.z) > 2) rest = R.pts.slice(k + 1); }
+    const tx = R ? R.tx : to.x, tz = R ? R.tz : to.z;
+    this.route = { ...(R || {}), pts: [...lp, ...rest], i: 1, tx, tz, t: clock + 6, planT: clock - 1, fine: true, local: !rest.length, found: (R?.found ?? lp.found) || !rest.length, shut: false, bad: false, sx: p.x, sz: p.z };
+    return true;
+  }
+  // walked into something, or got nowhere for a while: step aside, then find a way round it, then back off and go
+  // another way, and if it still can't get through, go somewhere it can and try again from there
+  blocked(my) {
+    const a = this.a, p = a.p, fx = -Math.sin(my), fz = -Math.cos(my);
+    // another soldier in the way: step aside and let them by (nothing to remember about the place)
+    let jam = false;
+    for (const o of actors) { if (o === a || !o.alive) continue; const ox = o.p.x - p.x, oz = o.p.z - p.z; if (ox * ox + oz * oz < 2.6 && ox * fx + oz * fz > 0) { jam = true; break; } }
+    if (jam && (this.jams = (this.jams || 0) + 1) < 3) { this.avoidSide = (Math.random() < 0.5 ? -1 : 1) * 1.4; this.avoidT = 0.5 + Math.random() * 0.7; return; }
+    this.jams = 0;
+    // close enough to where it was going: that will do
+    const R0 = this.route;
+    if (this.wantD < 4) { const t = R0 ? { x: R0.tx, z: R0.tz } : this.goal; if (t) (this.nogos ||= []).push({ x: t.x, z: t.z, r: 4, until: clock + 15, alt: { x: p.x, z: p.z } }); return; }
+    if (!this.strikes || clock - this.strikeT > 20 || Math.hypot(p.x - this.strikeX, p.z - this.strikeZ) > 8) { this.strikes = 0; this.strikeX = p.x; this.strikeZ = p.z; }
+    const n = ++this.strikes; this.strikeT = clock; stuckStats.n++;
+    const bans = this.bans ||= [];
+    if (bans.length > 14) bans.shift();
+    bans.push({ x: p.x + fx * 1.1, z: p.z + fz * 1.1, r: 0.9, t: clock, fine: true });
+    const R = this.route, tgt = R ? { x: R.tx, z: R.tz } : null;
+    if (n <= 2 && tgt) {
+      // a short way round on a 1 m grid made for the spot, to a point further along the route, then on with the route
+      if (this.detour(R.pts.length > 1 ? pointAlong(R.pts, R.i, p, 30) : tgt)) { this.avoidT = 0; return; }
+    }
+    if (n <= 3) {
+      // back off a step and plan again, leaving out the cell we couldn't get through
+      this.backT = 0.6; this.backX = -fx; this.backZ = -fz;
+      bans.push({ x: p.x + fx * 3, z: p.z + fz * 3, r: 1.2, t: clock });
+      if (R) R.bad = true;
+      return;
+    }
+    // still stuck: the place we're going can't be reached this way. Go somewhere we can, and come back to it from there
+    stuckStats.giveUp++;
+    const away = this.freePlace(fx, fz, n > 4 ? 18 : 10, n > 4 ? 40 : 25);
+    if (tgt) (this.nogos ||= []).push({ x: tgt.x, z: tgt.z, r: 6, until: clock + (n > 4 ? 25 : 12), alt: away || { x: p.x - fx * 6, z: p.z - fz * 6 } });
+    if (this.via) { this.via = null; this.viaT = clock + 20; }
+    if (!this.obj && this.state === 'advance' && !aiCfg.goalFor) this.goal = this.pickGoal();
+    if (R) R.bad = true;
+    if (n > 4) this.strikes = 0; // somewhere new: start again from the first step
   }
 
   setStance(inp, want, dt) {
@@ -591,6 +701,8 @@ export class Brain {
       if (d > 2) { moveTo = this.goal; run = d > 150 && this.alert < 0.3 && p.stamina > 40 && this.dg < 0.5 ? 'sprint' : 'run'; if (this.dg > 0.55 || this.counter?.phase) stance = 'crouch'; }
       else if (this.goal.hold) { stance = this.goal.hold; wantYaw = this.goal.face ?? wantYaw; }
     }
+    // a vehicle wants to get past: step out of its way first
+    if (this.giveWay && clock < this.giveWay.until && !a.action) { moveTo = this.giveWay; run = 'run'; if (stance === 'prone') stance = 'crouch'; } else this.giveWay = null;
     // a moving soldier never stays prone
     if (moveTo && stance === 'prone' && Math.hypot(moveTo.x - p.x, moveTo.z - p.z) > 2) stance = 'crouch';
     // route and look direction
@@ -624,7 +736,7 @@ export class Brain {
         if (run === 'sprint' && inp.f && Math.abs(rel) < 0.3 && !a.legHurt && !tv && p.stance === 'stand') inp.sprint = true;
         if (run === 'walk') inp.walk = true;
         if ((wp.v || vaultAt(p.x - Math.sin(my) * 0.9, p.z - Math.cos(my) * 0.9)) && d < 1.6 && p.onGround) { inp.jumpPressed = true; this.vaultYaw = my; }
-        this.checkStuck(dt, d);
+        this.checkStuck(dt, d, my);
       }
     }
     inp.leanL = lean < 0; inp.leanR = lean > 0;
@@ -714,6 +826,17 @@ export class Brain {
       if (Math.abs(v.speed) < 2.5) { leaveSeat(a); this.route = null; this.goal = null; this.state = 'advance'; this.decideT = 0; v.aiCd = clock + 30; }
     }
   }
+  // places this driver keeps clear of: where it got stuck, and wrecks or empty vehicles any driver found in the way
+  vavoids() {
+    this.vavoid = (this.vavoid || []).filter(p => clock - p.t < 90);
+    for (let k = blocked.length - 1; k >= 0; k--) { const b = blocked[k]; if (clock - b.t > 180 || (b.v && (Math.hypot(b.v.x - b.x, b.v.z - b.z) > 3 || !vehicles.includes(b.v)))) blocked.splice(k, 1); }
+    if (!blocked.length) return this.vavoid;
+    // only those anywhere near the way from here to there (each one is checked against every cell searched)
+    const v = this.a.veh?.v, dst = this.dest; if (!v || !dst) return this.vavoid;
+    const dx = dst.x - v.x, dz = dst.z - v.z, L = dx * dx + dz * dz || 1;
+    const nearWay = b => { const t = Math.max(0, Math.min(1, ((b.x - v.x) * dx + (b.z - v.z) * dz) / L)); return Math.hypot(b.x - v.x - dx * t, b.z - v.z - dz * t) < 300; };
+    return [...this.vavoid, ...blocked.filter(nearWay)].slice(-24);
+  }
   driveVehicle(dt) {
     const a = this.a, v = a.veh.v, inp = v.aiInp || (v.aiInp = { throttle: 0, steer: 0, brake: false });
     this.dT = (this.dT || 0) - dt;
@@ -735,6 +858,17 @@ export class Brain {
     if (clock - (this.ridingSince || 0) < 25 && actors.some(o => o.alive && o.ai?.board?.v === v)) { inp.throttle = 0; inp.steer = 0; inp.brake = true; return; }
     if (this.vprog === undefined || clock - this.vprogT > 12) { if (this.vprog !== undefined && Math.hypot(v.x - this.vprogX, v.z - this.vprogZ) < 8) { this.vfail = (this.vfail || 0) + 1; if (this.order && dest === this.order && Math.hypot(dest.x - v.x, dest.z - v.z) < 250) { this.order = null; return park(); } } this.vprogX = v.x; this.vprogZ = v.z; this.vprogT = clock; this.vprog = 1; }
     const d = Math.hypot(dest.x - v.x, dest.z - v.z);
+    // driving, but 25 s on no nearer (round in circles, or back and forth at a spot it can't get past): leave out the
+    // place it keeps trying for and plan again; after a few of these the crew get out and walk
+    if (this.vgoalT === undefined || clock - this.vgoalT > 25 || Math.hypot((this.vgoalX ?? dest.x) - dest.x, (this.vgoalZ ?? dest.z) - dest.z) > 30) {
+      if (this.vgoalT !== undefined && clock - this.vgoalT > 25 && d > this.vgoalD - 20 && (this.vwait || 0) < 10) {
+        this.vfail = (this.vfail || 0) + 1; stuckStats.vcircle = (stuckStats.vcircle || 0) + 1;
+        const R = this.vroute, q = R ? R.pts[Math.min(R.i, R.pts.length - 1)] : null;
+        if (q && Math.hypot(q.x - dest.x, q.z - dest.z) > 20) (this.vavoid ||= []).push({ x: q.x, z: q.z, r: 6, t: clock });
+        this.vroute = null;
+      }
+      this.vgoalT = clock; this.vgoalD = d; this.vgoalX = dest.x; this.vgoalZ = dest.z; this.vwait = 0;
+    }
     if (d < dest.stop) {
       if (this.order === dest) { this.order = null; if (dest.pickup) { this.waitT = clock + 30; this.waitFor = dest.pickup; aiCfg.radio?.(a.team, a.name, `${dest.pickup.name}, I'm here, get in`); inp.throttle = 0; inp.brake = true; return; } }
       if (v.seats.some((o, i) => o && i > 1 && o.ai) && Math.abs(v.speed) < 3 && !this.outSaid) { this.outSaid = true; aiCfg.radio?.(a.team, a.name, 'Everyone out!'); }
@@ -745,7 +879,7 @@ export class Brain {
     const r = this.vroute;
     if ((!r || clock - r.t > (r.pts.length > 40 ? 60 : 20) || Math.hypot(r.tx - dest.x, r.tz - dest.z) > 25) && clock - (this.vpathT || -9) > 4) {
       this.vpathT = clock;
-      if (pathBudget > 0) { pathBudget--; const far = Math.hypot(dest.x - v.x, dest.z - v.z) > 500, avoid = (this.vavoid || []).filter(p => clock - p.t < 90), path = (far ? roadRoute(v.x, v.z, dest.x, dest.z, avoid) : null) || vehiclePath(v.x, v.z, dest.x, dest.z, 3500, avoid); if (!path) this.vfail = (this.vfail || 0) + 1; this.vroute = { pts: path || [dest], i: 0, t: clock, tx: dest.x, tz: dest.z }; }
+      if (pathBudget > 0) { pathBudget--; const far = Math.hypot(dest.x - v.x, dest.z - v.z) > 500, avoid = this.vavoids(), path = (far ? roadRoute(v.x, v.z, dest.x, dest.z, avoid) : null) || vehiclePath(v.x, v.z, dest.x, dest.z, 3500, avoid, true); if (!path) this.vfail = (this.vfail || 0) + 1; this.vroute = { pts: path || [dest], i: 0, t: clock, tx: dest.x, tz: dest.z, partial: !!path?.partial }; }
     }
     // steer for a point a little way along the route (further ahead the faster we go), and look further still for bends
     const R = this.vroute, spd = Math.abs(v.speed);
@@ -758,14 +892,19 @@ export class Brain {
       const a1 = Math.atan2(wp.x - v.x, wp.z - v.z), a2 = Math.atan2(far.x - wp.x, far.z - wp.z);
       bend = Math.abs(angDiff(a1, a2));
     }
+    // the vehicle can't get all the way there: drive as near as it can, then everyone gets out and walks the rest
+    if (R?.partial && R.i >= R.pts.length - 1 && Math.hypot(R.pts.at(-1).x - v.x, R.pts.at(-1).z - v.z) < 12) { stuckStats.vpart++; if (this.order === dest) this.order = null; this.vfail = 0; this.dest = null; v.aiCd = clock + 60; return park(); }
     const l = localOf(v, wp.x, wp.z), ang = Math.atan2(l.x, -l.z);
+    // the point to make for is off to the side and close: driving on would only circle round it, so back and turn
+    { const wd = Math.hypot(wp.x - v.x, wp.z - v.z); this.vorbit = Math.abs(ang) > 1.1 && wd < 16 && Math.abs(v.speed) < 9 ? (this.vorbit || 0) + dt : 0; }
+    if (this.vorbit > 2.5 && !(this.vrev > 0)) { this.vorbit = 0; this.vrev = 1.6; stuckStats.vturn = (stuckStats.vturn || 0) + 1; }
     // stuck against something: back up and turn the other way
     this.vstuck = Math.abs(v.speed) < 1 && inp.throttle > 0.3 ? (this.vstuck || 0) + dt : 0;
     if (this.vstuck > 2.5) {
       // ran into something: remember where, back off, and find a way round it rather than trying the same line again
       const fx0 = -Math.sin(v.yaw), fz0 = -Math.cos(v.yaw);
       this.vavoid = (this.vavoid || []).filter(p => clock - p.t < 90); this.vavoid.push({ x: v.x + fx0 * 4, z: v.z + fz0 * 4, r: 5, t: clock });
-      this.vrev = 1.8; this.vstuck = 0; this.vfail = (this.vfail || 0) + 1;
+      this.vrev = 1.8; this.vstuck = 0; this.vfail = (this.vfail || 0) + 1; stuckStats.vstuck++;
       this.vdetour = true;
     }
     // no way through: everyone out, the gunner stays on the gun
@@ -776,7 +915,7 @@ export class Brain {
       this.vdetour = false; pathBudget--;
       // a short searched path round the obstacle to a point further along the old route, then carry on with the rest of it
       const old = this.vroute, ahead = old ? alongRoute(old, v, 70) : dest;
-      const avoid = (this.vavoid || []).filter(p => clock - p.t < 90);
+      const avoid = this.vavoids();
       const path = vehiclePath(v.x, v.z, ahead.x, ahead.z, 2500, avoid);
       if (path) {
         let rest = [];
@@ -793,13 +932,32 @@ export class Brain {
     if (d < 90) limit = Math.min(limit, 4 + (d - dest.stop) * 0.2);
     if (td < 160) limit = Math.min(limit, 8);
     const fx = -Math.sin(v.yaw), fz = -Math.cos(v.yaw);
-    for (const o of actors) { if (!o.alive || o.veh) continue; const rx = o.p.x - v.x, rz = o.p.z - v.z, ahead = rx * fx + rz * fz, side = Math.abs(rx * fz - rz * fx); if (ahead > 0 && ahead < 14 && side < 2.2 && o.team === v.team) limit = Math.min(limit, ahead < 6 ? 0 : 3); }
+    for (const o of actors) {
+      if (!o.alive || o.veh) continue; const rx = o.p.x - v.x, rz = o.p.z - v.z, ahead = rx * fx + rz * fz, side = Math.abs(rx * fz - rz * fx);
+      if (ahead > 0 && ahead < 14 && side < 2.2 && o.team === v.team) {
+        limit = Math.min(limit, ahead < 6 ? 0 : 3);
+        // a teammate standing in the way is asked to step aside (to whichever side they're already nearer)
+        if (o.ai && ahead < 10 && Math.abs(v.speed) < 3) { const sd = rx * fz - rz * fx >= 0 ? 1 : -1; o.ai.giveWay = { x: o.p.x + fz * sd * 4.5, z: o.p.z - fx * sd * 4.5, until: clock + 2.5 }; }
+      }
+    }
     let blk = null;
     for (const o of vehicles) { if (o === v) continue; const rx = o.x - v.x, rz = o.z - v.z, ahead = rx * fx + rz * fz, side = Math.abs(rx * fz - rz * fx); if (ahead > 0 && ahead < 16 && side < 3) { limit = Math.min(limit, ahead < 8 ? 0 : 3); if (ahead < 8) blk = o; } }
     // something has been sitting in the way for a while: back off and go round it
     this.vblock = limit <= 0 ? (this.vblock || 0) + dt : 0;
+    if (limit <= 0) this.vwait = (this.vwait || 0) + dt;
     // something has been in the way for a while: a parked 4x4 gets driven round, anything else waited out then reversed from
-    if (this.vblock > 3) { this.vblock = 0; this.vrev = 1.2; if (blk && Math.abs(blk.speed) < 1) { (this.vavoid ||= []).push({ x: blk.x, z: blk.z, r: 6, t: clock }); this.vdetour = true; } else this.vroute = null; }
+    // (vehicles that block each other don't all give up at the same moment, so one of them gets clear first)
+    if (this.vblock > 3 + ((v.id || 0) % 3) * 0.9) {
+      this.vblock = 0;
+      // nearly there and something's in the way (usually the rest of the convoy, already unloading): get out and walk
+      if (!this.order && d < (dest.stop || 0) + 120) { stuckStats.vpart++; this.dest = null; v.aiCd = clock + 60; return park(); }
+      this.vrev = 0.9 + Math.random() * 0.8;
+      if (blk && Math.abs(blk.speed) < 2) {
+        const h = blk.spec?.half, spot = { x: blk.x, z: blk.z, r: h ? (h.f + h.b) / 2 + 0.8 : 4, t: clock };
+        (this.vavoid ||= []).push(spot); this.vdetour = true;
+        if (!blk.alive || !blk.seats?.some(Boolean)) { blocked.push({ ...spot, v: blk }); if (blocked.length > 40) blocked.shift(); } // a wreck or an empty vehicle: every driver keeps clear of it
+      } else this.vroute = null;
+    }
     limit = Math.max(limit, this.vblock > 0 ? 0 : 2.5);
     inp.throttle = v.speed > limit ? 0 : Math.min(1, 0.35 + (limit - v.speed) * 0.25);
     inp.brake = v.speed > limit + 1.5;
@@ -874,15 +1032,24 @@ export class Brain {
     for (const o of actors) { const ox = o.p.x - cx, oz = o.p.z - cz; if (ox > 0.7 || ox < -0.7 || oz > 0.7 || oz < -0.7) continue; if (o !== this.a && o.alive && ox * ox + oz * oz < 0.49) { this.avoidSide = 0.8; this.avoidT = 0.4; return my + 0.8; } }
     return my;
   }
-  checkStuck(dt, d) {
-    const s = this.stuck, p = this.a.p; s.t += dt;
-    if (s.t > 2.2) {
-      if (Math.hypot(p.x - s.x, p.z - s.z) < 0.6 && d > 1) {
-        this.avoidSide = (Math.random() < 0.5 ? -1 : 1) * 1.4; this.avoidT = 0.8;
-        if (this.route) this.route.bad = true;
-        if (this.state === 'advance' && !aiCfg.goalFor) this.goal = this.pickGoal();
-      }
+  checkStuck(dt, d, my) {
+    const s = this.stuck, p = this.a.p;
+    // a fresh start after a break in walking (a fight, a reload, a new place to go)
+    const tk = this.route ? this.route.tx * 7 + this.route.tz : 0;
+    if (clock - (s.call ?? -9) > 1 || s.tk !== tk) { s.t = 0; s.x = p.x; s.z = p.z; s.lt = 0; s.lx = p.x; s.lz = p.z; s.lD = this.wantD; s.tk = tk; }
+    s.call = clock; s.t += dt; s.lt += dt;
+    if (p.vault || this.a.action) { s.t = 0; s.x = p.x; s.z = p.z; return; }
+    // short: hardly moved in 1.5 s
+    if (s.t > 1.5) {
+      const moved = Math.hypot(p.x - s.x, p.z - s.z);
       s.t = 0; s.x = p.x; s.z = p.z;
+      if (moved < 0.5 && d > 1) { this.blocked(my); s.lt = 0; s.lx = p.x; s.lz = p.z; s.lD = this.wantD; return; }
+    }
+    // long: moving, but 6 s on it's no nearer (going round in circles, sliding along a wall)
+    if (s.lt > 6) {
+      const moved = Math.hypot(p.x - s.lx, p.z - s.lz), D = this.wantD;
+      if (moved < 3 && D > 10 && D > s.lD - 2) this.blocked(my);
+      s.lt = 0; s.lx = p.x; s.lz = p.z; s.lD = D;
     }
   }
 }
@@ -931,6 +1098,26 @@ function alongRoute(R, v, dist) {
   while (i < P.length) { const q = P[i], s = Math.hypot(q.x - px, q.z - pz); if (s >= left) return { x: px + (q.x - px) / s * left, z: pz + (q.z - pz) / s * left }; left -= s; px = q.x; pz = q.z; i++; }
   return P[P.length - 1];
 }
+// the point a given distance on along a list of route points, starting from p heading for point i
+function pointAlong(P, i, p, dist) {
+  let px = p.x, pz = p.z, left = dist; i = Math.min(i, P.length - 1);
+  while (i < P.length) { const q = P[i], s = Math.hypot(q.x - px, q.z - pz); if (s >= left) return { x: px + (q.x - px) / s * left, z: pz + (q.z - pz) / s * left }; left -= s; px = q.x; pz = q.z; i++; }
+  return P[P.length - 1];
+}
+// parked and moving vehicles near (x, z) as a row of circles each, for a soldier finding a way round them
+function vehicleDiscs(x, z, R) {
+  const out = [];
+  for (const v of vehicles) {
+    if (Math.abs(v.x - x) > R || Math.abs(v.z - z) > R) continue;
+    const h = v.spec?.half; if (!h) { out.push({ x: v.x, z: v.z, r: 2.5 }); continue; }
+    const sy = Math.sin(v.yaw), cy = Math.cos(v.yaw), r = h.x;
+    for (let lz = -h.f + r; lz <= h.b - r + 0.01; lz += r) out.push({ x: v.x + sy * lz, z: v.z + cy * lz, r });
+    if (h.f + h.b < 2 * r) out.push({ x: v.x, z: v.z, r });
+  }
+  return out;
+}
+const blocked = []; // wrecks and empty vehicles found blocking the way: { x, z, r, t, v }
+export const stuckStats = { n: 0, local: 0, giveUp: 0, unreach: 0, vpart: 0, vstuck: 0 };
 // how deadly a stretch of ground has been for this team, sampled along the way
 function routeDanger(team, ax, az, bx, bz) { let s = 0; for (let k = 1; k <= 5; k++) { const t = k / 6; s += danger(team, ax + (bx - ax) * t, az + (bz - az) * t); } return s / 5; }
 function engageRange(a) {
@@ -964,7 +1151,7 @@ function tickBots(dt) {
   }
   rr = denied >= 0 ? denied : start + 1;
 }
-export function clearIntel() { intel.A.clear(); intel.B.clear(); expoCache.clear(); clock = 0; }
+export function clearIntel() { intel.A.clear(); intel.B.clear(); expoCache.clear(); clock = 0; blocked.length = 0; }
 export function aiClock() { return clock; }
 // enemies your side has actually seen in the last few seconds (for the map)
 export function seenEnemies(team, maxAge = 4) { const out = []; for (const [, o] of intel[team]) if (o.exact && clock - o.t < maxAge && o.e.alive) out.push(o); return out; }
