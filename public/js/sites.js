@@ -20,7 +20,7 @@ function paveRect(x0, x1, z0, z1, code) {
 export function paveSites(WORLD) {
   for (const s of WORLD.sites) {
     if (s.kind === 'airfield') { paveRect(s.x - s.len / 2, s.x + s.len / 2, s.z - 24, s.z + 24, 1); paveRect(s.x - 300, s.x + 200, s.z - 120, s.z - 24, 5); }
-    else if (s.kind === 'hq') paveRect(s.x - 50, s.x + 50, s.z - 50, s.z + 50, 5);
+    else if (s.kind === 'hq') paveRect(s.x - 47, s.x + 47, s.z - 47, s.z + 47, 2); // gravel yard
     else if (s.kind === 'depot' || s.kind === 'works') paveRect(s.x - 40, s.x + 40, s.z - 40, s.z + 40, 5);
   }
 }
@@ -33,10 +33,26 @@ export function buildSite(s) {
   // (site structures don't break yet: their drawing is one mesh a site)
   const struct = (kind, fn) => fn();
   const sandbags = (x, z, len, alongX) => struct('sandbags', () => { if (alongX) B(x - len / 2, x + len / 2, -0.3, 1.1, z - 0.4, z + 0.4, 'sand', SAND); else B(x - 0.4, x + 0.4, -0.3, 1.1, z - len / 2, z + len / 2, 'sand', SAND); });
-  const hesco = (x0, x1, z0, z1) => struct('wall', () => B(x0, x1, -0.3, 2.2, z0, z1, 'sand', HESCO));
-  const tent = (x, z, w, d, c = TENT) => { struct('hay', () => { B(x - w / 2, x + w / 2, 0, 2.0, z - d / 2, z + d / 2, 'hay', c); }); g.slope([x - w / 2 - 0.2, y0 + 2.0, z - d / 2], [x + w / 2 + 0.2, y0 + 2.0, z - d / 2], [x + w / 2 + 0.2, y0 + 3.2, z], [x - w / 2 - 0.2, y0 + 3.2, z], col(c), F(0)); g.slope([x + w / 2 + 0.2, y0 + 2.0, z + d / 2], [x - w / 2 - 0.2, y0 + 2.0, z + d / 2], [x - w / 2 - 0.2, y0 + 3.2, z], [x + w / 2 + 0.2, y0 + 3.2, z], col(c), F(0)); };
+  const hesco = (x0, x1, z0, z1) => struct('wall', () => {
+    made.boxes.push(addBox({ x0, x1, y0: y0 - 0.3, y1: y0 + 2.2, z0, z1, mat: 'sand', col: HESCO }));
+    const along = x1 - x0 > z1 - z0, L = along ? x1 - x0 : z1 - z0, n = Math.max(1, Math.round(L / 1.6)), sz = L / n;
+    for (let k = 0; k < n; k++) {
+      const p0 = (along ? x0 : z0) + k * sz, p1 = p0 + sz - 0.04, tint = col(HESCO).multiplyScalar(0.92 + ((k * 7) % 5) * 0.03);
+      if (along) { g.box(p0, p1, y0 - 0.3, y0 + 2.1, z0, z1, tint, F(0), { bot: true }); g.box(p0 + 0.05, p1 - 0.05, y0 + 2.1, y0 + 2.2, z0 + 0.05, z1 - 0.05, col(0x7a6a4e), F(0)); g.box(p0 - 0.02, p0 + 0.04, y0 - 0.3, y0 + 2.18, z0 - 0.02, z1 + 0.02, col(0x5e5a48), F(0)); }
+      else { g.box(x0, x1, y0 - 0.3, y0 + 2.1, p0, p1, tint, F(0), { bot: true }); g.box(x0 + 0.05, x1 - 0.05, y0 + 2.1, y0 + 2.2, p0 + 0.05, p1 - 0.05, col(0x7a6a4e), F(0)); g.box(x0 - 0.02, x1 + 0.02, y0 - 0.3, y0 + 2.18, p0 - 0.02, p0 + 0.04, col(0x5e5a48), F(0)); }
+      for (const y of [0.55, 1.35]) { if (along) g.box(p0, p1, y0 + y, y0 + y + 0.04, z0 - 0.02, z1 + 0.02, col(0x6e6650), F(0)); else g.box(x0 - 0.02, x1 + 0.02, y0 + y, y0 + y + 0.04, p0, p1, col(0x6e6650), F(0)); }
+    }
+  });
+  const tent = (x, z, w, d, c = TENT) => {
+    struct('hay', () => { B(x - w / 2, x + w / 2, 0, 1.9, z - d / 2, z + d / 2, 'hay', c); });
+    const a = x - w / 2 - 0.25, b = x + w / 2 + 0.25, lo = y0 + 1.75, hi = y0 + 3.3, rc = col(c).multiplyScalar(0.92);
+    g.slope([a, lo, z - d / 2 - 0.3], [a, hi, z], [b, hi, z], [b, lo, z - d / 2 - 0.3], rc, F(0));
+    g.slope([b, lo, z + d / 2 + 0.3], [b, hi, z], [a, hi, z], [a, lo, z + d / 2 + 0.3], rc, F(0));
+    for (const [e, sg] of [[x - w / 2, -1], [x + w / 2, 1]]) g.slope(sg < 0 ? [e, y0 + 1.9, z + d / 2] : [e, y0 + 1.9, z - d / 2], sg < 0 ? [e, y0 + 1.9, z - d / 2] : [e, y0 + 1.9, z + d / 2], [e, hi - 0.05, z], [e, hi - 0.05, z], col(c), F(0));
+    g.box(x - 0.6, x + 0.6, y0, y0 + 1.7, z - d / 2 - 0.02, z - d / 2, col(0x2c2e24), F(0)); // the door flap
+  };
   const hangar = (x, z, w, d) => struct('warehouse', () => { const T = 0.3; B(x - w / 2, x + w / 2, 0, 8, z - d / 2, z - d / 2 + T, 'steel', STEEL, {}, 6); B(x - w / 2, x - w / 2 + T, 0, 8, z - d / 2, z + d / 2, 'steel', STEEL, {}, 6); B(x + w / 2 - T, x + w / 2, 0, 8, z - d / 2, z + d / 2, 'steel', STEEL, {}, 6); B(x - w / 2, x + w / 2, 6, 8, z + d / 2 - T, z + d / 2, 'steel', STEEL, {}, 6); B(x - w / 2 - 0.4, x + w / 2 + 0.4, 8, 8.4, z - d / 2 - 0.4, z + d / 2 + 0.4, 'steel', 0x5a5e60, { noClimb: true }); });
-  const tower = (x, z) => struct('house', () => { for (const [dx, dz] of [[-1.4, -1.4], [1.4, -1.4], [-1.4, 1.4], [1.4, 1.4]]) B(x + dx - 0.15, x + dx + 0.15, 0, 6, z + dz - 0.15, z + dz + 0.15, 'wood', 0x6a4e34); B(x - 1.8, x + 1.8, 6, 6.2, z - 1.8, z + 1.8, 'wood', 0x6a4e34); B(x - 1.8, x + 1.8, 6.2, 7.2, z - 1.8, z - 1.6, 'sand', SAND); B(x - 1.8, x + 1.8, 6.2, 7.2, z + 1.6, z + 1.8, 'sand', SAND); B(x - 2.1, x + 2.1, 8.6, 8.8, z - 2.1, z + 2.1, 'wood', 0x5a4a3a, { noClimb: true }); });
+  const tower = (x, z) => struct('house', () => { for (const [dx, dz] of [[-1.4, -1.4], [1.4, -1.4], [-1.4, 1.4], [1.4, 1.4]]) B(x + dx - 0.15, x + dx + 0.15, 0, 6, z + dz - 0.15, z + dz + 0.15, 'wood', 0x6a4e34); B(x - 1.8, x + 1.8, 6, 6.2, z - 1.8, z + 1.8, 'wood', 0x6a4e34); B(x - 1.8, x + 1.8, 6.2, 7.2, z - 1.8, z - 1.6, 'sand', SAND); B(x - 1.8, x + 1.8, 6.2, 7.2, z + 1.6, z + 1.8, 'sand', SAND); for (const [dx, dz] of [[-1.7, -1.7], [1.7, -1.7], [-1.7, 1.7], [1.7, 1.7]]) B(x + dx - 0.08, x + dx + 0.08, 6.2, 8.6, z + dz - 0.08, z + dz + 0.08, 'wood', 0x5a4a3a, {}, 0, true); B(x - 2.1, x + 2.1, 8.6, 8.8, z - 2.1, z + 2.1, 'wood', 0x5a4a3a, { noClimb: true }); });
   const tank = (x, z, r, h, c = 0xd0cec6) => { for (let k = 0; k < 10; k++) { const a = k / 10 * 6.28, b = (k + 1) / 10 * 6.28; g.slope([x + Math.cos(a) * r, y0, z + Math.sin(a) * r], [x + Math.cos(b) * r, y0, z + Math.sin(b) * r], [x + Math.cos(b) * r, y0 + h, z + Math.sin(b) * r], [x + Math.cos(a) * r, y0 + h, z + Math.sin(a) * r], col(c), F(6)); } g.box(x - r * 0.72, x + r * 0.72, y0 + h - 0.1, y0 + h + 0.2, z - r * 0.72, z + r * 0.72, col(c), F(0)); made.cyls.push(addCyl({ x, z, r, y0: y0 - 1, y1: y0 + h, mat: 'steel' })); };
   const crates = (x, z, n) => { for (let k = 0; k < n; k++) B(x + (k % 3) * 1.6, x + (k % 3) * 1.6 + 1.4, 0, 1.2 + (k % 2) * 1.2, z + ((k / 3) | 0) * 1.6, z + ((k / 3) | 0) * 1.6 + 1.4, 'wood', OLIVE); };
   const flag = (x, z, c) => { g.box(x - 0.06, x + 0.06, y0, y0 + 9, z - 0.06, z + 0.06, col(0xc8c8c4), F(0)); g.box(x + 0.06, x + 2.4, y0 + 7.4, y0 + 8.8, z - 0.02, z + 0.02, col(c), F(0)); };
@@ -49,7 +65,13 @@ export function buildSite(s) {
       for (let k = 0; k < 6; k++) tent(s.x - 30 + (k % 3) * 12, s.z - 22 + ((k / 3) | 0) * 14, 8, 5, s.side === 'E' ? 0x5a5040 : TENT);
       struct('house', () => { B(s.x + 12, s.x + 34, -0.3, 4, s.z - 30, s.z - 14, 'concrete', CONC, {}, 4); B(s.x + 11.6, s.x + 34.4, 4, 4.3, s.z - 30.4, s.z - 13.6, 'concrete', 0x6a6a66, { noClimb: true }); });
       crates(s.x + 14, s.z + 12, 9); flag(s.x, s.z, s.side === 'E' ? 0x8a2a24 : 0x2a4a8a);
-      g.quad([s.x - 12, y0 + 0.04, s.z + 32], [s.x + 12, y0 + 0.04, s.z + 32], [s.x + 12, y0 + 0.04, s.z + 8], [s.x - 12, y0 + 0.04, s.z + 8], 0, 1, 0, col(0x4e4e4c), F(0));
+      // the helipad: a concrete square with a white ring and an H
+      { const hx = s.x, hz = s.z + 20, py = y0 + 0.04, Q = (x0, x1, z0, z1, c, dy = 0) => g.quad([x0, py + dy, z1], [x1, py + dy, z1], [x1, py + dy, z0], [x0, py + dy, z0], 0, 1, 0, col(c), F(0));
+        Q(hx - 11, hx + 11, hz - 11, hz + 11, 0x8e8b84);
+        for (let k = 0; k < 24; k++) { const a = k / 24 * 6.283, b = (k + 1) / 24 * 6.283, r0 = 7.2, r1 = 7.9; g.quad([hx + Math.cos(a) * r1, py + 0.02, hz + Math.sin(a) * r1], [hx + Math.cos(b) * r1, py + 0.02, hz + Math.sin(b) * r1], [hx + Math.cos(b) * r0, py + 0.02, hz + Math.sin(b) * r0], [hx + Math.cos(a) * r0, py + 0.02, hz + Math.sin(a) * r0], 0, 1, 0, col(0xe8e6e0), F(0)); }
+        Q(hx - 2.6, hx - 1.6, hz - 3.5, hz + 3.5, 0xe8e6e0, 0.03); Q(hx + 1.6, hx + 2.6, hz - 3.5, hz + 3.5, 0xe8e6e0, 0.03); Q(hx - 1.6, hx + 1.6, hz - 0.5, hz + 0.5, 0xe8e6e0, 0.03); }
+      // sandbag positions either side of the gate
+      sandbags(s.x - 12, s.z + R + 6, 5, true); sandbags(s.x + 12, s.z + R + 6, 5, true);
       break;
     }
     case 'airfield': {

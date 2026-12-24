@@ -363,10 +363,13 @@ function buildCell(c, fn) {
   if (c.mesh) { WG.remove(c.mesh); c.mesh.geometry.dispose(); c.mesh = null; }
   c.ranges.clear(); c.folded = new Set();
   const g = new Geo();
-  for (const rec of c.recs) { if (rec.hidden || rec.ruin) continue; const s = g.count; fn(g, rec); c.ranges.set(rec, [s, g.count - s]); }
+  for (const rec of c.recs) { if (rec.hidden || rec.ruin) continue; const s = g.count; fn(g, rec); if (g.count > s) c.ranges.set(rec, [s, g.count - s]); } // (nothing drawn: a building whose walls aren't loaded yet; the coarser level keeps it)
   c.dirty = false;
   if (g.empty) return;
   c.mesh = g.mesh(); c.mesh.castShadow = c.s <= MID; c.mesh.receiveShadow = true; WG.add(c.mesh);
+  // its bounds now, with every building in it whole: folding one out later (drawn at a finer level) mustn't shrink them,
+  // or the whole cell is skipped as out of view while its buildings are on screen
+  c.mesh.geometry.computeBoundingSphere(); c.mesh.geometry.computeBoundingBox(); c.mesh.geometry.boundingSphere.radius += 2;
   c.save = null;
 }
 // fold one building's vertices to a point (it's drawn at a finer level) or put them back
@@ -472,3 +475,17 @@ function itemOf(g, it, gy, inT) {
   }
 }
 export { Geo, col };
+
+// a self-check: every laid-out building within sight should be drawn at one level (not folded out of all of them)
+export function urbanCheck(px, pz, R = 7000) {
+  const lv = [levels.near, levels.mid, levels.far], S = [NEAR, MID, FAR], out = { expected: 0, drawn: 0, missing: [] };
+  for (const L of URBAN.places.values()) for (const rec of L.bldgs) {
+    if (rec.hidden || rec.ruin) continue;
+    const d = Math.hypot(rec.cx - px, rec.cz - pz); if (d > R) continue;
+    out.expected++;
+    let ok = false;
+    for (let i = 0; i < 3 && !ok; i++) { const c = lv[i].get(cellK(rec.cx, rec.cz, S[i])); if (c && c.mesh && c.mesh.visible && c.ranges.has(rec) && !c.folded?.has(rec)) ok = true; }
+    if (ok) out.drawn++; else if (out.missing.length < 400) out.missing.push({ id: rec.id, d: Math.round(d), kind: rec.kind });
+  }
+  return out;
+}

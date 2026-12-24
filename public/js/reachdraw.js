@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { H, NX, NZ, STEP, X0, Z0, heightAt, normalAt, roads, fbm, rng, WATER, riverDist, roadDist, paved, CHANNELS, townEdge, inSea } from './terrain.js';
 import { addLayer, tiles, TILE, TS, TN, tkey } from './stream.js';
 import { terrainMat, GEO, vegMat } from './world.js';
-import { landColor as landCol, forest } from './landcolor.js';
+import { landColor as landCol, forest, lin } from './landcolor.js';
 import { tileBuildings, solidify, unsolidify, tileStreet, dropStreet, placesNear, layoutPlace, URBAN } from './urban.js';
 import { urbanAttach, updateUrban, streetMesh, disposeUrban } from './urbandraw.js';
 import { realVegInit, addVegCell, dropVegCell, updateRealVeg } from './realveg.js';
@@ -20,7 +20,7 @@ import { initTraffic, updateTraffic, clearTraffic } from './traffic.js';
 
 let WG = null;
 // pavement over the land's colour (the ground under streets, squares and buildings is grey)
-const ASPH = [0.29, 0.29, 0.28], GRAV = [0.64, 0.61, 0.53];
+const ASPH = [0.29, 0.29, 0.28].map(lin), GRAV = [0.64, 0.61, 0.53].map(lin); // (linear, like the land colours)
 const paveCol = (x, z, o) => { const pv = paved(x, z); if (!pv) return false; const c = pv === 1 || pv === 5 ? ASPH : GRAV; o[0] = c[0]; o[1] = c[1]; o[2] = c[2]; return true; };
 
 // ---------------------------------------------------------------- the land
