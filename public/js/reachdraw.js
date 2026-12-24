@@ -16,6 +16,7 @@ import { realVegInit, addVegCell, dropVegCell, updateRealVeg } from './realveg.j
 import { addBox, removeBox, addCyl, removeCyl } from './collide.js';
 import { WORLD, initWorld, placeAt } from './reach.js';
 import { buildSite, dropSite, paveSites } from './sites.js';
+import { initTraffic, updateTraffic, clearTraffic } from './traffic.js';
 
 let WG = null;
 // pavement over the land's colour (the ground under streets, squares and buildings is grey)
@@ -225,7 +226,7 @@ function registerLayers() {
 // ---------------------------------------------------------------- building, updating, freeing
 let water = null;
 export function buildReach(group) {
-  WG = group; initWorld(); registerLayers(); urbanAttach(group); realVegInit(group); paveSites(WORLD);
+  WG = group; initWorld(); registerLayers(); urbanAttach(group); realVegInit(group); initTraffic(group); paveSites(WORLD);
   const wg = new THREE.PlaneGeometry(61000, 61000, 1, 1); wg.rotateX(-Math.PI / 2);
   water = new THREE.Mesh(wg, new THREE.MeshStandardMaterial({ color: 0x3f6a6e, roughness: 0.15, metalness: 0.1, transparent: true, opacity: 0.84 }));
   water.position.y = WATER - 0.05; water.receiveShadow = true; group.add(water);
@@ -248,7 +249,8 @@ export function updateReach(px, pz, view = 1, dt = 0.016) {
     T.t = 0; T.x = px; T.z = pz; T.v = view;
     T.busy = updateLand(px, pz) | updateUrban(px, pz, view);
   }
+  updateTraffic(dt, px, pz);
   return updateRealVeg(px, pz, view, performance.now() / 1000);
 }
-export function disposeReach() { disposeUrban(); bigs.clear(); mids.clear(); tileMesh.clear(); WG = null; water = null; BRIDGES = null; }
+export function disposeReach() { clearTraffic(); disposeUrban(); bigs.clear(); mids.clear(); tileMesh.clear(); WG = null; water = null; BRIDGES = null; }
 export { forest, placeAt };
