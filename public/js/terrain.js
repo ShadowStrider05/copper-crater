@@ -328,15 +328,18 @@ export function setMap(id) {
   if (!H || H.length !== NX * NZ) H = new Float32Array(NX * NZ);
   roads.length = 0; rgrid = null; rgridN = -1; flatTargets.length = 0;
 }
-// the same, a slice at a time, so the page keeps running while a new map is made
-export async function generateAsync(onRow, yieldFn) {
+// the same, a slice at a time, so the page keeps running while a new map is made.
+// `saved` is this map's land as it was made before (see mapcache.js): used as it is when it fits. Returns true then.
+export async function generateAsync(onRow, yieldFn, saved = null) {
   flatten();
+  if (saved && saved.length === H.length) { H.set(saved); return true; }
   let t = performance.now();
   for (let j = 0; j < NZ; j++) {
     const z = Z0 + j * STEP;
     for (let i = 0; i < NX; i++) H[i + j * NX] = rawHeight(X0 + i * STEP, z);
     if (performance.now() - t > 30) { onRow?.(j / NZ); await yieldFn(); t = performance.now(); }
   }
+  return false;
 }
 export function generate(onRow) {
   flatten();

@@ -1,8 +1,9 @@
 // Copper Crater: boot, input, camera, HUD, menus and the main loop.
 import * as THREE from 'three';
-import { generateAsync, heightAt, MAP, MAPS, MAPID, setMap, rememberMap, opsOnly, PLAYX } from './terrain.js';
+import { generateAsync, heightAt, MAP, MAPS, MAPID, setMap, rememberMap, opsOnly, PLAYX, H } from './terrain.js';
+import { loadBytes, saveBytes, floats, saved as mapsSaved } from './mapcache.js';
 import { buildLayout, props, TDM } from './layout.js';
-import { scene, sky, followSun, buildTerrain, buildVegetation, buildProps, updateGrass, resetGrass, updateTargets, updateLOD, wind, gfx, sun, disposeWorld } from './world.js';
+import { scene, sky, followSun, buildTerrain, terrainColours, buildVegetation, buildProps, updateGrass, resetGrass, updateTargets, updateLOD, wind, gfx, sun, disposeWorld } from './world.js';
 import { resetCollide } from './collide.js';
 import { clearVnav } from './vnav.js';
 import { resetMap } from './bigmap.js';
@@ -1659,13 +1660,16 @@ setTimeout(() => mapStatus(), 0); // (Operations-only maps: grey out the other m
 const yieldNow = () => new Promise(r => setTimeout(r, 0));
 async function buildWorld(say) {
   await say('Shaping the land', 0.05);
-  await generateAsync(k => say('Shaping the land', 0.05 + k * 0.3, true), yieldNow);
+  // the land comes ready-made when the launcher has it (mapcache.js); otherwise it's made and kept for next time
+  const land = floats(await loadBytes('land', MAPID));
+  if (!(await generateAsync(k => say('Shaping the land', 0.05 + k * 0.3, true), yieldNow, land))) saveBytes('land', MAPID, H.slice());
   await say('Building towns, farms and roads', 0.36);
   buildLayout(); indexFoliage();
   await say('Mapping routes for the AI', 0.5);
   buildNav(); clearVnav();
   await say('Building the terrain', 0.58);
-  await buildTerrain(k => say('Building the terrain', 0.58 + k * 0.2, true), yieldNow);
+  const colours = await loadBytes('colours', MAPID);
+  if (!(await buildTerrain(k => say('Building the terrain', 0.58 + k * 0.2, true), yieldNow, colours))) saveBytes('colours', MAPID, terrainColours().slice());
   await say('Growing trees and bushes', 0.8);
   buildVegetation();
   await say('Placing buildings and cover', 0.9);
@@ -1742,4 +1746,20 @@ async function boot(saved) {
   requestAnimationFrame(frame);
   void saved; void TDM; void heightAt;
 }
-if (hot?.ready) hot.ready(d => boot(d)); else boot(hot?.data);
+// The WildHavenGames launcher opens the game hidden once after each install or update (WHG.prebake) to make every
+// map's slow parts ahead of time, so no match waits for them. Nothing is shown and nothing else starts.
+async function prebakeMaps() {
+  const ids = Object.keys(MAPS);
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    try {
+      disposeWorld(); resetCollide();
+      setMap(id); resetMap();
+      await buildWorld((t, k) => globalThis.WHG.prebakeProgress(`${MAPS[id].name}: ${t}`, (i + (k || 0)) / ids.length));
+    } catch (e) { console.error('preparing', id, e); }
+  }
+  await mapsSaved();
+  await globalThis.WHG.prebakeDone(true);
+}
+if (globalThis.WHG?.prebake) prebakeMaps();
+else if (hot?.ready) hot.ready(d => boot(d)); else boot(hot?.data);

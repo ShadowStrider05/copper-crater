@@ -85,10 +85,14 @@ function chunkGeo(ci, cj, st) {
   g.setIndex(idx); g.computeVertexNormals(); g.computeBoundingSphere();
   return g;
 }
-export async function buildTerrain(progress, yieldFn) {
-  COLS = new Uint8Array(NX * NZ * 3); const c = new THREE.Color(); // a byte per channel (the 20 km map has 4.4 million points)
+// the ground colours of the whole map, a byte per channel (kept ready-made by the launcher, see mapcache.js)
+export const terrainColours = () => COLS;
+// `saved`: this map's ground colours as they were made before; used as they are when they fit. Returns true then.
+export async function buildTerrain(progress, yieldFn, saved = null) {
+  const fromSaved = !!saved && saved.length === NX * NZ * 3;
+  COLS = fromSaved ? saved : new Uint8Array(NX * NZ * 3); const c = new THREE.Color(); // a byte per channel (the 20 km map has 4.4 million points)
   let t = performance.now();
-  for (let j = 0; j < NZ; j++) {
+  if (!fromSaved) for (let j = 0; j < NZ; j++) {
     for (let i = 0; i < NX; i++) {
       const k = i + j * NX, x = X0 + i * STEP, z = Z0 + j * STEP, h = H[k];
       groundColor(x, z, h, normalAt(x, z).y, c);
@@ -108,6 +112,7 @@ export async function buildTerrain(progress, yieldFn) {
   const wg = new THREE.PlaneGeometry(SX, SZ, 1, 1); wg.rotateX(-Math.PI / 2);
   const water = new THREE.Mesh(wg, new THREE.MeshStandardMaterial({ color: 0x3f6a6e, roughness: 0.15, metalness: 0.1, transparent: true, opacity: 0.82 }));
   water.position.y = WATER - 0.05; water.receiveShadow = true; WG.add(water);
+  return fromSaved;
 }
 
 // ---------- vegetation geometry
@@ -314,29 +319,78 @@ function propMat(color, mat) {
 const pchunks = [];
 const batchMatte = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0, flatShading: true });
 const batchSteel = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.35, flatShading: true });
+// one batch's geometry from its pieces, in order: three.js geometries, and box records (see buildProps)
+function mergeBatch(parts, BOX) {
+  const real = parts.find(g => !g.box);
+  const names = real ? Object.keys(real.attributes) : ['position', 'normal', 'uv', 'color'];
+  const size = { position: 3, normal: 3, uv: 2, color: 3 };
+  for (const g of parts) if (!g.box && (Object.keys(g.attributes).length !== names.length || names.some(n => !g.attributes[n]))) {
+    // pieces that don't line up: the general way, as before
+    return mergeGeometries(parts.map(g => (g.box ? boxGeo(g, BOX) : g)));
+  }
+  let nv = 0; for (const g of parts) nv += g.attributes.position.count;
+  const geo = new THREE.BufferGeometry(), out = {};
+  for (const n of names) { const k = real ? real.attributes[n].itemSize : size[n]; out[n] = { k, a: new Float32Array(nv * k) }; }
+  const P = BOX.attributes.position.array, N = BOX.attributes.normal.array, U = BOX.attributes.uv.array, bn = BOX.attributes.position.count;
+  let v = 0;
+  for (const g of parts) {
+    if (g.box) {
+      const { sx, sy, sz, tx, ty, tz, c } = g;
+      for (let i = 0; i < bn; i++) {
+        const o = (v + i) * 3, q = i * 3;
+        if (out.position) { const a = out.position.a; a[o] = sx * P[q] + tx; a[o + 1] = sy * P[q + 1] + ty; a[o + 2] = sz * P[q + 2] + tz; }
+        if (out.normal) { const a = out.normal.a; a[o] = N[q]; a[o + 1] = N[q + 1]; a[o + 2] = N[q + 2]; }
+        if (out.color) { const a = out.color.a; a[o] = c[0]; a[o + 1] = c[1]; a[o + 2] = c[2]; }
+        if (out.uv) { const a = out.uv.a; a[(v + i) * 2] = U[i * 2]; a[(v + i) * 2 + 1] = U[i * 2 + 1]; }
+      }
+      v += bn;
+    } else {
+      const n = g.attributes.position.count;
+      for (const name of names) out[name].a.set(g.attributes[name].array, v * out[name].k);
+      v += n;
+    }
+  }
+  for (const n of names) geo.setAttribute(n, new THREE.BufferAttribute(out[n].a, out[n].k));
+  return geo;
+}
+// a box record as a three.js geometry (only for the rare batch that has to be merged the general way)
+function boxGeo(b, BOX) {
+  const g = BOX.clone(), p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) p.setXYZ(i, b.sx * p.getX(i) + b.tx, b.sy * p.getY(i) + b.ty, b.sz * p.getZ(i) + b.tz);
+  const a = new Float32Array(p.count * 3); for (let i = 0; i < p.count; i++) { a[i * 3] = b.c[0]; a[i * 3 + 1] = b.c[1]; a[i * 3 + 2] = b.c[2]; }
+  g.setAttribute('color', new THREE.BufferAttribute(a, 3));
+  return g;
+}
 export function buildProps() {
-  const groups = new Map(), unit = new THREE.BoxGeometry(1, 1, 1), m4 = new THREE.Matrix4();
+  const groups = new Map(), unit = new THREE.BoxGeometry(1, 1, 1);
   const tint = (geo, color) => { const c = new THREE.Color(color), n = geo.attributes.position.count, a = new Float32Array(n * 3); for (let i = 0; i < n; i++) { a[i * 3] = c.r; a[i * 3 + 1] = c.g; a[i * 3 + 2] = c.b; } geo.setAttribute('color', new THREE.BufferAttribute(a, 3)); return geo; };
   // each prop remembers where its vertices sit in its batch, so a broken building's boxes can be hidden (destruct.js)
   const add0 = (key, geo, x, z, p) => { let g = groups.get(key); if (!g) groups.set(key, g = { geos: [], x: 0, z: 0, n: 0, nv: 0 }); g.geos.push(geo); g.x += x; g.z += z; g.n++;
     const n = geo.attributes.position.count; if (p?.bld) (p.vr ||= []).push({ g, off: g.nv, n }); g.nv += n; };
   // key "cx|cz|colour|mat" becomes one batch per chunk and surface; the colour goes into the vertices
   const add = (key, geo, x, z, p) => { const [a, b, color, mat] = key.split('|'); add0(`${a}|${b}|${mat === 'steel' ? 'steel' : 'matte'}`, tint(geo, +color), x, z, p); };
+  // Plain boxes (nearly all props: 126,000 on Calder Basin) skip three.js geometry objects: each is a record of its size,
+  // place and colour, written straight into its batch below. The vertices come out exactly as unit.clone()
+  // .applyMatrix4().toNonIndexed() made them, so the batches are the same as before, only made several times faster.
+  const BOX = unit.toNonIndexed(), cache = new Map();
+  const rgb = color => { let v = cache.get(color); if (!v) { const c = new THREE.Color(+color); cache.set(color, v = [c.r, c.g, c.b]); } return v; };
+  const addBox = (key, b, x, z, p) => {
+    const [a, bz, color, mat] = key.split('|');
+    const box = { box: true, sx: b.x1 - b.x0, sy: b.y1 - b.y0, sz: b.z1 - b.z0, tx: (b.x0 + b.x1) / 2, ty: (b.y0 + b.y1) / 2, tz: (b.z0 + b.z1) / 2, c: rgb(color), attributes: { position: { count: BOX.attributes.position.count } } };
+    add0(`${a}|${bz}|${mat === 'steel' ? 'steel' : 'matte'}`, box, x, z, p);
+  };
   for (const p of props) {
     if (p.hide) continue;
     if (p.roof) { const r = p.roof, g = roofGeo(r); add(`${Math.floor(r.x0 / 256)}|${Math.floor(r.z0 / 256)}|${p.color}|${p.mat}`, g, r.x0, r.z0, p);
       const e = gableGeo(r); add(`${Math.floor(r.x0 / 256)}|${Math.floor(r.z0 / 256)}|${r.wall}|concrete`, e, r.x0, r.z0, p); continue; }
     if (p.cyl) { const c = p.cyl, g = new THREE.CylinderGeometry(c.r, c.r * 1.05, c.h + 1, 14); g.translate(c.x, c.y + (c.h - 1) / 2, c.z); add(`${Math.floor(c.x / 256)}|${Math.floor(c.z / 256)}|${p.color}|${p.mat}`, g.toNonIndexed(), c.x, c.z); continue; }
-    const b = p.b, g = unit.clone();
-    m4.makeScale(b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0).setPosition((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, (b.z0 + b.z1) / 2);
-    g.applyMatrix4(m4);
-    const cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
-    add(`${Math.floor(cx / 256)}|${Math.floor(cz / 256)}|${p.color}|${p.mat}`, g.toNonIndexed(), cx, cz, p);
+    const b = p.b, cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
+    addBox(`${Math.floor(cx / 256)}|${Math.floor(cz / 256)}|${p.color}|${p.mat}`, b, cx, cz, p);
   }
   if (HUGE) buildCityDraw(WG);
   for (const [k, g] of groups) {
     const [, , kind] = k.split('|');
-    const m = new THREE.Mesh(mergeGeometries(g.geos), kind === 'steel' ? batchSteel : batchMatte);
+    const m = new THREE.Mesh(mergeBatch(g.geos, BOX), kind === 'steel' ? batchSteel : batchMatte);
     m.castShadow = true; m.receiveShadow = true; m.matrixAutoUpdate = false; WG.add(m); g.m = m; g.geos = null;
     pchunks.push({ m, x: g.x / g.n, z: g.z / g.n });
   }
