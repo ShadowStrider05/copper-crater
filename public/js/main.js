@@ -1528,7 +1528,7 @@ let lineupKey = '', lineupOn = false;
 function drawLineup(dt) {
   const waiting = started && isClient() && GAME.state === 'end' && $('board').style.display === 'none';
   const want = menu.style.display !== 'none' && (!!lobbyView || waiting) && S.lineup !== false;
-  if (want !== lineupOn) { lineupOn = want; menu.classList.toggle('lineup', want); if (!want) $('lineLabels').innerHTML = ''; }
+  if (want !== lineupOn) { lineupOn = want; menu.classList.toggle('lineup', want); $('hud').style.visibility = want ? 'hidden' : ''; if (!want) $('lineLabels').innerHTML = ''; }
   if (!want) return false;
   try {
     const mem = lineupMembers(), key = JSON.stringify(mem.map(m => [m.name, m.team, m.gun]));
