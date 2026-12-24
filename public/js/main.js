@@ -566,8 +566,9 @@ function renderAccount() {
       <div class="mode"><table>
         <tr><td>Kill</td><td>${XP.kill} XP, headshot +${XP.head}</td></tr><tr><td>Assist</td><td>${XP.assist} XP (you hurt them in the last 15 s)</td></tr>
         <tr><td>Score</td><td>Revives, objectives, captures and other score, 1 XP a point</td></tr>
-        <tr><td>Time played</td><td>${XP.minute} XP a minute in a match</td></tr><tr><td>Finish a match</td><td>${XP.finish} XP, a win +${XP.win}</td></tr></table>
-        <p class="note">Every mode counts. Top rank takes many hundreds of hours.</p></div>
+        <tr><td>Time played</td><td>${XP.minute} XP a minute in a match</td></tr><tr><td>Finish a match</td><td>${XP.finish} XP, a win +${XP.win}, both more for longer matches (up to 3x at 30 minutes)</td></tr>
+        <tr><td>Mode</td><td>Everything above x${MODE_XP.tdm} in Team Deathmatch, x${MODE_XP.front} in Frontline, x${MODE_XP.ops} in Operations, x${MODE_XP.camp} in the campaign</td></tr></table>
+        <p class="note">The firing range gives no XP. Top rank takes many hundreds of hours.</p></div>
     </div><div>
       ${next.length ? `<h3 class="sec">Next in the campaign</h3><div class="arm">${next.map(x => `<div class="shut"><b>${esc(x.label)}</b><small>${esc(x.sub)}</small><em>${esc(RANKS[x.rank].name)}</em></div>`).join('')}</div>` : ''}
       <h3 class="sec">All ranks</h3>
