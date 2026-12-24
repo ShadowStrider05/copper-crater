@@ -676,9 +676,9 @@ function renderAAR() {
   </div>`;
   box.style.display = 'block';
   // the sequence: the squad's photos first, then your numbers
-  box.classList.remove('stats'); drawPhotos();
-  clearTimeout(renderAAR.t); renderAAR.t = setTimeout(() => box.classList.add('stats'), $('aarPhotos')?.style.display === 'none' ? 0 : 4500);
-  setTimeout(() => { const i = box.querySelector('.aarBar .new'); if (i) i.style.width = i.dataset.w + '%'; if (ups > 0) sfx('win'); }, box.classList.contains('stats') ? 60 : 4700);
+  box.classList.remove('aarNum'); drawPhotos();
+  clearTimeout(renderAAR.t); renderAAR.t = setTimeout(() => box.classList.add('aarNum'), $('aarPhotos')?.style.display === 'none' ? 0 : 4500);
+  setTimeout(() => { const i = box.querySelector('.aarBar .new'); if (i) i.style.width = i.dataset.w + '%'; if (ups > 0) sfx('win'); }, box.classList.contains('aarNum') ? 60 : 4700);
 }
 
 // ---------- HUD
@@ -1700,7 +1700,7 @@ function frameBody(now) {
   } else { jetSwitch(); placeCamera(dt); netTick(dt); updateVehicles(dt, vctl); seatCamLate(dt); updateJets(dt); aboardLate(dt); jetCamLate(dt); updateChutes(dt); if (!(ME.jet && ME.alive)) hideJetHud(); updateMap(dt, ME, GAME); if (GAME.mode === 'ops') { drawOps(opsNow(), dt); updateOpsScreen(dt); } if (GAME.state === 'end') updateHud(dt); }
   if (!isClient()) {
     const E = GAME.state === 'play' && GAME.front?.election;
-    renderVote(E?.candidates.includes(ME) ? { c: E.candidates.map(p => [p.id, p.name]), voted: E.votes.has(ME) } : null);
+    renderVote(E?.candidates?.includes(ME) ? { c: E.candidates.map(p => [p.id, p.name]), voted: E.votes.has(ME) } : null);
   }
   updateFx(dt); updateGibs(dt); updateSenses(dt); updateDestruct(dt);
   // distant battle sounds during matches, not on the range
