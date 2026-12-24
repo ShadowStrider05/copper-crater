@@ -4,7 +4,7 @@
 // Low draws straight to the screen as before.
 import * as THREE from 'three';
 
-export const POST = { on: false, ao: 0, bloom: true, samples: 0, grain: false, sharpen: false };
+export const POST = { on: false, ao: 0, bloom: true, samples: 0, grain: false, sharpen: false, shafts: false };
 const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));
 const qScene = new THREE.Scene(); qScene.add(quad);
 const qCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -13,7 +13,7 @@ const VS = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position
 const mat = (fs, uniforms, defines = {}) => new THREE.ShaderMaterial({ vertexShader: VS, fragmentShader: fs, uniforms, defines, depthTest: false, depthWrite: false, toneMapped: false });
 function blit(renderer, m, target) { quad.material = m; renderer.setRenderTarget(target); renderer.render(qScene, qCam); }
 
-let W = 0, H = 0, rtW = null, rtAO = null, rtAOb = null, blm = [];
+let W = 0, H = 0, rtW = null, rtAO = null, rtAOb = null, blm = [], rtSh = null;
 const HF = globalThis.__ccPostFloat ? THREE.FloatType : THREE.HalfFloatType;
 function makeTargets(w, h) {
   dispose(); W = w; H = h;
@@ -24,8 +24,9 @@ function makeTargets(w, h) {
   // bloom: a chain of ever smaller copies, blurred on the way down and added back up
   let bw = w >> 1, bh = h >> 1;
   for (let i = 0; i < 5 && bw > 4 && bh > 4; i++, bw >>= 1, bh >>= 1) blm.push(new THREE.WebGLRenderTarget(bw, bh, { type: HF, depthBuffer: false }));
+  rtSh = new THREE.WebGLRenderTarget(Math.max(4, w >> 2), Math.max(4, h >> 2), { type: HF, depthBuffer: false });
 }
-function dispose() { rtW?.depthTexture?.dispose(); rtW?.dispose(); rtAO?.dispose(); rtAOb?.dispose(); for (const r of blm) r.dispose(); rtW = rtAO = rtAOb = null; blm = []; }
+function dispose() { rtW?.depthTexture?.dispose(); rtW?.dispose(); rtAO?.dispose(); rtAOb?.dispose(); for (const r of blm) r.dispose(); rtSh?.dispose(); rtW = rtAO = rtAOb = rtSh = null; blm = []; }
 
 // ---------------------------------------------------------------- ambient occlusion (from depth alone)
 const aoMat = mat(`
@@ -93,9 +94,31 @@ const up = mat(`
     gl_FragColor = vec4(c / 12., 1.); }`, { tex: { value: null }, texel: { value: new THREE.Vector2() } });
 up.blending = THREE.AdditiveBlending; up.transparent = true;
 
+// ---------------------------------------------------------------- light shafts: the bright sky round the sun smeared out from
+// the sun across the picture, so where ridges, trees or buildings block it, beams of light and shadow fan out through the haze
+const shaftMat = mat(`
+  varying vec2 vUv; uniform sampler2D tex; uniform vec2 sunUV; uniform float aspect;
+  float hs(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+  void main(){
+    vec2 d = (sunUV - vUv) / 40.; vec2 uv = vUv + d * hs(gl_FragCoord.xy); vec3 s = vec3(0.); float w = 1.;
+    for (int i = 0; i < 40; i++) {
+      vec3 c = texture2D(tex, uv).rgb; float l = max(c.r, max(c.g, c.b));
+      s += c * smoothstep(1.05, 2.2, l) * w; w *= 0.965; uv += d;
+    }
+    vec2 q = (vUv - sunUV) * vec2(aspect, 1.);
+    gl_FragColor = vec4(s / 40. * exp(-length(q) * 1.6), 1.);
+  }`, { tex: { value: null }, sunUV: { value: new THREE.Vector2() }, aspect: { value: 1 } });
+const SUN = { uv: new THREE.Vector2(), vis: 0 }, _sp = new THREE.Vector3();
+// where the sun is on the screen this frame (and how much it is in view): call before postEnd
+export function postSun(camera, dir) {
+  _sp.copy(dir).add(camera.position).project(camera); // a point along the sun's direction, as seen by the camera
+  const inFront = _sp.z < 1 && _sp.z > -1 ? 1 : 0, off = Math.max(Math.abs(_sp.x), Math.abs(_sp.y));
+  SUN.uv.set(_sp.x * 0.5 + 0.5, _sp.y * 0.5 + 0.5); SUN.vis = inFront * Math.max(0, Math.min(1, (2.2 - off) / 1.2));
+}
+
 // ---------------------------------------------------------------- the last step: tone curve, grade, vignette, grain
 const finalMat = mat(`
-  varying vec2 vUv; uniform sampler2D tex, tBloom; uniform vec2 texel; uniform float exposure, bloomAmt, time, grain, sharpen;
+  varying vec2 vUv; uniform sampler2D tex, tBloom, tShaft; uniform vec2 texel; uniform float exposure, bloomAmt, time, grain, sharpen, shaftAmt;
   vec3 RRTAndODTFit(vec3 v){ vec3 a = v * (v + 0.0245786) - 0.000090537; vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081; return a / b; }
   vec3 aces(vec3 c){
     const mat3 i = mat3(vec3(0.59719, 0.07600, 0.02840), vec3(0.35458, 0.90834, 0.13383), vec3(0.04823, 0.01566, 0.83777));
@@ -109,7 +132,7 @@ const finalMat = mat(`
       vec3 n = texture2D(tex, vUv + vec2(texel.x, 0.)).rgb + texture2D(tex, vUv - vec2(texel.x, 0.)).rgb + texture2D(tex, vUv + vec2(0., texel.y)).rgb + texture2D(tex, vUv - vec2(0., texel.y)).rgb;
       c = max(c + (c - n * 0.25) * sharpen, 0.);
     }
-    c += texture2D(tBloom, vUv).rgb * bloomAmt;
+    c += texture2D(tBloom, vUv).rgb * bloomAmt + texture2D(tShaft, vUv).rgb * shaftAmt;
     c = aces(c);
     // grade: a little more contrast, slightly less colour, warm light and cool shade
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -120,7 +143,7 @@ const finalMat = mat(`
     c = toSRGB(clamp(c, 0., 1.));
     if (grain > 0.) c += (fract(sin(dot(gl_FragCoord.xy + time * 61., vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * grain;
     gl_FragColor = vec4(c, 1.);
-  }`, { tex: { value: null }, tBloom: { value: null }, texel: { value: new THREE.Vector2() }, exposure: { value: 1.05 }, bloomAmt: { value: 0.12 }, time: { value: 0 }, grain: { value: 0 }, sharpen: { value: 0 } });
+  }`, { tex: { value: null }, tBloom: { value: null }, texel: { value: new THREE.Vector2() }, exposure: { value: 1.05 }, bloomAmt: { value: 0.12 }, time: { value: 0 }, grain: { value: 0 }, sharpen: { value: 0 }, tShaft: { value: null }, shaftAmt: { value: 0 } });
 const white = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1); white.needsUpdate = true;
 const black = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1); black.needsUpdate = true;
 
@@ -132,7 +155,7 @@ const depthTex = () => _test.depth || rtW.depthTexture;
 export function setPost(q) {
   const was = JSON.stringify(POST);
   POST.on = q !== 'low'; POST.ao = q === 'ultra' ? 2 : q === 'high' ? 1 : 0;
-  POST.samples = q === 'ultra' || q === 'high' ? 4 : q === 'med' ? 2 : 0; POST.grain = q === 'ultra'; POST.sharpen = q !== 'low';
+  POST.samples = q === 'ultra' || q === 'high' ? 4 : q === 'med' ? 2 : 0; POST.grain = q === 'ultra'; POST.sharpen = q !== 'low'; POST.shafts = q === 'ultra' || q === 'high';
   if (JSON.stringify(POST) !== was) { dispose(); W = H = 0; }
 }
 // start of a frame: draw into the offscreen picture (or straight to the screen on Low)
@@ -169,8 +192,13 @@ export function postEnd(renderer, time) {
     for (let i = blm.length - 1; i > 0; i--) { up.uniforms.tex.value = blm[i].texture; up.uniforms.texel.value.set(1 / blm[i].width, 1 / blm[i].height); blit(renderer, up, blm[i - 1]); }
     renderer.autoClear = ac;
   }
+  let shaft = 0;
+  if (POST.shafts && SUN.vis > 0.01 && rtSh) {
+    const sm = shaftMat.uniforms; sm.tex.value = src; sm.sunUV.value.copy(SUN.uv); sm.aspect.value = W / H;
+    const ac = renderer.autoClear; renderer.autoClear = true; blit(renderer, shaftMat, rtSh); renderer.autoClear = ac; shaft = SUN.vis * 0.55;
+  }
   const f = finalMat.uniforms;
-  f.tex.value = src;
+  f.tex.value = src; f.tShaft.value = shaft ? rtSh.texture : black; f.shaftAmt.value = shaft;
   f.tBloom.value = POST.bloom && blm.length ? blm[0].texture : black; f.texel.value.set(1 / W, 1 / H);
   f.exposure.value = renderer.toneMappingExposure; f.time.value = time % 100; f.grain.value = POST.grain ? 0.018 : 0; f.sharpen.value = POST.sharpen ? 0.12 : 0;
   blit(renderer, finalMat, null);

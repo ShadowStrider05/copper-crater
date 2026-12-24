@@ -12,12 +12,15 @@ import { detailize, KIND } from './detail.js';
 
 export const scene = new THREE.Scene();
 const C = h => new THREE.Color(h);
-export const SKY_TOP = C(0x5d8fc4), SKY_HOR = C(0xd9d2bd);
-scene.fog = new THREE.Fog(0xcfc9b6, 1400, 4800);
+export const SKY_TOP = C(0x4f7fb8), SKY_HOR = C(0xc4c8c6);
+scene.fog = new THREE.Fog(0xb8bcb8, 1400, 4800);
+// the sun: low in the late afternoon (about 16 degrees up), so slopes facing it glow warm, the rest falls into cool shade,
+// shadows run long and the air between the ridges fills with light
+export const SUN_DIR = new THREE.Vector3(-0.811, 0.276, 0.516).normalize();
 // haze, for every material that takes fog: a light haze that starts well before the fog proper, thinner on what's higher
 // up than you (hilltops stand out of the low haze), warmer looking towards the sun and a touch cooler away from it
 {
-  const SC = THREE.ShaderChunk, sd = new THREE.Vector3(-0.55, 0.62, 0.35).normalize(), v = n => n.toFixed(4);
+  const SC = THREE.ShaderChunk, sd = SUN_DIR, v = n => n.toFixed(4);
   SC.fog_pars_vertex += '\n#ifdef USE_FOG\n  varying vec3 vFogV;\n#endif\n';
   SC.fog_vertex += '\n#ifdef USE_FOG\n  vFogV = mvPosition.xyz;\n#endif\n';
   SC.fog_pars_fragment += '\n#ifdef USE_FOG\n  varying vec3 vFogV;\n#endif\n';
@@ -27,18 +30,19 @@ scene.fog = new THREE.Fog(0xcfc9b6, 1400, 4800);
     gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
   #else
     vec3 fogW = ( vec4( vFogV, 0.0 ) * viewMatrix ).xyz; float fogD = length( vFogV );
-    float fogFactor = max( smoothstep( fogNear, fogFar, fogD ), ( 1.0 - exp( - fogD / fogFar * 1.2 ) ) * 0.45 );
-    fogFactor *= mix( 0.5, 1.0, exp( - max( 0.0, fogW.y ) / 350.0 ) );
-    float fogSun = pow( max( dot( fogW / max( fogD, 1e-3 ), vec3( ${v(sd.x)}, ${v(sd.y)}, ${v(sd.z)} ) ), 0.0 ), 6.0 );
-    vec3 fogCol = fogColor * mix( vec3( 0.95, 0.98, 1.03 ), vec3( 1.16, 1.05, 0.88 ), fogSun );
+    // aerial haze: each ridge further off is paler and bluer than the one in front of it, so the hills stand in layers
+    float fogFactor = max( smoothstep( fogNear, fogFar, fogD ), ( 1.0 - exp( - fogD / fogFar * 2.2 ) ) * 0.62 );
+    fogFactor *= mix( 0.55, 1.0, exp( - max( 0.0, fogW.y ) / 450.0 ) );
+    // looking towards the low sun the haze is lit gold; away from it, it is a cool blue-grey
+    float fogSun = max( dot( normalize( vec3( fogW.x, 0.0, fogW.z ) + 1e-4 ), normalize( vec3( ${v(sd.x)}, 0.0, ${v(sd.z)} ) ) ), 0.0 );
+    vec3 fogCol = fogColor * mix( vec3( 0.80, 0.90, 1.08 ), vec3( 1.32, 1.06, 0.74 ), pow( fogSun, 3.0 ) ) + vec3( 0.35, 0.22, 0.08 ) * pow( fogSun, 24.0 );
     gl_FragColor.rgb = mix( gl_FragColor.rgb, fogCol, fogFactor );
   #endif
 #endif`;
 }
 
-export const hemi = new THREE.HemisphereLight(0xcfe0f0, 0x6a5a3c, 1.25); scene.add(hemi);
-export const sun = new THREE.DirectionalLight(0xfff0d8, 2.8);
-export const SUN_DIR = new THREE.Vector3(-0.55, 0.62, 0.35).normalize();
+export const hemi = new THREE.HemisphereLight(0xbcd2ec, 0x5a4a34, 1.25); scene.add(hemi);
+export const sun = new THREE.DirectionalLight(0xffcf98, 3.6);
 sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
 const sc = sun.shadow.camera; sc.left = -70; sc.right = 70; sc.top = 70; sc.bottom = -70; sc.near = 1; sc.far = 400;
 sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.04;
@@ -55,8 +59,23 @@ const skyMat = new THREE.ShaderMaterial({
   uniforms: { top: { value: SKY_TOP }, hor: { value: SKY_HOR }, sunDir: { value: SUN_DIR } },
   vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); vec4 p = modelViewMatrix*vec4(position,1.); gl_Position = projectionMatrix*p; gl_Position.z = gl_Position.w; }`,
   fragmentShader: `uniform vec3 top; uniform vec3 hor; uniform vec3 sunDir; varying vec3 vDir;
-    void main(){ float h = max(vDir.y, 0.); vec3 c = mix(hor, top, pow(h, 0.55)); c = mix(c, hor*0.8, smoothstep(0., -0.2, vDir.y));
-      float s = max(dot(vDir, sunDir), 0.); c += vec3(1.,.93,.78)*(pow(s, 900.)*6. + pow(s, 12.)*0.25);
+    float hs(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
+      return mix(mix(hs(i), hs(i + vec2(1., 0.)), f.x), mix(hs(i + vec2(0., 1.)), hs(i + vec2(1., 1.)), f.x), f.y); }
+    float fbm(vec2 p){ float a = 0.5, s = 0.; for (int i = 0; i < 5; i++) { s += vn(p) * a; p = p * 2.03 + vec2(1.7, 9.2); a *= 0.5; } return s; }
+    void main(){ float h = max(vDir.y, 0.);
+      vec2 hz = normalize(vec2(vDir.x, vDir.z) + 1e-4), sz = normalize(sunDir.xz);
+      float toward = max(dot(hz, sz), 0.), s = max(dot(vDir, sunDir), 0.);
+      vec3 horC = mix(hor * vec3(0.92, 0.98, 1.06), vec3(1.18, 0.98, 0.72), pow(toward, 2.5) * 0.9);
+      vec3 c = mix(horC, top, pow(h, 0.5)); c = mix(c, horC * 0.8, smoothstep(0., -0.2, vDir.y));
+      // a broken layer of cloud high up, its edges lit gold where the sun is behind it
+      if (vDir.y > 0.) {
+        vec2 cp = vDir.xz / (vDir.y + 0.12) * 1.4;
+        float n = fbm(cp + vec2(3.1, 7.7)), cl = smoothstep(0.48, 0.78, n) * smoothstep(0.0, 0.18, vDir.y) * 0.85;
+        vec3 cc = mix(vec3(0.72, 0.74, 0.78), vec3(1.25, 1.0, 0.72), pow(toward, 3.) * (0.5 + 0.5 * smoothstep(0.75, 0.5, n)));
+        c = mix(c, cc * mix(0.95, 1.25, pow(s, 8.)), cl);
+      }
+      c += vec3(1., .86, .62) * (pow(s, 900.) * 8. + pow(s, 14.) * 0.45 + pow(s, 3.) * 0.12);
       gl_FragColor = vec4(c,1.);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
@@ -74,7 +93,8 @@ function skyPicture(float) {
     const th = ((j + 0.5) / Hh - 0.5) * Math.PI, y = Math.sin(th), cy = Math.cos(th);
     for (let i = 0; i < W; i++) {
       const ph = ((i + 0.5) / W - 0.5) * Math.PI * 2, x = cy * Math.cos(ph), z = cy * Math.sin(ph);
-      c.copy(SKY_HOR).lerp(SKY_TOP, Math.pow(Math.max(y, 0), 0.55));
+      const hl = Math.hypot(x, z) || 1, tw = Math.max(0, (x * sd.x + z * sd.z) / hl / (Math.hypot(sd.x, sd.z) || 1)), tg = Math.pow(tw, 2.5) * 0.9;
+      c.setRGB(SKY_HOR.r * (0.92 + tg * (1.18 / SKY_HOR.r - 0.92)), SKY_HOR.g * (0.98 + tg * (0.98 / SKY_HOR.g - 0.98)), SKY_HOR.b * (1.06 + tg * (0.72 / SKY_HOR.b - 1.06))).lerp(SKY_TOP, Math.pow(Math.max(y, 0), 0.5));
       const g = y >= 0 ? 0 : Math.min(1, -y / 0.12); const gg = g * g * (3 - 2 * g); c.lerp(ENV_GROUND, gg);
       const s = Math.max(x * sd.x + y * sd.y + z * sd.z, 0), sun = y > 0 ? Math.pow(s, 60) * 3 + Math.pow(s, 6) * 0.3 : 0;
       const o = (j * W + i) * 4; d[o] = (c.r + sun) * ENV_SCALE; d[o + 1] = (c.g + sun * 0.93) * ENV_SCALE; d[o + 2] = (c.b + sun * 0.78) * ENV_SCALE; d[o + 3] = 1;

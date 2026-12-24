@@ -4,7 +4,8 @@ import { generateAsync, heightAt, MAP, MAPS, MAPID, setMap, rememberMap, opsOnly
 import { loadBytes, saveBytes, floats, saved as mapsSaved } from './mapcache.js';
 import { buildLayout, props, TDM, SPAWN } from './layout.js';
 import { buildEnvironment, setShadowRange, SUN_DIR } from './world.js';
-import { setPost, postBegin, postAO, postEnd } from './post.js';
+import { setPost, postBegin, postAO, postEnd, postSun } from './post.js';
+import { updateMist, setMist } from './mist.js';
 import { setDetail } from './detail.js';
 import { scene, sky, followSun, buildTerrain, terrainColours, buildVegetation, buildProps, updateGrass, resetGrass, updateTargets, updateLOD, wind, gfx, sun, disposeWorld, updateStreamWorld } from './world.js';
 import { setFoci, updateStream, settleStream } from './stream.js';
@@ -72,6 +73,7 @@ const camera = new THREE.PerspectiveCamera(S.fov, 1, 0.08, 6000);
 camera.rotation.order = 'YXZ'; scene.add(camera);
 function applyGfx() {
   const q = S.gfx;
+  setMist(q !== 'low');
   renderer.setPixelRatio((q === 'low' ? 0.75 : q === 'med' ? 1 : q === 'high' ? Math.min(devicePixelRatio, 1.5) : Math.min(devicePixelRatio, 2)) * (S.res || 1));
   renderer.shadowMap.enabled = q !== 'low'; sun.castShadow = q !== 'low';
   renderer.shadowMap.type = q === 'high' || q === 'ultra' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
@@ -1776,6 +1778,7 @@ function frameBody(now) {
   updateTargets(dt);
   updateGrass(SPEC.on ? SPEC.x : P.x, SPEC.on ? SPEC.z : P.z);
   if ((lodT -= dt) <= 0) { lodT = 0.25; updateLOD(camera.position.x, camera.position.z); }
+  updateMist(camera.position.x, camera.position.y, camera.position.z, dt);
   if (STREAM) { setFoci(streamFoci()); updateStream(dt); updateStreamWorld(camera.position.x, camera.position.z, dt); }
   }
   renderer.info.reset(); postBegin(renderer); renderer.clear();
@@ -1785,7 +1788,7 @@ function frameBody(now) {
   renderer.clearDepth();
   if (!scoped(ME) && ME.alive && !ME.veh && !ME.jet && !P.ob?.gun) { gunLight(dt); renderer.render(gunScene, gunCam); }
   if (ME.jet && ME.alive) renderCockpit(renderer, camera, ME.jet);
-  postEnd(renderer, performance.now() / 1000);
+  postSun(camera, SUN_DIR); postEnd(renderer, performance.now() / 1000);
   if (S.perf) perfTick(dt, t1 - t0, performance.now() - t1);
 }
 
