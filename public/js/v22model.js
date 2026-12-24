@@ -82,8 +82,8 @@ const tex = (cv, srgb = true, aniso = 8) => { const t = new THREE.CanvasTexture(
 function paintBody() {
   const [cv, c] = canvas(BW, BH), [bv, b] = canvas(BW, BH);
   let sd = 11; const R = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
-  c.fillStyle = '#9ba2a9'; c.fillRect(0, 0, BW, BH); b.fillStyle = '#808080'; b.fillRect(0, 0, BW, BH);
-  c.fillStyle = '#959ca3'; c.fillRect(0, 0, BW, 290); // the top a shade darker
+  c.fillStyle = '#676e75'; c.fillRect(0, 0, BW, BH); b.fillStyle = '#808080'; b.fillRect(0, 0, BW, BH);
+  c.fillStyle = '#62696f'; c.fillRect(0, 0, BW, 290); // the top a shade darker
   for (let i = 0; i < 1500; i++) { const x = R() * BW, y = R() * BH, r = 8 + R() * 55, g = c.createRadialGradient(x, y, 0, x, y, r), d = R() < 0.6 ? '40,44,50' : '210,214,218'; g.addColorStop(0, `rgba(${d},.06)`); g.addColorStop(1, `rgba(${d},0)`); c.fillStyle = g; c.fillRect(x - r, y - r, r * 2, r * 2); }
   const line = (pts, o = {}) => { for (const [x, st, w] of [[c, `rgba(38,42,48,${o.a ?? 0.48})`, o.w || 1.4], [b, '#4c4c4c', 2]]) { x.strokeStyle = st; x.lineWidth = w; x.beginPath(); pts.forEach((p, i) => i ? x.lineTo(...p) : x.moveTo(...p)); if (o.close) x.closePath(); x.stroke(); } };
   const rect = (z0, v0, z1, v1, o) => line([[zU(z0), v0], [zU(z1), v0], [zU(z1), v1], [zU(z0), v1]], { ...o, close: true });
@@ -123,6 +123,11 @@ function paintBody() {
   { const nv = y => NACV + (y + 3.1) * PX; for (let k = 0; k < 8; k++) line([[k * 212, nv(-3.0)], [k * 212, nv(2.2)]], { a: 0.3 }); for (const y of [-2.2, -1.0, 0.4, 1.4]) line([[0, nv(y)], [1700, nv(y)]], { a: 0.35 });
     for (let k = 0; k < 4; k++) rect(-9.15 + k * 4.2 + 0.4, nv(0.9), -9.15 + k * 4.2 + 1.5, nv(0.1), { a: 0.4 });
     const g = c.createLinearGradient(0, nv(-3.1), 0, nv(-1.6)); g.addColorStop(0, 'rgba(25,25,25,.75)'); g.addColorStop(1, 'rgba(25,25,25,0)'); c.fillStyle = g; c.fillRect(0, nv(-3.1), 1700, nv(-1.6) - nv(-3.1)); }
+  // weathering: touched-up panels in a slightly different grey, streaks of dirt run down by the rain and the airflow,
+  // and oil and exhaust grime low down and aft
+  for (let i = 0; i < 70; i++) { const x = R() * BW, y = R() * BH, w = 30 + R() * 140, h = 20 + R() * 90; c.fillStyle = R() < 0.5 ? 'rgba(150,156,162,.10)' : 'rgba(70,76,82,.10)'; c.fillRect(x, y, w, h); c.strokeStyle = 'rgba(40,44,50,.18)'; c.lineWidth = 1; c.strokeRect(x, y, w, h); }
+  for (let i = 0; i < 900; i++) { const x = R() * BW, y = R() * BH, len = 20 + R() * 120, g = c.createLinearGradient(x, y, x + len * 0.25, y + len); g.addColorStop(0, `rgba(45,42,36,${0.05 + R() * 0.08})`); g.addColorStop(1, 'rgba(45,42,36,0)'); c.fillStyle = g; c.fillRect(x, y, 1.5 + R() * 3, len); }
+  for (let i = 0; i < 260; i++) { const x = R() * BW, y = R() * BH, r = 2 + R() * 8; c.fillStyle = `rgba(30,28,24,${0.08 + R() * 0.12})`; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); }
   // the windows: cut out of the paint (the glass is its own mesh)
   c.globalCompositeOperation = 'destination-out'; windowMask(c, '#000'); c.globalCompositeOperation = 'source-over';
   const map = tex(cv); return { map, bump: tex(bv, false) };
@@ -131,7 +136,7 @@ function paintGlassMask() { const [cv, c] = canvas(1024, 1024); c.fillStyle = '#
 function paintWing() {
   const [cv, c] = canvas(WW, WH), [bv, b] = canvas(WW, WH);
   let sd = 5; const R = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
-  c.fillStyle = '#979ea5'; c.fillRect(0, 0, WW, WH); b.fillStyle = '#808080'; b.fillRect(0, 0, WW, WH);
+  c.fillStyle = '#656c73'; c.fillRect(0, 0, WW, WH); b.fillStyle = '#808080'; b.fillRect(0, 0, WW, WH);
   for (let i = 0; i < 700; i++) { const x = R() * WW, y = R() * WH, r = 8 + R() * 45, g = c.createRadialGradient(x, y, 0, x, y, r), d = R() < 0.55 ? '40,44,50' : '205,210,214'; g.addColorStop(0, `rgba(${d},.06)`); g.addColorStop(1, `rgba(${d},0)`); c.fillStyle = g; c.fillRect(x - r, y - r, r * 2, r * 2); }
   const line = (pts, o = {}) => { for (const [x, st, w] of [[c, `rgba(36,40,46,${o.a ?? 0.5})`, o.w || 1.5], [b, '#4a4a4a', 2]]) { x.strokeStyle = st; x.lineWidth = w; x.beginPath(); pts.forEach((p, i) => i ? x.lineTo(...p) : x.moveTo(...p)); x.stroke(); } };
   for (const o of [0, 700]) {
@@ -199,9 +204,12 @@ function paintFloor() {
   c.fillStyle = 'rgba(30,32,34,.6)'; for (const k of [0, W - 6]) c.fillRect(k, 0, 6, H);
   const t = tex(cv, true, 4); return t;
 }
-function paintBlur() { // a turning proprotor: faint streaks, darker at the blades' roots, the painted tips a ring
-  const [cv, c] = canvas(256, 256); c.translate(128, 128);
-  for (let r = 10; r < 128; r += 2) { const a = r < 22 ? 0.0 : r > 118 ? 0.42 : r > 106 ? 0.28 : 0.22 - r / 1000; c.strokeStyle = r > 118 ? `rgba(190,90,60,${a})` : r > 108 && r < 112 ? `rgba(220,220,220,${a})` : `rgba(40,42,44,${a})`; c.lineWidth = 2; c.beginPath(); c.arc(0, 0, r, 0, 7); c.stroke(); }
+function paintBlur() { // a turning proprotor: a faint see-through disc, three smeared blade sweeps, the painted tips a ring
+  const [cv, c] = canvas(512, 512); c.translate(256, 256);
+  for (let r = 40; r < 250; r += 2) { c.strokeStyle = `rgba(150,154,158,${0.07 - r / 9000})`; c.lineWidth = 2.2; c.beginPath(); c.arc(0, 0, r, 0, 7); c.stroke(); }
+  for (let k = 0; k < 3; k++) for (let i = 0; i < 40; i++) { const a0 = k * 2.094 + i * 0.012; // each blade: dark at the leading edge, fading round behind it
+    c.strokeStyle = `rgba(28,30,32,${0.62 * (1 - i / 40) ** 2.2})`; c.lineWidth = 3; c.beginPath(); c.moveTo(Math.cos(a0) * 40, Math.sin(a0) * 40); c.lineTo(Math.cos(a0 + 0.01) * 236, Math.sin(a0 + 0.01) * 236); c.stroke(); }
+  for (let r = 236; r < 254; r += 2) { const a = r > 246 ? 0.22 : 0.14; c.strokeStyle = r > 246 ? `rgba(205,120,80,${a})` : `rgba(225,225,222,${a})`; c.lineWidth = 2; c.beginPath(); c.arc(0, 0, r, 0, 7); c.stroke(); }
   return tex(cv);
 }
 function teamText(team) { // the side lettering, in the place of "MARINES" on the reference
@@ -491,6 +499,6 @@ export function makeV22(team) {
 }
 // pose the moving parts: nacelle angle (deg, 90 = up), rotor turn (rad), how blurred, ramp angle, door 0..1 open
 export function poseV22(m, nacDeg, turn, blurK, rampAng, doorK) {
-  for (let i = 0; i < 2; i++) { m.nacG[i].rotation.x = -(Math.PI / 2) * (1 - nacDeg / 90); m.rotorG[i].rotation.y = (i ? -1 : 1) * turn; m.blurG[i].visible = blurK > 0.02; m.blurG[i].material.opacity = blurK * 0.9; m.rotorG[i].visible = blurK < 0.97; }
+  for (let i = 0; i < 2; i++) { m.nacG[i].rotation.x = -(Math.PI / 2) * (1 - nacDeg / 90); m.rotorG[i].rotation.y = (i ? -1 : 1) * turn; m.blurG[i].visible = blurK > 0.02; m.blurG[i].material.opacity = blurK * 0.9; m.blurG[i].rotation.y = (i ? -1 : 1) * turn * 0.06; /* the sweeps drift round slowly, like a camera catching the blades */ m.rotorG[i].visible = blurK < 0.97; }
   m.rampG.rotation.x = -rampAng; m.doorG.rotation.x = -doorK * 1.45; m.doorG.visible = doorK < 0.99;
 }
