@@ -13,9 +13,9 @@ import { terrainMat, GEO, vegMat } from './world.js';
 import { landColor as landCol, forest, lin } from './landcolor.js';
 import { tileBuildings, solidify, unsolidify, tileStreet, dropStreet, placesNear, layoutPlace, URBAN } from './urban.js';
 import { urbanAttach, updateUrban, streetMesh, disposeUrban } from './urbandraw.js';
-import { realVegInit, addVegCell, dropVegCell, updateRealVeg } from './realveg.js';
+import { realVegInit, addVegCell, dropVegCell, updateRealVeg, BAKED } from './realveg.js';
 import { addBox, removeBox, addCyl, removeCyl } from './collide.js';
-import { WORLD, initWorld, placeAt } from './reach.js';
+import { WORLD, initWorld, placeAt, riverDistW, townEdgeW } from './reach.js';
 import { buildSite, dropSite, paveSites } from './sites.js';
 import { initTraffic, updateTraffic, clearTraffic } from './traffic.js';
 
@@ -57,7 +57,7 @@ function nearTileMesh(t) {
   const colour = (a, b, x, z, h, o) => { const k = (a + b * TN) * 3; o[0] = t.c[k] / 255; o[1] = t.c[k + 1] / 255; o[2] = t.c[k + 2] / 255; if (h > 0.5) paveCol(x, z, o); };
   return patchGeo(t.x0, t.z0, TN - 1, TS, sample, 3, colour);
 }
-export const landStats = { big: 0, mid: 0, near: 0 };
+export const landStats = { big: 0, mid: 0, near: 0, farTrees: 0 };
 const VIEW = { far: 10800, mid: 1900, near: 560 }; // (far: past the fog, so high up no water shows beyond the land)
 let buildBudget = 0;
 function updateLand(px, pz) {
@@ -166,7 +166,7 @@ function growTile(t) {
     if (r() > dens) continue;
     const h = heightAt(x, z); if (!treeOK(x, z, h)) continue;
     const pine = fbm(x * 0.006, z * 0.006, 2) + (h > 70 ? 0.35 : 0) > -0.05, s = 0.7 + r() * 0.8, q = r();
-    const kind = pine ? (q < 0.45 ? 'spruce' : 'pine') : (q < 0.22 ? 'birch' : q < 0.25 ? 'dead' : 'broad');
+    const kind = pine ? (q < 0.7 ? 'spruce' : 'pine') : (q < 0.22 ? 'birch' : q < 0.25 ? 'dead' : 'broad');
     const tr = { x, y: h, z, s, rot: r() * 6.28, pine, kind, tint: r() }; trees.push(tr);
     cyls.push(addCyl({ x, z, r: 0.26 * s + 0.06, y0: h - 1, y1: h + (pine ? 3.2 : 3.6) * s, mat: 'wood', tree: true }));
   }
@@ -228,14 +228,109 @@ function registerLayers() {
     add: t => { const s = streetMesh(t, TILE, placesNear); const rm = roadMesh(t); t.data.draw = [s.ground, s.solid, rm].filter(Boolean); for (const m of t.data.draw) { m.receiveShadow = true; WG.add(m); } if (s.solid) s.solid.castShadow = true; },
     drop: t => { for (const m of t.data.draw || []) { WG.remove(m); m.geometry.dispose(); } t.data.draw = null; } });
 }
+// ---------------------------------------------------------------- the far woods
+// Past the streamed tiles (about 2 km) the woods go on as flat pictures turned to face you: the same baked pictures of
+// the same trees the nearer cards use, planted by the same rules, a little thinner and a little wider to make up for
+// it. They start just where the tiles' own trees stop, so a wood doesn't appear out of bare hillside as you fly at it.
+const FARF = new Map(), FF_STEP = 13;
+let FFMAT = null;
+function ffMats() {
+  if (FFMAT || !BAKED.on) return FFMAT;
+  FFMAT = { near: { value: 1800 } };
+  // one picture standing (turned to face you) and one lying across the crown (the view from above), as on the cards
+  const geo = new THREE.BufferGeometry(), P = [-0.5, 0, 0, 0.5, 0, 0, 0.5, 1, 0, -0.5, 1, 0, -0.5, 0.42, 0.5, 0.5, 0.42, 0.5, 0.5, 0.42, -0.5, -0.5, 0.42, -0.5];
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); geo.setAttribute('normal', new THREE.Float32BufferAttribute(new Array(24).fill(0).map((_, k) => k % 3 === 1 ? 1 : 0), 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 0.5, 0, 0.5, 1, 0, 1, 0.5, 0.5, 1, 0.5, 1, 1, 0.5, 1], 2)); geo.setAttribute('ffFlat', new THREE.Float32BufferAttribute([0, 0, 0, 0, 1, 1, 1, 1], 1));
+  geo.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+  FFMAT.geo = geo; FFMAT.mat = {};
+  for (const sp of ['oak', 'pine', 'spruce']) {
+    const m = new THREE.MeshStandardMaterial({ map: BAKED[sp], alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.92, color: new THREE.Color(1.15, 1.15, 1.15) });
+    m.onBeforeCompile = sh => {
+      sh.uniforms.ffNear = FFMAT.near;
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vFFW; attribute float ffFlat;')
+        .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3( 0.0, 1.0, 0.0 );')
+        .replace('#include <project_vertex>', `vec3 ffC = ( modelMatrix * vec4( instanceMatrix[3].xyz, 1.0 ) ).xyz;
+  vec3 ffR = normalize( vec3( viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0] ) );
+  float ffSx = length( instanceMatrix[0].xyz ), ffSy = length( instanceMatrix[1].xyz );
+  vec3 ffW = ffC + ( ffFlat > 0.5 ? vec3( position.x * ffSx, position.y * ffSy, position.z * ffSx ) : ffR * position.x * ffSx + vec3( 0.0, position.y * ffSy, 0.0 ) );
+  vFFW = ffW; vec4 mvPosition = viewMatrix * vec4( ffW, 1.0 ); gl_Position = projectionMatrix * mvPosition;`);
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vFFW; uniform float ffNear;')
+        .replace('void main() {', 'void main() {\n if ( distance( vFFW.xz, cameraPosition.xz ) < ffNear ) discard;');
+    };
+    m.customProgramCacheKey = () => 'farwood'; FFMAT.mat[sp] = m;
+  }
+  return FFMAT;
+}
+const bil = (x, z) => { const fx = (x - X0) / STEP, fz = (z - Z0) / STEP, i = Math.max(0, Math.min(NX - 2, Math.floor(fx))), j = Math.max(0, Math.min(NZ - 2, Math.floor(fz))), u = fx - i, v = fz - j, k = i + j * NX;
+  return (H[k] * (1 - u) + H[k + 1] * u) * (1 - v) + (H[k + NX] * (1 - u) + H[k + NX + 1] * u) * v; };
+function farWood(i, j) {
+  const F = ffMats(); if (!F) return null;
+  const r = rng(i * 7349 + j * 91573 + 5), lists = { oak: [], pine: [], spruce: [] }, x0 = i * BIGP, z0 = j * BIGP, n = BIGP / FF_STEP;
+  for (let b = 0; b < n; b++) for (let a = 0; a < n; a++) {
+    const x = x0 + (a + r()) * FF_STEP, z = z0 + (b + r()) * FF_STEP, f = forest(x, z), q = r(), s0 = r(), tint = r();
+    const dens = f > 0.27 ? 0.95 : f > 0.2 ? 0.42 : f > 0.12 ? 0.05 : 0;
+    if (q > dens) continue;
+    const h = bil(x, z); if (h < WATER + 1.2) continue;
+    const hx = (bil(x + 32, z) - bil(x - 32, z)) / 64, hz = (bil(x, z + 32) - bil(x, z - 32)) / 64; if (1 / Math.sqrt(1 + hx * hx + hz * hz) < 0.74) continue;
+    if (riverDistW(x, z) < 16 || townEdgeW(x, z) > -30) continue;
+    const pine = fbm(x * 0.006, z * 0.006, 2) + (h > 70 ? 0.35 : 0) > -0.05, k = (q * 7.31) % 1;
+    const sp = pine ? (k < 0.7 ? 'spruce' : 'pine') : 'oak';
+    lists[sp].push([x, h, z, 0.7 + s0 * 0.8, tint]);
+  }
+  const g = new THREE.Group(), o = new THREE.Object3D(), c = new THREE.Color();
+  for (const sp of ['oak', 'pine', 'spruce']) {
+    const L = lists[sp]; if (!L.length) continue;
+    const [w, ht] = BAKED.size[sp], sc = sp === 'pine' ? 0.72 : sp === 'spruce' ? 0.88 : 0.75;
+    const m = new THREE.InstancedMesh(F.geo, F.mat[sp], L.length);
+    L.forEach(([x, y, z, s, t], k) => { o.position.set(x, y - 0.2, z); o.scale.set(w * s * sc * 0.82, ht * s * sc, 1); o.updateMatrix(); m.setMatrixAt(k, o.matrix);
+      c.setRGB(0.86 + t * 0.24, 0.88 + t * 0.2, 0.84 + t * 0.16); m.setColorAt(k, c); });
+    landStats.farTrees += L.length;
+    m.computeBoundingSphere(); m.boundingSphere = new THREE.Sphere(new THREE.Vector3(x0 + BIGP / 2, 60, z0 + BIGP / 2), BIGP * 0.8); m.frustumCulled = true; m.matrixAutoUpdate = false; g.add(m);
+  }
+  return g;
+}
+const FF_FAR = 7000;
+function updateFarWood(px, pz, view) {
+  if (!ffMats()) return;
+  FFMAT.near.value = 1700 * view - 120; // where the tiles' own trees stop (realveg.js FAR)
+  let built = 0; const ri = Math.ceil(FF_FAR / BIGP) + 1, ci = Math.floor(px / BIGP), cj = Math.floor(pz / BIGP);
+  for (let i = ci - ri; i <= ci + ri; i++) for (let j = cj - ri; j <= cj + ri; j++) {
+    if (Math.abs((i + 0.5) * BIGP) > 30400 || Math.abs((j + 0.5) * BIGP) > 30400) continue;
+    const k = (i + 64) * 256 + (j + 64), d = Math.max(0, Math.hypot((i + 0.5) * BIGP - px, (j + 0.5) * BIGP - pz) - BIGP * 0.71);
+    let e = FARF.get(k);
+    if (d < FF_FAR * view) { if (!e && built < 1) { built++; e = { g: farWood(i, j) }; FARF.set(k, e); if (e.g) WG.add(e.g); } if (e?.g) e.g.visible = true; }
+    else if (e) { if (d > FF_FAR * view + 1500) { if (e.g) { WG.remove(e.g); e.g.traverse(m => { if (m.isInstancedMesh) { landStats.farTrees -= m.count; m.dispose(); } }); } FARF.delete(k); } else if (e.g) e.g.visible = false; }
+  }
+  return built > 0;
+}
+
 // ---------------------------------------------------------------- building, updating, freeing
 let water = null;
 export function buildReach(group) {
   WG = group; initWorld(); registerLayers(); urbanAttach(group); realVegInit(group); initTraffic(group); paveSites(WORLD);
   const wg = new THREE.PlaneGeometry(61000, 61000, 1, 1); wg.rotateX(-Math.PI / 2);
-  water = new THREE.Mesh(wg, new THREE.MeshStandardMaterial({ color: 0x3f6a6e, roughness: 0.15, metalness: 0.1, transparent: true, opacity: 0.84 }));
+  water = new THREE.Mesh(wg, waterMat());
   water.position.y = WATER - 0.05; water.receiveShadow = true; group.add(water);
   bigs.clear(); mids.clear(); tileMesh.clear();
+}
+// The sea is one big sheet at sea level under the whole map. From far off (or from high up) the screen can't tell apart
+// depths a few metres apart, so low land near the water used to flicker with stripes of sea showing through it. The
+// sheet now leaves out, past the close-up land, wherever the far land stands clear of the water: a small map of the
+// land's height (the same 32 m grid the far land is drawn from) tells it where.
+function waterMat() {
+  const d = new Uint8Array(NX * NZ);
+  for (let k = 0; k < d.length; k++) d[k] = Math.max(0, Math.min(255, Math.round((H[k] - WATER) * 16 + 128)));
+  const tex = new THREE.DataTexture(d, NX, NZ, THREE.LuminanceFormat, THREE.UnsignedByteType);
+  tex.unpackAlignment = 1; tex.magFilter = tex.minFilter = THREE.LinearFilter; tex.generateMipmaps = false; tex.needsUpdate = true;
+  const m = new THREE.MeshStandardMaterial({ color: 0x3f6a6e, roughness: 0.15, metalness: 0.1, transparent: true, opacity: 0.84 });
+  m.onBeforeCompile = s => {
+    s.uniforms.tLandH = { value: tex }; s.uniforms.landOrg = { value: new THREE.Vector4(X0, Z0, STEP * NX, STEP * NZ) };
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWWP;').replace('#include <fog_vertex>', '#include <fog_vertex>\n vWWP = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vWWP; uniform sampler2D tLandH; uniform vec4 landOrg;')
+      .replace('void main() {', 'void main() {\n if (distance(vWWP.xz, cameraPosition.xz) > 520.0) { vec2 uv = (vWWP.xz - landOrg.xy) / landOrg.zw + 0.5 / vec2(' + NX + '.0, ' + NZ + '.0); if (texture2D(tLandH, uv).r * 255.0 > 128.0 + 0.5 * 16.0) discard; }');
+  };
+  m.customProgramCacheKey = () => 'reachsea';
+  return m;
 }
 // lay out the settlements within sight (one a call, nearest first) so their skylines show from afar
 let layT = 0;
@@ -252,12 +347,12 @@ export function updateReach(px, pz, view = 1, dt = 0.016) {
   const T = THROTTLE; T.t += dt;
   if (T.busy || T.t > 0.2 || Math.hypot(px - T.x, pz - T.z) > 6 || view !== T.v) {
     T.t = 0; T.x = px; T.z = pz; T.v = view;
-    T.busy = updateLand(px, pz) | updateUrban(px, pz, view);
+    T.busy = updateLand(px, pz) | updateUrban(px, pz, view) | updateFarWood(px, pz, view);
   }
   updateTraffic(dt, px, pz);
   return updateRealVeg(px, pz, view, performance.now() / 1000);
 }
-export function disposeReach() { clearTraffic(); disposeUrban(); bigs.clear(); mids.clear(); tileMesh.clear(); WG = null; water = null; BRIDGES = null; }
+export function disposeReach() { clearTraffic(); disposeUrban(); bigs.clear(); mids.clear(); tileMesh.clear(); FARF.clear(); WG = null; water = null; BRIDGES = null; }
 export { forest, placeAt };
 // (a self-check: which level of the land is drawn at a point, or null where nothing is)
 export function _landAt(x, z) {

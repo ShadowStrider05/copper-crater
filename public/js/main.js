@@ -1,4 +1,5 @@
 // Copper Crater: boot, input, camera, HUD, menus and the main loop.
+import { setVegRenderer } from './realveg.js';
 import * as THREE from 'three';
 import { generateAsync, heightAt, MAP, MAPS, MAPID, setMap, rememberMap, opsOnly, campOnly, PLAYX, H, STREAM } from './terrain.js';
 import { loadBytes, saveBytes, floats, saved as mapsSaved } from './mapcache.js';
@@ -64,6 +65,7 @@ const saveLO = () => { try { localStorage.setItem('cc-loadout', JSON.stringify(L
 
 // ---------- renderer
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+setVegRenderer(renderer);
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.autoClear = false;

@@ -287,8 +287,9 @@ function chunked(list, geo, place, size, range, shadow) {
 }
 export function buildVegetation() {
   if (STREAM) return;
-  // Calder Basin uses the realistic trees and bushes (realveg.js); its dead trees and rocks are drawn as on other maps
-  if (HUGE) {
+  // every map uses the realistic trees and bushes (realveg.js): full detail close by, a lighter model further out and
+  // baked pictures of the same trees beyond, so the woods look the same at every distance; dead trees and rocks as before
+  if (true) {
     buildRealVeg(WG, trees, bushes);
     chunked(trees.filter(t => t.kind === 'dead'), GEO.dead(), (t, o, c) => { o.position.set(t.x, t.y - 0.2, t.z); o.rotation.set(0, t.rot, 0); o.scale.setScalar(t.s); c.setRGB(1, 1, 1); }, BIG, 600, true);
     chunked(rocks, GEO.rock(), (t, o, c) => { o.position.set(t.x, t.y - t.s * 0.25, t.z); o.rotation.set(t.rot * 0.3, t.rot, 0); o.scale.setScalar(t.s); c.setRGB(1, 1, 1); }, BIG, 900, true);
@@ -350,7 +351,7 @@ export function updateLOD(px, pz) {
     }
   }
   for (const s of small) { const d = Math.max(0, Math.hypot(s.x - px, s.z - pz) - s.size * 0.71); n += show(s.m, d < s.range * gfx.view); s.m.castShadow = s.shadow && d < 60; }
-  if (HUGE) { n += updateRealVeg(px, pz, gfx.view, performance.now() / 1000); updateCity(px, pz, gfx.view); }
+  n += updateRealVeg(px, pz, gfx.view, performance.now() / 1000); if (HUGE) updateCity(px, pz, gfx.view);
   lodStats.veg = n;
   for (const b of pchunks) b.m.visible = Math.hypot(b.x - px, b.z - pz) < 3200;
 }

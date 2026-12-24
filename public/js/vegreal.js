@@ -203,7 +203,7 @@ export function makeRealVeg(THREE) {
   function cross(b, p, dir, roll, w, h, col, ctr, R) { card(b, p, dir, roll, w, h, col, ctr, R); card(b, p, dir, roll + Math.PI / 2, w, h, col, ctr, R); }
 
   const SEASON = {
-    summer: { leaf: [0x6b8a34, 0x5a7d2c, 0x7f9a3c], bush: [0x5f8a3a, 0x6f9440, 0x547a30], needle: [0x4f6a34, 0x46622e], scale: [0x4d6b58, 0x587560] },
+    summer: { leaf: [0x6b8a34, 0x5a7d2c, 0x7f9a3c], bush: [0x5f8a3a, 0x6f9440, 0x547a30], needle: [0x4f6a34, 0x46622e], scale: [0x4d6b58, 0x587560], spruce: [0x3f6032, 0x37572c, 0x456a36, 0x324e28] },
     autumn: { leaf: [0xc8762a, 0xb4521e, 0xd9a43c, 0x8f4a1c], bush: [0xb8402a, 0xd07a2c, 0x9a3a24], needle: [0x55693a, 0x4d6534], scale: [0x5a6b50, 0x66745a] },
     dry:    { leaf: [0x8f8f45, 0x9c8a40, 0x7c8040], bush: [0x8a8a48, 0x9a8c4c], needle: [0x6a7240, 0x5f6a3c], scale: [0x6c7458, 0x78805e] },
   };
@@ -289,6 +289,46 @@ export function makeRealVeg(THREE) {
     return { ...wrap(wood, leaves), foliage: 'needle', bark: 'pineBark', height: H + 1 };
   }
 
+  // ---------- spruce: ~17 m, a straight trunk and a narrow cone of drooping branches in whorls almost to the ground,
+  // each branch lined with flat sprays of needles that turn up at the tips. The full tree has a spray every 40 cm or so
+  // along every branch; the light one far fewer, bigger sprays on every other whorl.
+  function spruce(seed = 1, season = 'summer', opt = {}) {
+    const r = rng(seed * 91 + 17), S = SEASON[season] || SEASON.summer, light = !!opt.light, wood = new Build(), leaves = new Build();
+    const H = 16 + r() * 3.5, cb = H * (0.06 + r() * 0.06), W0 = H * (0.21 + r() * 0.04); // height, where the crown starts, its half-width at the bottom
+    const barkCol = (t, p) => new C(0.36, 0.3, 0.26).multiplyScalar(0.75 + 0.35 * sstep(0, H, p.y));
+    const trunk = branch(r, new V(), new V((r() - .5) * 0.03, 1, (r() - .5) * 0.03), H, 0.34, 0.06, 12, 0.012, 0.004);
+    tube(wood, trunk, light ? 5 : 8, barkCol, (a, y) => 1 + Math.max(0, 0.5 - y) * 0.5 * Math.pow(Math.max(0, Math.cos(a * 5)), 3));
+    const ctr = new V(0, H * 0.42, 0), R = Math.max(W0, H * 0.55), col = S.spruce || S.needle;
+    const spray = (p, d, w, h) => {
+      // a flat spray lying along the branch (its face up), and a narrower one standing on edge so it shows from the side
+      const c = pick(r, col, 0.14); card(leaves, p, d, Math.PI / 2 + (r() - .5) * 0.5, w * 1.7, h, c, ctr, R);
+      if (!light || r() < 0.5) card(leaves, p, d, (r() - .5) * 0.6, w * 1.0, h * 0.9, c.clone().multiplyScalar(0.88), ctr, R);
+    };
+    const step = light ? 1.2 : 0.65;
+    let wi = 0;
+    for (let y = cb; y < H - 0.5; y += step * (0.85 + r() * 0.3), wi++) {
+      const f = (y - cb) / (H - cb), reach = W0 * Math.pow(1 - f, 0.95) + 0.35, nb = light ? 5 : 5 + Math.floor(r() * 2), ph = r() * 6.28;
+      const b0 = at(trunk, y / H);
+      for (let k = 0; k < nb; k++) {
+        const a = ph + k / nb * 6.28 + (r() - .5) * 0.4, droop = lerp(0.55, 0.05, f) + (r() - .5) * 0.15;
+        const dir = new V(Math.cos(a), -droop, Math.sin(a)).normalize(), len = reach * (0.8 + r() * 0.35);
+        const limb = branch(r, b0.p, dir, len, Math.max(0.02, b0.r * 0.28), 0.25, 4, 0.06, 0.07); // sags, then turns up at the tip
+        if (!light && f < 0.6) tube(wood, limb, 3, barkCol);
+        // sprays along it: bigger near the trunk, tipped upwards at the end
+        const n = Math.max(1, Math.round(len / step));
+        for (let j = 0; j < n; j++) {
+          const t = (j + 0.5) / n, b = at(limb, t), sz = (light ? 2.0 : 1.0) * lerp(1.15, 0.8, t) * (0.85 + r() * 0.3) * lerp(1, 0.7, f);
+          const d = b.d.clone(); d.y += 0.1 + t * 0.25; d.normalize();
+          spray(b.p.clone().addScaledVector(b.d, -sz * 0.35), d, sz * 0.9, sz);
+          if (t > 0.2 && (!light || j % 2)) for (const sg of [(j % 2) * 2 - 1]) { const side = new V().crossVectors(b.d, new V(0, 1, 0)).normalize().multiplyScalar(sg); spray(b.p, d.clone().lerp(side, 0.6).normalize(), sz * 0.75, sz * 0.85); }
+        }
+      }
+    }
+    // the leader at the top
+    for (let k = 0; k < (light ? 2 : 5); k++) { const b = at(trunk, 0.9 + k * 0.02); card(leaves, b.p, new V((r() - .5) * 0.3, 1, (r() - .5) * 0.3).normalize(), k * 1.1, 0.5, 1.2, pick(r, col, 0.1), ctr, R); }
+    return { ...wrap(wood, leaves), foliage: 'needle', bark: 'pineBark', height: H };
+  }
+
   // ---------- leafy bush: ~1.6 m, many arching stems from the ground (hazel / dogwood)
   function bush(seed = 1, season = 'summer', opt = {}) {
     const r = rng(seed * 13 + 5), S = SEASON[season] || SEASON.summer, light = !!opt.light, wood = new Build(), leaves = new Build();
@@ -333,5 +373,5 @@ export function makeRealVeg(THREE) {
     return { ...wrap(wood, leaves), foliage: 'scale', bark: 'oakBark', height: 1.4 };
   }
 
-  return { oak, pine, bush, scrub, textures, seasons: Object.keys(SEASON) };
+  return { oak, pine, spruce, bush, scrub, textures, seasons: Object.keys(SEASON) };
 }

@@ -26,17 +26,77 @@ function cardTex(kind) {
   }
   const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
 }
-function cardGeo(w, h) {
-  const parts = [];
+// three crossed pictures of the tree standing up; with a baked atlas (side view on the left half, the view from above
+// on the right) also one lying flat across the crown, so the trees still look like trees from an aircraft
+function cardGeo(w, h, atlas = false) {
+  const parts = [], uvs = [], u1 = atlas ? 0.5 : 1;
   for (let k = 0; k < 3; k++) {
     const a = k / 3 * Math.PI, c = Math.cos(a) * w / 2, s = Math.sin(a) * w / 2;
-    parts.push([[-c, 0, -s], [c, 0, s], [c, h, s], [-c, h, -s]]);
+    parts.push([[-c, 0, -s], [c, 0, s], [c, h, s], [-c, h, -s]]); uvs.push([0, 0, u1, 0, u1, 1, 0, 1]);
   }
+  if (atlas) { const y = h * 0.42, q = w / 2; parts.push([[-q, y, q], [q, y, q], [q, y, -q], [-q, y, -q]]); uvs.push([0.5, 0.5, 1, 0.5, 1, 1, 0.5, 1]); }
   const p = [], n = [], uv = [], col = [], idx = [];
-  for (const q of parts) { const o = p.length / 3; q.forEach(v => p.push(...v)); for (let k = 0; k < 4; k++) { n.push(0, 1, 0); col.push(1, 1, 1); } uv.push(0, 0, 1, 0, 1, 1, 0, 1); idx.push(o, o + 1, o + 2, o, o + 2, o + 3); }
+  parts.forEach((q, qi) => { const o = p.length / 3; q.forEach(v => p.push(...v)); for (let k = 0; k < 4; k++) { n.push(0, 1, 0); col.push(1, 1, 1); } uv.push(...uvs[qi]); idx.push(o, o + 1, o + 2, o, o + 2, o + 3); });
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   g.setIndex(idx); g.computeBoundingSphere(); g.userData.keep = true; return g;
+}
+// Baked cards: once the renderer exists, each tree's own model is photographed from the side into a picture, and the
+// distant cards (and the far woods) use that picture, so a tree looks the same near and far and nothing switches look
+// as you travel. The picture is taken under flat white light (its own colours), and the cards are lit by the sun like
+// everything else. Its smaller copies keep the same share of solid leaves, so far-off trees don't thin out to nothing.
+export const BAKED = { on: false, size: {} };
+let RND = null; export function setVegRenderer(r) { RND = r; } // the game hands over its renderer; the cards are baked when a map first needs them
+export function bakeTreeCards(renderer) {
+  if (BAKED.on || !renderer) return; models();
+  const W = 512, Hh = 512, sc = new THREE.Scene(), amb = new THREE.AmbientLight(0xffffff, Math.PI); sc.add(amb);
+  const rt = new THREE.WebGLRenderTarget(W, Hh, { depthBuffer: true }); rt.texture.colorSpace = THREE.SRGBColorSpace;
+  const prevRT = renderer.getRenderTarget(), prevCol = new THREE.Color(), prevA = renderer.getClearAlpha(); renderer.getClearColor(prevCol);
+  for (const sp of ['oak', 'pine', 'spruce']) {
+    const g = new THREE.Group(); for (const [geo, mat] of M.full[sp][0]) g.add(new THREE.Mesh(geo, mat));
+    const box = new THREE.Box3().setFromObject(g), r = Math.max(-box.min.x, box.max.x, -box.min.z, box.max.z) * 1.02, top = box.max.y * 1.01;
+    // keep the picture's shape: the card is as wide as the tree, as tall as it is, the picture stretched to fit
+    const cam = new THREE.OrthographicCamera(-r, r, top, 0, -r * 3, r * 3); cam.position.set(0, 0, r * 1.5); cam.lookAt(0, 0, 0); cam.updateMatrixWorld();
+    const camT = new THREE.OrthographicCamera(-r, r, r, -r, 0.1, top * 3); camT.position.set(0, top * 2, 0); camT.up.set(0, 0, -1); camT.lookAt(0, 0, 0); camT.updateMatrixWorld();
+    sc.add(g); renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear();
+    rt.viewport.set(0, 0, 256, 512); renderer.setRenderTarget(rt); renderer.render(sc, cam); // the side, on the left half
+    rt.viewport.set(256, 256, 256, 256); renderer.setRenderTarget(rt); renderer.render(sc, camT); // from above, top right
+    rt.viewport.set(0, 0, W, Hh); sc.remove(g);
+    const px = new Uint8Array(W * Hh * 4); renderer.readRenderTargetPixels(rt, 0, 0, W, Hh, px);
+    const tex = cardFromPixels(px, W, Hh);
+    const mat = new THREE.MeshStandardMaterial({ map: tex, alphaTest: 0.45, side: THREE.DoubleSide, vertexColors: true, roughness: 0.92, color: new THREE.Color(1.15, 1.15, 1.15) });
+    M.card[sp] = [cardGeo(r * 2, top, true), mat]; BAKED.size[sp] = [r * 2, top]; BAKED[sp] = tex;
+  }
+  renderer.setRenderTarget(prevRT); renderer.setClearColor(prevCol, prevA); rt.dispose();
+  BAKED.on = true;
+}
+// the picture with its edges' colour spread into the empty space (so the smaller copies don't fringe dark) and smaller
+// copies made by hand, each keeping as many solid pixels (by share) as the full-size one
+function cardFromPixels(px, W, Hh) {
+  const CUT = 0.45 * 255;
+  for (let k = 3; k < px.length; k += 4) px[k] = px[k] > 20 ? 255 : 0; // leaves that showed at all are solid on the card
+  // spread the colour outwards a few times
+  for (let pass = 0; pass < 8; pass++) { const src = px.slice();
+    for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) { const k = (y * W + x) * 4; if (src[k + 3] > 8) continue; let r = 0, g = 0, b = 0, n = 0;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= W || yy >= Hh) continue; const q = (yy * W + xx) * 4; if (src[q + 3] > 8 || (src[q] | src[q + 1] | src[q + 2])) { r += src[q]; g += src[q + 1]; b += src[q + 2]; n++; } }
+      if (n) { px[k] = r / n; px[k + 1] = g / n; px[k + 2] = b / n; } } }
+  const cover = (a, n) => { let c = 0; for (let k = 3; k < n * 4; k += 4) if (a[k] > CUT) c++; return c / n; };
+  const target = cover(px, W * Hh), mips = [{ data: px, width: W, height: Hh }];
+  let cur = px, w = W, h = Hh;
+  while (w > 1 || h > 1) {
+    const nw = Math.max(1, w >> 1), nh = Math.max(1, h >> 1), out = new Uint8Array(nw * nh * 4), sx = w / nw, sy = h / nh;
+    for (let y = 0; y < nh; y++) for (let x = 0; x < nw; x++) { let r = 0, g = 0, b = 0, a = 0, n = 0;
+      for (let yy = 0; yy < sy; yy++) for (let xx = 0; xx < sx; xx++) { const q = ((y * sy + yy) * w + x * sx + xx) * 4; r += cur[q]; g += cur[q + 1]; b += cur[q + 2]; a += cur[q + 3]; n++; }
+      const k = (y * nw + x) * 4; out[k] = r / n; out[k + 1] = g / n; out[k + 2] = b / n; out[k + 3] = a / n; }
+    // scale the alpha so the same share of pixels stays solid
+    let lo = 0.5, hi = 8; const tmp = new Uint8Array(out.length);
+    for (let it = 0; it < 14; it++) { const m = (lo + hi) / 2; for (let k = 3; k < out.length; k += 4) tmp[k] = Math.min(255, out[k] * m); if (cover(tmp, nw * nh) < target) lo = m; else hi = m; }
+    for (let k = 3; k < out.length; k += 4) out[k] = Math.min(255, out[k] * hi);
+    mips.push({ data: out, width: nw, height: nh }); cur = out; w = nw; h = nh;
+  }
+  const t = new THREE.DataTexture(px, W, Hh, THREE.RGBAFormat, THREE.UnsignedByteType);
+  t.mipmaps = mips; t.colorSpace = THREE.SRGBColorSpace; t.flipY = false; t.generateMipmaps = false;
+  t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.anisotropy = 4; t.needsUpdate = true; return t;
 }
 // the models are made once and kept for every map built afterwards
 function models() {
@@ -51,19 +111,19 @@ function models() {
   const mk = (fn, seed, light) => { const t = V[fn](seed, 'summer', { light }); t.wood.userData.keep = t.leaves.userData.keep = true; return [[t.wood, MATS[t.bark]], [t.leaves, (light ? FAR : MATS)[t.foliage]]]; };
   const card = k => [cardGeo(k === 'oak' ? 10 : 7.6, k === 'oak' ? 10.5 : 15.2), new THREE.MeshStandardMaterial({ map: cardTex(k), alphaTest: 0.5, side: THREE.DoubleSide, vertexColors: true, roughness: 0.95 })];
   M = {
-    full: { oak: [mk('oak', 1, false), mk('oak', 2, false)], pine: [mk('pine', 1, false), mk('pine', 2, false)] },
-    light: { oak: [mk('oak', 1, true), mk('oak', 2, true)], pine: [mk('pine', 1, true), mk('pine', 2, true)], bush: [mk('bush', 1, true)], scrub: [mk('scrub', 1, true)] },
-    card: { oak: card('oak'), pine: card('pine') },
+    full: { oak: [mk('oak', 1, false), mk('oak', 2, false)], pine: [mk('pine', 1, false), mk('pine', 2, false)], spruce: [mk('spruce', 1, false), mk('spruce', 2, false)] },
+    light: { oak: [mk('oak', 1, true), mk('oak', 2, true)], pine: [mk('pine', 1, true), mk('pine', 2, true)], spruce: [mk('spruce', 1, true), mk('spruce', 2, true)], bush: [mk('bush', 1, true)], scrub: [mk('scrub', 1, true)] },
+    card: { oak: card('oak'), pine: card('pine'), spruce: card('pine') },
   };
   return M;
 }
 
 const BIGC = 480, SUB = 160, o3 = new THREE.Object3D(), c3 = new THREE.Color(), ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 let WG = null, cells = [], fullSet = new Set(), full = null, lastFull = { x: 1e9, z: 1e9, t: 0 };
-const spOf = t => (t.kind === 'pine' || t.kind === 'spruce' || (!t.kind && t.pine)) ? 'pine' : 'oak';
+const spOf = t => t.kind === 'spruce' ? 'spruce' : (t.kind === 'pine' || (!t.kind && t.pine)) ? 'pine' : 'oak';
 const varOf = t => ((t.x * 7.3 + t.z * 3.1) | 0) & 1;
 function place(t, sp, o, c) {
-  const s = t.s * (sp === 'pine' ? 0.72 : sp === 'oak' ? 0.75 : 0.8);
+  const s = t.s * (sp === 'pine' ? 0.72 : sp === 'spruce' ? 0.88 : sp === 'oak' ? 0.75 : 0.8);
   o.position.set(t.x, t.y - 0.2, t.z); o.rotation.set(0, t.rot, 0); o.scale.set(s, s * (0.92 + t.tint * 0.16), s); o.updateMatrix();
   c.setRGB(0.86 + t.tint * 0.24, 0.88 + t.tint * 0.2, 0.84 + t.tint * 0.16);
 }
@@ -81,11 +141,11 @@ function bucket(list, size) {
 }
 function cardsFor(items) {
   const out = [];
-  for (const sp of ['oak', 'pine']) { const l = items.filter(t => spOf(t) === sp); if (l.length) out.push(inst(M.card[sp][0], M.card[sp][1], l, sp, false)); }
+  for (const sp of ['oak', 'pine', 'spruce']) { const l = items.filter(t => spOf(t) === sp); if (l.length) out.push(inst(M.card[sp][0], M.card[sp][1], l, sp, false)); }
   return out;
 }
 export function buildRealVeg(group, trees, bushes) {
-  WG = group; models(); cells = []; fullSet = new Set(); lastFull = { x: 1e9, z: 1e9, t: 0 };
+  WG = group; models(); bakeTreeCards(RND); cells = []; fullSet = new Set(); lastFull = { x: 1e9, z: 1e9, t: 0 };
   const all = [...trees.filter(t => t.kind !== 'dead'), ...bushes.map(b => (b.bush = true, b))];
   for (const c of bucket(all, BIGC)) {
     const tr = c.items.filter(t => !t.bush);
@@ -95,12 +155,12 @@ export function buildRealVeg(group, trees, bushes) {
   }
   // the close-up set: one batch per model, refilled as you move
   full = [];
-  for (const sp of ['oak', 'pine']) M.full[sp].forEach((parts, v) => { for (const [g, mat] of parts) { const m = new THREE.InstancedMesh(g, mat, 400); m.count = 0; m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; m.matrixAutoUpdate = false; WG.add(m); full.push({ sp, v, m }); } });
+  for (const sp of ['oak', 'pine', 'spruce']) M.full[sp].forEach((parts, v) => { for (const [g, mat] of parts) { const m = new THREE.InstancedMesh(g, mat, 400); m.count = 0; m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; m.matrixAutoUpdate = false; WG.add(m); full.push({ sp, v, m }); } });
 }
 // the lighter models for one cell; each tree remembers where it is so it can be hidden while it's drawn in full
 function buildLight(s) {
   const out = [];
-  for (const sp of ['oak', 'pine']) for (let v = 0; v < 2; v++) {
+  for (const sp of ['oak', 'pine', 'spruce']) for (let v = 0; v < 2; v++) {
     const l = s.trees.filter(t => spOf(t) === sp && varOf(t) === v); if (!l.length) continue;
     for (const [g, mat] of M.light[sp][v]) { const m = inst(g, mat, l, sp, true); out.push(m); l.forEach((t, i) => { (t.li ||= []).push([m, i]); }); }
   }
@@ -118,8 +178,8 @@ function buildBush(s) {
 // the campaign map streams its trees in: one cell a tile, added and freed with the tile
 export function realVegInit(group) {
   if (WG === group && full) return;
-  WG = group; models(); cells = []; fullSet = new Set(); lastFull = { x: 1e9, z: 1e9, t: 0 }; full = [];
-  for (const sp of ['oak', 'pine']) M.full[sp].forEach((parts, v) => { for (const [g, mat] of parts) { const m = new THREE.InstancedMesh(g, mat, 400); m.count = 0; m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; m.matrixAutoUpdate = false; WG.add(m); full.push({ sp, v, m }); } });
+  WG = group; models(); bakeTreeCards(RND); cells = []; fullSet = new Set(); lastFull = { x: 1e9, z: 1e9, t: 0 }; full = [];
+  for (const sp of ['oak', 'pine', 'spruce']) M.full[sp].forEach((parts, v) => { for (const [g, mat] of parts) { const m = new THREE.InstancedMesh(g, mat, 400); m.count = 0; m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; m.matrixAutoUpdate = false; WG.add(m); full.push({ sp, v, m }); } });
 }
 export function addVegCell(x, z, trees, bushes) {
   const tr = trees.filter(t => t.kind !== 'dead');
@@ -134,7 +194,7 @@ export function dropVegCell(cell) {
 export const vegStats = { n: 0, full: 0 };
 export function updateRealVeg(px, pz, view = 1, now = 0) {
   if (!WG) return 0;
-  const HI = 170 * view, FAR = 1700 * view, BUSH = 120 * view, FULL = 40;
+  const HI = 120 * view, FAR = 1700 * view, BUSH = 120 * view, FULL = 40;
   let n = 0, build = 3;
   for (const c of cells) {
     const d = Math.max(0, Math.hypot(c.x - px, c.z - pz) - BIGC * 0.71), near = d < HI;
@@ -174,3 +234,4 @@ export function updateRealVeg(px, pz, view = 1, now = 0) {
   return vegStats.n;
 }
 export function disposeRealVeg() { cells = []; full = null; fullSet = new Set(); WG = null; }
+export const _vegM = () => M; // (a self-check: the models and cards)
