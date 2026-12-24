@@ -264,13 +264,13 @@ const hidden = [];
 // far, then what's closer on top with the usual one.
 export function renderWorld(renderer, scene, camera, me) {
   const agl = camera.position.y - Math.max(heightAt(camera.position.x, camera.position.z), WATER);
-  if (agl < 25 || camera.far < 1000) { drawWorld(renderer, scene, camera, me); return; }
+  if (agl < 25 || camera.far < 1000) { drawWorld(renderer, scene, camera, me); return false; }
   const n0 = camera.near, f0 = camera.far, n1 = Math.min(40, Math.max(1.5, agl * 0.05)), au = renderer.shadowMap.autoUpdate;
   camera.near = n1; camera.updateProjectionMatrix(); drawWorld(renderer, scene, camera, me);
   // second pass for what's close: the sky (drawn at the far plane) and the background stay as the first pass left them
   renderer.clearDepth(); renderer.shadowMap.autoUpdate = false; const sv = sky.visible, bg = scene.background; sky.visible = false; scene.background = null;
   camera.near = n0; camera.far = n1 * 1.05 + 0.5; camera.updateProjectionMatrix(); drawWorld(renderer, scene, camera, me);
-  sky.visible = sv; scene.background = bg; renderer.shadowMap.autoUpdate = au; camera.far = f0; camera.updateProjectionMatrix();
+  sky.visible = sv; scene.background = bg; renderer.shadowMap.autoUpdate = au; camera.far = f0; camera.updateProjectionMatrix(); return true;
 }
 function drawWorld(renderer, scene, camera, me) {
   if (!(VIEW.pod && VIEW.ir && me?.jet && me.alive)) { renderer.render(scene, camera); return; }

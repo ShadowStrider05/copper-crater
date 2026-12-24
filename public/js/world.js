@@ -38,6 +38,26 @@ const skyMat = new THREE.ShaderMaterial({
     }`,
 });
 export const sky = new THREE.Mesh(new THREE.SphereGeometry(5200, 32, 16), skyMat);
+// light from the whole sky (image-based lighting): a small copy of the sky, with the ground's colour below the horizon,
+// blurred into the lighting every shiny or matte surface picks up. It takes the place of most of the flat fill light.
+const envMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false,
+  uniforms: { top: { value: SKY_TOP }, hor: { value: SKY_HOR }, sunDir: { value: SUN_DIR }, ground: { value: C(0x4a4232) } },
+  vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+  fragmentShader: `uniform vec3 top; uniform vec3 hor; uniform vec3 sunDir; uniform vec3 ground; varying vec3 vDir;
+    void main(){ float h = vDir.y; vec3 c = mix(hor, top, pow(max(h, 0.), 0.55));
+      c = mix(c, ground, smoothstep(0.0, -0.12, h));
+      float s = max(dot(vDir, sunDir), 0.); c += vec3(1.,.93,.78) * (pow(s, 60.) * 3. + pow(s, 6.) * 0.3) * step(0., h);
+      gl_FragColor = vec4(c, 1.); }`,
+});
+let envRT = null;
+export function buildEnvironment(renderer, on = true) {
+  envRT?.dispose(); envRT = null; scene.environment = null; hemi.intensity = 1.25;
+  if (!on) return;
+  const es = new THREE.Scene(); es.add(new THREE.Mesh(new THREE.SphereGeometry(10, 32, 16), envMat));
+  const pm = new THREE.PMREMGenerator(renderer); envRT = pm.fromScene(es, 0.02, 0.1, 50); pm.dispose();
+  scene.environment = envRT.texture; hemi.intensity = 0.55;
+}
 sky.frustumCulled = false; sky.renderOrder = -1; scene.add(sky);
 
 // ---------- terrain colours
