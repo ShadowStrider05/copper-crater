@@ -1,5 +1,6 @@
 // The map (M): the whole valley, you, your teammates, your vehicle, the objectives,
 // and enemies only while someone on your side can see them.
+import { drawWar } from './campaign.js';
 import { heightAt, roadDist, PLAYX, PLAYZ, WATER, MAP, paved, STREAM, gridHeight } from './terrain.js';
 import { WORLD } from './reach.js';
 import { BUILDINGS } from './basin.js';
@@ -230,6 +231,7 @@ export function drawMap(g, me, game, view, extra = {}) {
     }
   }
   if (game.mode === 'ops' && view) drawOps(g, me, view, col, { ...extra, tc });
+  if (game.mode === 'camp' && game.war?.on) drawWar(g, me, tc, label);
   // airfields, and your side's jets (enemy jets show while someone has eyes on them: within 4 km of one of yours)
   for (const f of FIELDS) { const [a, c] = tc((f.x0 + f.x1) / 2, f.z), [a0] = tc(f.x0, f.z), [a1] = tc(f.x1, f.z); g.strokeStyle = f.team ? TEAMS[f.team].css : '#ddd'; g.lineWidth = 3; g.beginPath(); g.moveTo(a0, c); g.lineTo(a1, c); g.stroke(); label(g, `✈ ${f.name}`, a, c + 5, f.team === team ? col : '#fff'); }
   for (const j of jets) if (j.alive && (j.team === team || (!j.onGround && jets.some(q => q.team === team && q.alive && Math.hypot(q.x - j.x, q.z - j.z) < 4000)) || Math.hypot(me.p.x - j.x, me.p.z - j.z) < 2500)) {

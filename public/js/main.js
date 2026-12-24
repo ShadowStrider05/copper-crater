@@ -303,7 +303,7 @@ const setDestr = on => { SOPT.on = on !== false; };
 $('goCamp').onclick = () => {
   if (MAPID !== 'reach') { loadMap('reach', () => $('goCamp').onclick()); return; }
   netOff(); setDestr(S.destr); applyLoadout(); startCamp(); started = true; equip(ME); hudMode(); resume();
-  msg(`Campaign · ${MAP.name} · Fort Albion. Explore: the war itself is still being built`, 5);
+  msg(GAME.msg || `Campaign · ${MAP.name} · Fort Albion. Your war map is on M`, 6);
 };
 $('goRange').onclick = () => { netOff(); setDestr(S.destr); applyLoadout(); startRange(); started = true; equip(ME); hudMode(); resume(); msg(`${MAP.name} · firing range`, 2.5); };
 $('goTdm').onclick = () => {

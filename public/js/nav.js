@@ -23,7 +23,17 @@ export function buildNav() {
   COARSE = coarseFor(); FINE = null;
   const need = Math.max(COARSE.w * COARSE.h, 900 * 900);
   if (need > MAXN) { MAXN = need; g = new Float32Array(MAXN); from = new Int32Array(MAXN); seen = new Uint32Array(MAXN); shut = new Uint32Array(MAXN); heap = new Int32Array(MAXN); hf = new Float32Array(MAXN); ban = new Uint32Array(MAXN); }
-  const G = COARSE;
+  fillCoarse(COARSE, boxes);
+}
+// the campaign map (60 km) is too big for one grid: there the coarse grid covers a window round the fighting
+// (about 2.8 km across, 6 m cells) and is made again when the fighting moves on
+export function navWindow(cx, cz, half = 1400, cs = 6) {
+  const n = Math.ceil(half * 2 / cs), x0 = Math.round(cx - half), z0 = Math.round(cz - half);
+  COARSE = makeGrid(x0, z0, n, n, cs); COARSE.win = { cx, cz, half };
+  fillCoarse(COARSE, boxes.filter(b => b.x1 > x0 && b.x0 < x0 + n * cs && b.z1 > z0 && b.z0 < z0 + n * cs));
+}
+export const navWindowAt = () => COARSE.win || null;
+function fillCoarse(G, boxes) {
   for (let j = 0; j < G.h; j++) for (let i = 0; i < G.w; i++) G.cost[i + j * G.w] = terrainCost(G.x0 + (i + 0.5) * G.cs, G.z0 + (j + 0.5) * G.cs);
   // big things (buildings, rocks, tanks) block coarse cells whose centre they cover
   for (const b of boxes) { const deck = b.y1 - b.y0 <= 0.5 && !b.noClimb; if (!deck && (b.y1 - b.y0 < 1.4 || b.x1 - b.x0 < 3 && b.z1 - b.z0 < 3)) continue; rasterBox(G, b, 0); }

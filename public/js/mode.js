@@ -18,6 +18,7 @@ import { learnStart, learnKill, learnEnd, tacticResult, roleMix } from './learn.
 import { startOps, clearOps, updateOps, opsHelpers, opsGoal, opsSpawnOptions, opsBotSpawn, refreshCommanders, setCommander, opsTeamLives, placeName, hitObject, blastObjects, opsState, opsHQ, clearClientOps, DIFFS } from './ops.js';
 import { updateCrates } from './vehicles.js';
 import { setupJets, clearJets, botPilot, jetFor, enterJet, jcfg, jets } from './aircraft.js';
+import { startWar, stopWar, updateWar, warRespawn } from './campaign.js';
 
 export const GAME = { mode: 'range', state: 'play', score: { A: 0, B: 0 }, limit: 40, time: 600, feed: [], deathInfo: null, respawnT: 0, msg: null, teamSize: 8, front: null, clock: 0 };
 let player = null;
@@ -82,6 +83,7 @@ const yawTo = (x, z, tx, tz) => Math.atan2(-(tx - x), -(tz - z));
 function zoneCenter() { const z = zoneOf(); return { x: (z.x0 + z.x1) / 2, z: (z.z0 + z.z1) / 2 }; }
 
 function resetWorld() {
+  stopWar(); GAME.war = null;
   resetStructs(); // every building as new
   clearJets(); clearVehicles(); clearBodies(); clearVnav();
   for (const n of nades.splice(0)) n.m.parent?.remove(n.m);
@@ -113,6 +115,7 @@ function spawnAI(a, x, z, yaw) { if (a.remote) { spawnActor(a, x, z, yaw); retur
 export function startCamp() {
   resetWorld(); GAME.mode = 'camp'; GAME.state = 'play'; GAME.clock = 0; player.team = 'A'; player.lives = Infinity;
   respawnAt(SPAWN.x, SPAWN.z, SPAWN.yaw);
+  if (!NETF.client) startWar(player, GAME);
   if (!NETF.client) for (let k = 0; k < 3; k++) { const s = vehicleSpot(SPAWN.x + 14 + k * 6, SPAWN.z + 14, 20, k === 2 ? 4.2 : 3); spawnVehicle('A', s.x, s.z, SPAWN.yaw, k === 2 ? 'truck' : 'ranger'); }
 }
 // ---------------- range
@@ -380,6 +383,7 @@ export function respawnPlayer(opt) {
     const s = freeSpot(o, 8), q = GAME.front.points[GAME.front.active] || o;
     respawnAt(s.x, s.z, yawTo(s.x, s.z, q.x, q.z)); player.lives--; return true;
   }
+  if (GAME.mode === 'camp') { const s = warRespawn(player); if (s) { respawnAt(s.x, s.z, Math.random() * 6.28); return true; } }
   respawnAt(SPAWN.x, SPAWN.z, SPAWN.yaw); return true;
 }
 
@@ -388,6 +392,7 @@ export function updateMode(dt) {
   replaceVehicles(dt); updateCrates(dt);
   for (const f of GAME.feed) f.t -= dt;
   while (GAME.feed.length && GAME.feed[GAME.feed.length - 1].t <= 0) GAME.feed.pop();
+  if (GAME.mode === 'camp') updateWar(dt);
   if (GAME.mode === 'range' || GAME.mode === 'camp') { if (!player.alive && (GAME.respawnT -= dt) <= 0) respawnPlayer(); return; }
   if (GAME.state !== 'play') return;
   GAME.clock += dt;
