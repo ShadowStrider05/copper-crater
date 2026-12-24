@@ -318,6 +318,7 @@ export const hasEcm = j => j.st.includes('ecm');
 // the cannon while the trigger is held (F-35A: 55 rounds a second, every 4th explosive; A-10C: 65, every 3rd)
 function gunStep(j, dt, trigger) {
   const on = trigger && j.gun > 0 && j.alive;
+  j.gunF = jetFrame; // the trigger was looked at this frame (see updateJets: a trigger nobody looks at is let go)
   j.gunT = on ? j.gunT - dt : Math.max(0, j.gunT - dt);
   if (on !== j.firing) { j.firing = on; }
   if (!on) return 0;
@@ -648,9 +649,9 @@ export function groundHit(o, d, max = 14000) {
 }
 
 // ------------------------------------------------------------------ the frame
-let respawnT = new Map();
+let respawnT = new Map(), jetFrame = 0;
 export function updateJets(dt) {
-  const me = jcfg.me(), client = NETF.client, L = listenerPos();
+  const me = jcfg.me(), client = NETF.client, L = listenerPos(); jetFrame++;
   for (const j of [...jets]) {
     if (!j.alive) {
       j.deadT += dt;
@@ -677,6 +678,9 @@ export function updateJets(dt) {
     if (!client) { if (!j.spec.tilt) lockStep(j, dt); else if (j.rearmT <= 0 && (j.gun < j.spec.gun || j.flares < j.spec.flares || j.chaff < j.spec.chaff) && canRearm(j)) { startRearm(j, 'troops'); if (j.pilot?.isPlayer) jcfg.msg?.('On your airfield: rearming the guns, flares and chaff (10 s)', 2); } if (j.rearmT > 0 && (j.rearmT -= dt) <= 0) finishRearm(j); }
     else if (mine && !j.spec.tilt) lockStep(j, dt);
     place(j); poseCrew(j); if (j.spec.tilt) { if (!sim) j.turn += j.rpm * (j.nac > 45 ? 41.6 : 34.9) * dt; poseTilt(j, dt); }
+    // a gun counts as firing only while someone is holding its trigger: a bot pilot that turns away from a fight
+    // (its target shot down, a missile to dodge, heading home) stops calling the gun, and the cannon sound used to loop on
+    if (j.firing && jetFrame - (j.gunF ?? -9) > 2) j.firing = false;
     // engine and cannon sound
     const d = Math.hypot(L.x - j.x, L.y - j.y, L.z - j.z);
     if (j.voice && !j.voice.real && hasSound('a10_engine')) { j.voice.stop(); j.voice = null; } // its recordings have just loaded

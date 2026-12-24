@@ -804,16 +804,28 @@ export function ospreyVoice() {
     stop() { if (dead) return; dead = true; const t = ctx.currentTime; g.gain.setTargetAtTime(0, t, 0.5); setTimeout(() => { for (const o of [hs, am, t1, t2, gb, rs, ...rot.map(r => r.src)]) try { o.stop(); } catch {} }, 3000); },
   });
 }
+// a looping gun sound plays only while the game keeps saying the trigger is held (it says so every frame): if those
+// calls stop (the aircraft is gone, the game is paused, anything at all), the gun is let go within half a second,
+// so a burst can never be left looping
+const guns = new Set(); let gunTick = null;
+function watchGun(v) {
+  guns.add(v);
+  if (!gunTick) gunTick = setInterval(() => { const now = performance.now(); for (const g of guns) { if (g.dead()) { guns.delete(g); continue; } if (g.on() && now - g.seen > 450) g.release(); } }, 150);
+}
 // the A-10's GAU-8: a recorded burst, looped while the trigger is held, then the burst's own end.
 // From your own cockpit you hear the close recording; anyone else hears the strafing run, dulled by distance.
 function gau8Voice() {
   const air = ctx.createBiquadFilter(); air.type = 'lowpass'; air.frequency.value = 18000; air.Q.value = 0.5;
   const lg = ctx.createGain(); lg.gain.value = 0; lg.connect(air);
   const pan = panned(air); const send = ctx.createGain(); send.gain.value = 0.3; air.connect(send); send.connect(echoIn);
-  let src = null, k = null, fb = null, dead = false;
-  return safe({
+  let src = null, k = null, fb = null, dead = false, lastV = 1, lastAt = null, lastNear = false;
+  const me = safe({
     set(on, vol, at, near) {
       if (dead) return; const t = ctx.currentTime;
+      seen.seen = performance.now();
+      // letting go of the trigger may come without a level or a place: the burst's end keeps the last ones
+      if (Number.isFinite(vol)) lastV = vol; else vol = lastV;
+      if (at) { lastAt = at; lastNear = !!near; } else { at = lastAt; near = lastNear; }
       // the recordings haven't loaded yet: the made-up cannon stands in
       if (on && !src && !one('a10_gun')) fb = fb || cannonVoice();
       if (fb) { fb.set(on, vol, at); if (!on) { fb.stop(); fb = null; } return; }
@@ -835,6 +847,9 @@ function gau8Voice() {
     },
     stop() { if (dead) return; dead = true; if (fb) fb.stop(); lg.gain.setTargetAtTime(0, ctx.currentTime, 0.05); if (src) try { src.stop(ctx.currentTime + 0.3); } catch {} },
   });
+  const seen = { seen: performance.now(), dead: () => dead, on: () => !!src || !!fb, release: () => me.set(false) };
+  watchGun(seen);
+  return me;
 }
 // a rotary cannon: a 55 Hz buzz-saw with a crackle on top
 export function cannonVoice(kind) {
@@ -847,16 +862,20 @@ export function cannonVoice(kind) {
   n.connect(nf); nf.connect(am); am.connect(g);
   const pan = panned(g); const send = ctx.createGain(); send.gain.value = 0.35; g.connect(send); send.connect(echoIn);
   o.start(); n.start(); lfo.start();
-  let dead = false;
-  return safe({
+  let dead = false, firing = false;
+  const me = safe({
     set(on, vol, at) {
       if (dead) return; const t = ctx.currentTime, b = one('cannon_shot');
+      seen.seen = performance.now(); firing = !!on; if (!Number.isFinite(vol)) vol = 0;
       g.gain.setTargetAtTime(on ? (b ? 0.12 : 0.35) * vol : 0, t, on ? 0.01 : 0.05); placePan(pan, at, t);
       if (on && b) { if (!this.next || this.next < t) this.next = t; while (this.next < t + 0.12) { play(this.next, b, 0.55 * vol, pan || master, { rate: 0.95 + Math.random() * 0.12, echo: 0.25, room: 0.15 }); this.next += 1 / 16; } }
       else this.next = 0;
     },
     stop() { if (dead) return; dead = true; g.gain.setTargetAtTime(0, ctx.currentTime, 0.05); setTimeout(() => { for (const x of [o, n, lfo]) try { x.stop(); } catch {} }, 600); },
   });
+  const seen = { seen: performance.now(), dead: () => dead, on: () => firing, release: () => me.set(false, 0) };
+  watchGun(seen);
+  return me;
 }
 export const listenerPos = () => LIS;
 export const hasSound = k => !!one(k);
