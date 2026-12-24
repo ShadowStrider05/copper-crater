@@ -440,6 +440,42 @@ export function raiseRoads() {
     }
   }
 }
+// Calder Basin: even out every country road so a 4x4 can drive it. Each road is given a smooth profile with no stretch
+// steeper than about 1 in 8, and the ground under it is laid flat across, blending back into the hillside beside it.
+// skip(x, z) says where the ground must stay as it is (town streets, bridges, airfields, next to buildings).
+export function gradeRoads(skip, maxG = 0.12) {
+  // twice over: where two roads meet or run close, the second pass evens out what the first left
+  for (let pass = 0; pass < 2; pass++) gradeOnce(skip, maxG);
+}
+function gradeOnce(skip, maxG) {
+  const ds = 5;
+  for (const r of roads) {
+    if (r.bridge || r.city) continue;
+    const L = Math.hypot(r.bx - r.ax, r.bz - r.az); if (L < 1) continue;
+    const n = Math.ceil(L / ds), d = L / n, ux = (r.bx - r.ax) / L, uz = (r.bz - r.az) / L;
+    const raw = [], px = [], pz = [];
+    for (let k = 0; k <= n; k++) { px.push(r.ax + ux * d * k); pz.push(r.az + uz * d * k); raw.push(heightAt(px[k], pz[k])); }
+    // smooth (ends stay where they are, so joined roads still meet), then limit the grade both ways
+    const p = raw.map((h, k) => { if (k === 0 || k === n) return h; let s = 0, c = 0; for (let q = Math.max(0, k - 4); q <= Math.min(n, k + 4); q++) { s += raw[q]; c++; } return s / c; });
+    for (let k = 1; k <= n; k++) p[k] = Math.min(p[k - 1] + maxG * d, Math.max(p[k - 1] - maxG * d, p[k]));
+    for (let k = n - 1; k >= 0; k--) p[k] = Math.min(p[k + 1] + maxG * d, Math.max(p[k + 1] - maxG * d, p[k]));
+    for (let k = 0; k <= n; k++) if (p[k] < WATER + 1.2 && raw[k] >= WATER + 1.2) p[k] = WATER + 1.2;
+    // each ground point near the road takes the height of the nearest point on the road's profile
+    const best = new Map(), flat = r.w + 6, pad = flat + 9 + 40;
+    const i0 = Math.max(0, Math.floor((Math.min(r.ax, r.bx) - pad - X0) / STEP)), i1 = Math.min(NX - 1, Math.ceil((Math.max(r.ax, r.bx) + pad - X0) / STEP));
+    const j0 = Math.max(0, Math.floor((Math.min(r.az, r.bz) - pad - Z0) / STEP)), j1 = Math.min(NZ - 1, Math.ceil((Math.max(r.az, r.bz) + pad - Z0) / STEP));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const x = X0 + i * STEP, z = Z0 + j * STEP, t = Math.max(0, Math.min(L, (x - r.ax) * ux + (z - r.az) * uz));
+      const dist = Math.hypot(x - r.ax - ux * t, z - r.az - uz * t), k = Math.round(t / d), cur = H[i + j * NX];
+      const target = p[k], delta = Math.abs(cur - target), fall = 9 + Math.min(40, delta * 2.2);
+      if (dist > flat + fall) continue;
+      const wt = dist <= flat ? 1 : 0.5 + 0.5 * Math.cos(Math.PI * (dist - flat) / fall);
+      if (wt <= 0.001 || skip(x, z)) continue;
+      const key = i + j * NX, o = best.get(key); if (!o || dist < o.dist) best.set(key, { dist, wt, target });
+    }
+    for (const [key, o] of best) H[key] = H[key] * (1 - o.wt) + o.target * o.wt;
+  }
+}
 export function surfaceAt(x, z) {
   const h = heightAt(x, z);
   if (h < WATER + 0.05) return 'water';

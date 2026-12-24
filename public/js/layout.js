@@ -1,9 +1,9 @@
 // Map layout: settlements at each objective, scattered farms, roads, forests, hedgerows, the firing range. Pure JS.
-import { heightAt, normalAt, fbm, rng, riverDist, riverZ, inCrater, onLane, RANGE, CRATER, PLAYX, PLAYZ, WATER, SITES, roads, roadDist, MAPID, inSea, VALLEYS, CHANNELS, SPLIT, seaX, AIRSTRIP, BIG, HUGE, raiseRoads, FIELDS, nearField, townEdge, paved, PAVE, STREAM } from './terrain.js';
+import { heightAt, normalAt, fbm, rng, riverDist, riverZ, inCrater, onLane, RANGE, CRATER, PLAYX, PLAYZ, WATER, SITES, roads, roadDist, MAPID, inSea, VALLEYS, CHANNELS, SPLIT, seaX, AIRSTRIP, BIG, HUGE, raiseRoads, gradeRoads, H, X0, Z0, STEP, NX, NZ, FIELDS, nearField, townEdge, paved, PAVE, STREAM } from './terrain.js';
 import { WORLD, initWorld } from './reach.js';
-import { addBox, addCyl } from './collide.js';
+import { addBox, addCyl, removeBox, removeCyl, near as nearCol, nearLine, boxes, cyls } from './collide.js';
 import { buildCity, CITY } from './basin.js';
-import { bldBegin, bldEnd, bldProp, bldOpen, clearStructs } from './structs.js';
+import { bldBegin, bldEnd, bldProp, bldOpen, clearStructs, bldTrim } from './structs.js';
 
 export const SPAWN = { x: RANGE.x0 + 12, z: RANGE.z, yaw: -Math.PI / 2 };
 export const trees = [], bushes = [], rocks = [], props = [], targets = [], signs = [];
@@ -72,8 +72,19 @@ export function buildLayout(progress) {
   buildFarms(r);
   // the city's districts count as towns from here on (names on the map, objectives), after the road network is made
   if (HUGE) for (const d of CITY.districts) TOWNS.push({ ...d, r: 300, kind: 'district', goals: siteGoals(d, 160) });
+  if (HUGE) { keepOut(); detourRange(); }
   buildBridges();
   if (BIG) raiseRoads();
+  if (HUGE) {
+    clearRoads();
+    // ground next to anything already standing (village houses, farms, objectives, bridges) is left alone
+    const keep = [...TOWNS.filter(t => !t.ends).map(t => ({ x: t.x, z: t.z, r: (t.r || 160) + 40 })), ...[...SITES.points, ...(SITES.ops || [])].map(s => ({ x: s.x, z: s.z, r: s.r + 15 }))];
+    const solid = o => (o.bld && !LOOSE.has(o.bld.kind) && !OPENABLE.has(o.bld.kind)) || (o.kind === 'box' && (o.x1 - o.x0 > 6 || o.z1 - o.z0 > 6)) || (o.kind === 'cyl' && o.r > 1.5);
+    const before = H.slice();
+    gradeRoads((x, z) => townEdge(x, z) > -40 || nearField(x, z, 60) || keep.some(k => Math.abs(x - k.x) < k.r && Math.abs(z - k.z) < k.r && Math.hypot(x - k.x, z - k.z) < k.r)
+      || BRIDGES.some(b => Math.abs(x - b.x) < 40 && Math.abs(z - b.z) < (b.half || 40) + 70) || (x > RANGE.x0 - 60 && x < RANGE.x1 + 60 && Math.abs(z - RANGE.z) < 140) || nearCol(x - 6, z - 6, x + 6, z + 6).some(solid));
+    reseat(before, solid);
+  }
   for (const s of [...SITES.points, ...(SITES.ops || [])]) addClear({ x: s.x, z: s.z, r: 14 });
   for (const s of SITES.points) { spot('hold', s.x, s.z, s.n); }
   for (const t of TOWNS) spot('vip', t.x, t.z, t.n);
@@ -106,7 +117,8 @@ function southfield(f) {
   const tx = f.x0 + 460, tz = f.z - 125, tg = heightAt(tx, tz);
   box(tx - 3, tx + 3, tg - 0.3, tg + 9, tz - 3, tz + 3, 'concrete', CONC); box(tx - 4, tx + 4, tg + 9, tg + 11.5, tz - 4, tz + 4, 'concrete', 0x5e5a52, { noClimb: true });
   const hq = f.at === 'start' ? SITES.start : SITES.defHQ || SITES.start;
-  roads.push({ ax: hq.x, az: hq.z, bx: f.x0 + 150, bz: f.z - 150, w: 2.5 });
+  // (on Calder Basin the road comes in beside the apron, clear of the hangars and the tower)
+  roads.push(HUGE ? { ax: hq.x, az: hq.z, bx: f.x0 + 545, bz: f.z - 68, w: 2.5 } : { ax: hq.x, az: hq.z, bx: f.x0 + 150, bz: f.z - 150, w: 2.5 });
   if (HUGE) PAVE.rects.push({ x0: f.x0, x1: f.x1, z0: f.z - 22, z1: f.z + 22 }, { x0: f.x0 + 120, x1: f.x0 + 520, z0: f.z - 95, z1: f.z - 22 });
 }
 // Team Deathmatch moves around the map: the original area, plus one around each settlement.
@@ -149,7 +161,11 @@ const TOWN_NAMES = { valley: ['Oakridge', 'Hollin', 'Brackwater', 'Sedge Cross',
   coast: ['Saltby', 'Gullhaven', 'Marram', 'Reedham', 'Tidewell', 'Ebbston', 'Shingle End', 'Dykeside', 'Wrackford', 'Sandling', 'Brinehurst', 'Ferrymead'] };
 function flatEnough(x, z, rad) { const h0 = heightAt(x, z); for (let a = 0; a < 6.28; a += 0.8) { const h = heightAt(x + Math.cos(a) * rad, z + Math.sin(a) * rad); if (Math.abs(h - h0) > rad * 0.12) return false; } return normalAt(x, z).y > 0.93; }
 function inValley(x, z) { if (MAPID !== 'pass') return true; return Math.min(...Object.values(VALLEYS).map(f => Math.abs(z - f(x)))) < 230; }
+const PORTS = new Map();
 function buildTowns(r) {
+  PORTS.clear();
+  // a villa's drive runs out to the lane round it
+  if (HUGE) for (const s of SITES.ops || []) if (s.kind === 'villa') { PORTS.set(s, [{ x: s.x, z: s.z + s.r + 30 }]); roads.push({ ax: s.x, az: s.z + 90, bx: s.x, bz: s.z + s.r + 30, w: 2.5 }); }
   const names = TOWN_NAMES[MAPID] || TOWN_NAMES.valley;
   const OPS = SITES.ops || [];
   for (let k = 0; k < (HUGE ? 30000 : BIG ? 12000 : 6000) && TOWNS.length < (HUGE ? 24 : BIG ? 16 : 11); k++) {
@@ -160,31 +176,61 @@ function buildTowns(r) {
     if (nearField(x, z, 500)) continue;
     if (Math.hypot(x - SITES.start.x, z - SITES.start.z) < 500 || onLane(x, z, 300) || inCrater(x, z) || riverDist(x, z) < 90) continue;
     if (inSea(x, z) || heightAt(x, z) < WATER + 2 || !inValley(x, z) || !flatEnough(x, z, 60)) continue;
+    // Calder Basin: the streets run 150 m out, so the whole village has to sit on gentle ground
+    if (HUGE && [40, 80, 120, 165].some(d => { const h0 = heightAt(x, z); for (let a = 0; a < 6.28; a += 0.4) if (Math.abs(heightAt(x + Math.cos(a) * d, z + Math.sin(a) * d) - h0) > d * 0.1) return true; return false; })) continue;
     if (BIG && [70, 140, 200].some(rad => { for (let a = 0; a < 6.28; a += 0.5) if (heightAt(x + Math.cos(a) * rad, z + Math.sin(a) * rad) < WATER + 1) return true; return false; })) continue;
     const t = { x, z, n: names[TOWNS.length % names.length], r: 110, kind: 'town' };
     TOWNS.push(t); town(t, r);
   }
   // a road network: every town joins its two nearest neighbours (towns, objectives or HQ), winding a little
   // (on Calder Basin the roads into the city end at the ends of its avenues, and nothing is routed through it)
+  // (on Calder Basin roads come into a village at the end of one of its streets, and stop at the edge of an objective)
+  const port = (n, o) => !HUGE ? n : n.ends ? n.ends.reduce((a, e) => Math.hypot(e.x - o.x, e.z - o.z) < Math.hypot(a.x - o.x, a.z - o.z) ? e : a) 
+    : n.r && n.kind ? (() => { const d = Math.hypot(o.x - n.x, o.z - n.z) || 1, k = n.r + 30, p = { x: n.x + (o.x - n.x) / d * k, z: n.z + (o.z - n.z) / d * k }; (PORTS.get(n) || PORTS.set(n, []).get(n)).push(p); return p; })() : n;
+  const LINKS = [], link = (a, b, w) => { LINKS.push([a, b]); windingRoad(port(a, b), port(b, a), r, w); };
   const cityPt = s => HUGE && townEdge(s.x, s.z) > 0, through = (a, b) => HUGE && [0.25, 0.5, 0.75].some(t => townEdge(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t) > -60);
   const nodes = [SITES.start, ...SITES.points.filter(s => !cityPt(s)), ...TOWNS, ...CITY.gates.filter(() => HUGE), ...(SITES.defHQ ? [SITES.defHQ] : [])], done = new Set();
   // the Operations sites and the defenders' HQ each get a road to the nearest town or objective
   for (const o of [...OPS, ...(SITES.defHQ ? [SITES.defHQ] : [])]) {
     const near = [...SITES.points.filter(s => !cityPt(s)), ...TOWNS].sort((a, b) => Math.hypot(a.x - o.x, a.z - o.z) - Math.hypot(b.x - o.x, b.z - o.z))[0];
-    if (near) windingRoad(o, near, r, 2);
+    if (near) link(o, near, 2);
   }
   for (const t of TOWNS) {
     const near = nodes.filter(o => o !== t && !through(t, o)).sort((a, b) => Math.hypot(a.x - t.x, a.z - t.z) - Math.hypot(b.x - t.x, b.z - t.z)).slice(0, 2);
     for (const o of near) {
       const key = [nodes.indexOf(t), nodes.indexOf(o)].sort().join('-'); if (done.has(key)) continue; done.add(key);
-      windingRoad(t, o, r, 2.2);
+      link(t, o, 2.2);
     }
   }
   // and a ring road joining the farthest towns, so there's always another way round
   const ring = [...TOWNS].sort((a, b) => Math.atan2(a.z, a.x) - Math.atan2(b.z, b.x));
-  for (let i = 0; i < ring.length; i++) { const a = ring[i], b = ring[(i + 1) % ring.length]; const key = [nodes.indexOf(a), nodes.indexOf(b)].sort().join('-'); if (!done.has(key) && !through(a, b) && Math.hypot(a.x - b.x, a.z - b.z) < (HUGE ? 5200 : BIG ? 3400 : 2600)) { done.add(key); windingRoad(a, b, r, 2); } }
+  for (let i = 0; i < ring.length; i++) { const a = ring[i], b = ring[(i + 1) % ring.length]; const key = [nodes.indexOf(a), nodes.indexOf(b)].sort().join('-'); if (!done.has(key) && !through(a, b) && Math.hypot(a.x - b.x, a.z - b.z) < (HUGE ? 5200 : BIG ? 3400 : 2600)) { done.add(key); link(a, b, 2); } }
   // every way into the city joins the nearest town, objective or the other gates' roads
-  if (HUGE) for (const g of CITY.gates) { const o = nodes.filter(n => n !== g && !CITY.gates.includes(n) && !through(g, n)).sort((a, b) => Math.hypot(a.x - g.x, a.z - g.z) - Math.hypot(b.x - g.x, b.z - g.z))[0]; const key = [nodes.indexOf(g), nodes.indexOf(o)].sort().join('-'); if (o && !done.has(key)) { done.add(key); windingRoad(g, o, r, 2.4); } }
+  if (HUGE) for (const g of CITY.gates) { const o = nodes.filter(n => n !== g && !CITY.gates.includes(n) && !through(g, n)).sort((a, b) => Math.hypot(a.x - g.x, a.z - g.z) - Math.hypot(b.x - g.x, b.z - g.z))[0]; const key = [nodes.indexOf(g), nodes.indexOf(o)].sort().join('-'); if (o && !done.has(key)) { done.add(key); link(g, o, 2.4); } }
+  // Calder Basin: any group of places whose roads don't reach the rest gets a road to the nearest place that does
+  if (HUGE) {
+    const all = [...new Set([...nodes, ...OPS])], par = new Map(all.map(n => [n, n])), find = n => { while (par.get(n) !== n) n = par.get(n); return n; };
+    const uni = (a, b) => par.set(find(a), find(b));
+    for (const [a, b] of LINKS) if (par.has(a) && par.has(b)) uni(a, b);
+    for (const g of CITY.gates) uni(g, CITY.gates[0]);
+    for (let guard = 0; guard < 40; guard++) {
+      const main = find(SITES.start), out = all.filter(n => find(n) !== main); if (!out.length) break;
+      let best = null, bd = 1e9;
+      for (const a of out) for (const b of all) if (find(b) === main && !through(a, b)) { const d = Math.hypot(a.x - b.x, a.z - b.z); if (d < bd) { bd = d; best = [a, b]; } }
+      if (!best) break;
+      link(best[0], best[1], 2); uni(best[0], best[1]);
+    }
+  }
+  // roads stop at the edge of an objective: join those ends with a lane running round it, so they still meet
+  if (HUGE) for (const [n, ps] of PORTS) {
+    if (ps.length < 2) continue;
+    const k = n.r + 30, an = ps.map(p => Math.atan2(p.z - n.z, p.x - n.x)).sort((a, b) => a - b);
+    let gap = -1, at = 0; for (let q = 0; q < an.length; q++) { const g = (an[(q + 1) % an.length] - an[q] + (q === an.length - 1 ? Math.PI * 2 : 0)); if (g > gap) { gap = g; at = q; } }
+    for (let q = 1; q < an.length; q++) {
+      const a0 = an[(at + q) % an.length], a1raw = an[(at + q + 1) % an.length], a1 = a1raw < a0 ? a1raw + Math.PI * 2 : a1raw, m = Math.max(1, Math.ceil((a1 - a0) / 0.26));
+      for (let e = 0; e < m; e++) { const u = a0 + (a1 - a0) * e / m, v = a0 + (a1 - a0) * (e + 1) / m; roads.push({ ax: n.x + Math.cos(u) * k, az: n.z + Math.sin(u) * k, bx: n.x + Math.cos(v) * k, bz: n.z + Math.sin(v) * k, w: 2 }); }
+    }
+  }
 }
 // a road in a few bends from a to b; it bends towards flatter ground and (on the pass) keeps to the valleys
 function windingRoad(a, b, r, w) {
@@ -211,6 +257,7 @@ function town(t, r) {
   const ang = r() * Math.PI, cx = Math.cos(ang), sz = Math.sin(ang), L = 150;
   roads.push({ ax: t.x - cx * L, az: t.z - sz * L, bx: t.x + cx * L, bz: t.z + sz * L, w: 3.5 }, { ax: t.x + sz * L * 0.8, az: t.z - cx * L * 0.8, bx: t.x - sz * L * 0.8, bz: t.z + cx * L * 0.8, w: 3 });
   addClear({ x: t.x, z: t.z, r: 20 });
+  t.ends = [{ x: t.x - cx * L, z: t.z - sz * L }, { x: t.x + cx * L, z: t.z + sz * L }, { x: t.x + sz * L * 0.8, z: t.z - cx * L * 0.8 }, { x: t.x - sz * L * 0.8, z: t.z + cx * L * 0.8 }];
   let n = 0;
   for (let k = 0; k < 60 && n < 14; k++) {
     // along one of the streets, set back from it
@@ -220,7 +267,8 @@ function town(t, r) {
     if (house(x, z, 8 + r() * 5, 7 + r() * 3, 900 + TOWNS.length * 50 + k, r() < 0.75)) n++;
   }
   if (r() < 0.7) warehouse(t.x + cx * 70 + sz * 40, t.z + sz * 70 - cx * 40, 16, 10, 77 + TOWNS.length);
-  for (let k = 0; k < 3; k++) car(t.x + cx * (k * 20 - 20) + sz * 7, t.z + sz * (k * 20 - 20) - cx * 7, Math.abs(cx) > Math.abs(sz), 300 + k);
+  // parked cars along the main street (on Calder Basin kept off the cross street)
+  for (let k = 0; k < 3; k++) { const a = HUGE ? [-45, 30, 60][k] : k * 20 - 20; car(t.x + cx * a + sz * 7, t.z + sz * a - cx * 7, Math.abs(cx) > Math.abs(sz), 300 + k); }
   t.goals = siteGoals(t, 160);
 }
 
@@ -350,6 +398,7 @@ function site(s, idx, r) {
     // a main street with houses either side, a cross street, walls and gardens
     const n = s.kind === 'village' ? 9 : 7;
     roads.push({ ax: s.x - 180, az: s.z, bx: s.x + 180, bz: s.z, w: 4 }, { ax: s.x, az: s.z - 160, bx: s.x, bz: s.z + 160, w: 3.5 });
+    if (HUGE) s.ends = [{ x: s.x - 180, z: s.z }, { x: s.x + 180, z: s.z }, { x: s.x, z: s.z - 160 }, { x: s.x, z: s.z + 160 }];
     let seed = 30 + idx * 40;
     for (let i = -n; i <= n; i++) {
       if (Math.abs(i) < 1) continue;
@@ -563,6 +612,100 @@ function buildFarms(r) {
     if (r() < 0.3) car(x + 6, z + 10, r() < 0.5, seed);
   }
 }
+// after the roads are levelled: small things standing near them (posts, fences, sandbags, parked cars) are moved up or
+// down with the ground, so nothing floats or sinks
+function reseat(before, solid) {
+  const old = (x, z) => { let fx = (x - X0) / STEP, fz = (z - Z0) / STEP; fx = Math.min(NX - 1.0001, Math.max(0, fx)); fz = Math.min(NZ - 1.0001, Math.max(0, fz));
+    const i = fx | 0, j = fz | 0, u = fx - i, v = fz - j, k = i + j * NX; return (before[k] * (1 - u) + before[k + 1] * u) * (1 - v) + (before[k + NX] * (1 - u) + before[k + NX + 1] * u) * v; };
+  const moved = new Map();
+  for (const o of [...boxes, ...cyls]) {
+    if (solid(o) || o.deck || o.city) continue;
+    const x = o.kind === 'cyl' ? o.x : (o.x0 + o.x1) / 2, z = o.kind === 'cyl' ? o.z : (o.z0 + o.z1) / 2, d = heightAt(x, z) - old(x, z);
+    if (Math.abs(d) < 0.05) continue;
+    o.y0 += d; o.y1 += d; moved.set(o, d);
+  }
+  if (!moved.size) return;
+  const cm = new Map(); for (const [o, d] of moved) if (o.kind === 'cyl') cm.set(o.x + ',' + o.z, d);
+  for (const p of props) if (p.cyl) { const d = cm.get(p.cyl.x + ',' + p.cyl.z); if (d) p.cyl.y += d; }
+  for (const t of targets) { const d = moved.get(t.box); if (d) t.y += d; }
+}
+// Calder Basin: a road that only passes a village or objective (it isn't going there) is bent round it, so it doesn't
+// run through gardens and houses
+function keepOut() {
+  const ns = [...TOWNS.filter(t => t.ends).map(t => ({ x: t.x, z: t.z, K: 185, ps: t.ends })), ...[...SITES.points, ...(SITES.ops || [])].filter(s => s.kind !== 'city').map(s => ({ x: s.x, z: s.z, K: s.kind === 'village' || s.kind === 'town' ? 205 : s.r + 20, ps: s.ends || PORTS.get(s) || [] }))];
+  for (let pass = 0; pass < 3; pass++) for (const rd of [...roads]) {
+    if (rd.city || rd.bridge) continue;
+    const dx = rd.bx - rd.ax, dz = rd.bz - rd.az, L2 = dx * dx + dz * dz || 1;
+    for (const n of ns) {
+      const att = (x, z) => n.ps.some(p => Math.hypot(p.x - x, p.z - z) < 50);
+      if (att(rd.ax, rd.az) || att(rd.bx, rd.bz)) continue;
+      // a bend of the road that landed inside: move it out (both pieces that meet there follow)
+      const inside = e => Math.hypot(rd[e + 'x'] - n.x, rd[e + 'z'] - n.z) < n.K + rd.w + 4;
+      if (inside('a') && inside('b')) continue; // the place's own lane
+      for (const e of ['a', 'b']) { const x = rd[e + 'x'], z = rd[e + 'z'], d = Math.hypot(x - n.x, z - n.z); if (d >= n.K + rd.w + 4) continue;
+        const nx = n.x + (x - n.x) / (d || 1) * (n.K + 45), nz = n.z + (z - n.z) / (d || 1) * (n.K + 45);
+        for (const q of roads) { if (q.ax === x && q.az === z) { q.ax = nx; q.az = nz; } if (q.bx === x && q.bz === z) { q.bx = nx; q.bz = nz; } } }
+      const t = Math.max(0, Math.min(1, ((n.x - rd.ax) * dx + (n.z - rd.az) * dz) / L2)), qx = rd.ax + dx * t, qz = rd.az + dz * t, d = Math.hypot(qx - n.x, qz - n.z);
+      if (d >= n.K + rd.w + 4) continue;
+      // out to the side the road was already passing on, a little past the edge
+      const ux = d > 1 ? (qx - n.x) / d : -dz / Math.sqrt(L2), uz = d > 1 ? (qz - n.z) / d : dx / Math.sqrt(L2), k = n.K + 45;
+      const p = { x: n.x + ux * k, z: n.z + uz * k }, b = { x: rd.bx, z: rd.bz };
+      rd.bx = p.x; rd.bz = p.z; roads.push({ ax: p.x, az: p.z, bx: b.x, bz: b.z, w: rd.w });
+      break;
+    }
+  }
+}
+// Calder Basin: the firing range sits on a raised strip; a road that would cross it goes round the nearer end instead
+function detourRange() {
+  const zh = RANGE.half + RANGE.blend + 10, inR = (x, z) => x > RANGE.x0 - 70 && x < RANGE.x1 + 70 && Math.abs(z - RANGE.z) < zh;
+  for (const rd of [...roads]) {
+    if (rd.city || rd.bridge || Math.sign(rd.az - RANGE.z) === Math.sign(rd.bz - RANGE.z)) continue;
+    const t = (RANGE.z - rd.az) / (rd.bz - rd.az), x = rd.ax + (rd.bx - rd.ax) * t;
+    if (!inR(x, RANGE.z)) continue;
+    const ex = x - RANGE.x0 < RANGE.x1 - x ? RANGE.x0 - 110 : RANGE.x1 + 110, s0 = Math.sign(rd.az - RANGE.z);
+    const p1 = { x: ex, z: RANGE.z + s0 * zh }, p2 = { x: ex, z: RANGE.z - s0 * zh }, b = { x: rd.bx, z: rd.bz };
+    rd.bx = p1.x; rd.bz = p1.z;
+    roads.push({ ax: p1.x, az: p1.z, bx: p2.x, bz: p2.z, w: rd.w }, { ax: p2.x, az: p2.z, bx: b.x, bz: b.z, w: rd.w });
+  }
+}
+// Calder Basin: take loose obstacles (parked cars, crates, sandbags, fences, posts) off the country roads, so no road is
+// blocked by something that was placed on it. Buildings are kept; roads are laid so that they don't run into them.
+const CLEARED = { loose: 0, kept: [] };
+const LOOSE = new Set(['car', 'hay', 'sandbags']), OPENABLE = new Set(['fence', 'wall']);
+function clearRoads() {
+  const hit = new Set();
+  for (const r of roads) {
+    if (r.bridge || r.city) continue;
+    const dx = r.bx - r.ax, dz = r.bz - r.az, L2 = dx * dx + dz * dz || 1, pad = r.w + 1.4;
+    for (const o of [...nearLine(r.ax, r.az, r.bx, r.bz)]) {
+      if (hit.has(o) || o.deck || o.city) continue;
+      const cx = o.kind === 'cyl' ? o.x : (o.x0 + o.x1) / 2, cz = o.kind === 'cyl' ? o.z : (o.z0 + o.z1) / 2;
+      const hx = o.kind === 'cyl' ? o.r : (o.x1 - o.x0) / 2, hz = o.kind === 'cyl' ? o.r : (o.z1 - o.z0) / 2;
+      const t = Math.max(0, Math.min(1, ((cx - r.ax) * dx + (cz - r.az) * dz) / L2)), qx = r.ax + dx * t, qz = r.az + dz * t;
+      // nearest point of the obstacle to the road's centre line
+      const ox = Math.max(cx - hx, Math.min(cx + hx, qx)), oz = Math.max(cz - hz, Math.min(cz + hz, qz));
+      if (Math.hypot(ox - qx, oz - qz) > pad || townEdge(cx, cz) > -60) continue;
+      if (BRIDGES.some(b => Math.abs(cx - b.x) < 30 && Math.abs(cz - b.z) < (b.half || 40) + 60)) continue;
+      if (o.y1 < heightAt(qx, qz) + 0.3) continue;
+      hit.add(o);
+    }
+  }
+  // loose things go whole (both boxes of a car), fences and walls get a gap, buildings stay and are counted
+  const gone = new Set(), per = new Map();
+  for (const o of hit) {
+    const b = o.bld;
+    if (!b) { gone.add(o); continue; }
+    if (LOOSE.has(b.kind)) { for (const p of b.parts) gone.add(p); per.set(b, new Set(b.parts)); }
+    else if (OPENABLE.has(b.kind)) { gone.add(o); if (!per.has(b)) per.set(b, new Set()); per.get(b).add(o); }
+    else if (!CLEARED.kept.includes(b)) CLEARED.kept.push(b);
+  }
+  for (const [b, set] of per) bldTrim(b, set);
+  for (const o of gone) if (!o.bld) (o.kind === 'cyl' ? removeCyl : removeBox)(o);
+  const cylAt = new Set([...gone].filter(o => o.kind === 'cyl').map(o => o.x + ',' + o.z));
+  if (gone.size) { let w = 0; for (const p of props) if (!((p.b && gone.has(p.b)) || (p.cyl && cylAt.has(p.cyl.x + ',' + p.cyl.z)))) props[w++] = p; props.length = w; }
+  CLEARED.loose = gone.size;
+}
+export { CLEARED };
 function buildBridges() {
   // the old crossings, plus one wherever a road meets a river channel
   for (const [ci, ch] of CHANNELS.entries()) {
@@ -579,13 +722,23 @@ function buildBridges() {
       }
     }
     const inCh = x => ch.x1 === undefined || x < ch.x1 - 60;
+    // Calder Basin: a road that meets the river at a slant is bent so it crosses straight, on its own bridge
+    if (HUGE) for (const rd of [...roads]) {
+      if (rd.bridge || rd.city) continue;
+      const s0 = Math.sign(rd.az - ch.z(rd.ax)), s1 = Math.sign(rd.bz - ch.z(rd.bx)); if (s0 === s1) continue;
+      let lo = 0, hi = 1; for (let k = 0; k < 20; k++) { const m = (lo + hi) / 2, x = rd.ax + (rd.bx - rd.ax) * m, z = rd.az + (rd.bz - rd.az) * m; if (Math.sign(z - ch.z(x)) === s0) lo = m; else hi = m; }
+      const x = Math.round(rd.ax + (rd.bx - rd.ax) * lo), zr = ch.z(x), off = Math.round(18 * ch.w * 1.15) + 45;
+      const p1 = { x, z: zr + s0 * off }, p2 = { x, z: zr - s0 * off }, b = { x: rd.bx, z: rd.bz };
+      rd.bx = p1.x; rd.bz = p1.z;
+      roads.push({ ax: p1.x, az: p1.z, bx: p2.x, bz: p2.z, w: rd.w }, { ax: p2.x, az: p2.z, bx: b.x, bz: b.z, w: rd.w });
+    }
     for (const rd of [...roads]) {
-      if (rd.bridge) continue;
+      if (rd.bridge || (HUGE && rd.city)) continue;
       const s0 = Math.sign(rd.az - ch.z(rd.ax)), s1 = Math.sign(rd.bz - ch.z(rd.bx));
       if (s0 === s1 || Math.abs(rd.bx - rd.ax) > Math.abs(rd.bz - rd.az) * (BIG ? 4 : 1.5)) continue;
       let lo = 0, hi = 1; for (let k = 0; k < 20; k++) { const m = (lo + hi) / 2, x = rd.ax + (rd.bx - rd.ax) * m, z = rd.az + (rd.bz - rd.az) * m; if (Math.sign(z - ch.z(x)) === s0) lo = m; else hi = m; }
       const x = Math.round(rd.ax + (rd.bx - rd.ax) * lo);
-      if (inCh(x) && xs.every(o => Math.abs(o - x) > 150) && !(HUGE && townEdge(x, ch.z(x)) > -150)) xs.push(x);
+      if (inCh(x) && (HUGE ? !xs.includes(x) : xs.every(o => Math.abs(o - x) > 150))) xs.push(x);
     }
     const half = Math.round(18 * (MAPID === 'delta' || HUGE ? ch.w * 1.15 : 1)), w = (MAPID === 'delta' || HUGE) && ci === 0 ? 3 : 2;
     for (const x of xs) {

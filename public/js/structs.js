@@ -38,6 +38,15 @@ export function bldEnd() {
   }
   return b;
 }
+// while the map is laid out: take some of a structure's boxes away again (a parked car or a stretch of fence that ended
+// up on a road). Its drawn props that go with those boxes go too; a structure left with nothing is forgotten.
+export function bldTrim(b, drop) {
+  for (const p of drop) removeBox(p);
+  b.parts = b.parts.filter(p => !drop.has(p)); b.props = b.props.filter(p => !(p.b && drop.has(p.b)));
+  if (b.parts.length) return;
+  b.gone = true; // (nothing has been drawn or broken yet, so there is nothing else to undo)
+  for (const a of bgrid.values()) { const k = a.indexOf(b); if (k >= 0) a.splice(k, 1); }
+}
 // a drawn prop (layout's box/vbox/roof) that belongs to the open building
 export function bldProp(p) { if (open) { open.props.push(p); p.bld = open; } }
 collideHooks.onAdd = b => { if (open && !b.cell && !b.rubble) { b.bld = open; open.parts.push(b); } };
