@@ -17,7 +17,7 @@ import { clearVnav } from './vnav.js';
 import { learnStart, learnKill, learnEnd, tacticResult, roleMix } from './learn.js';
 import { startOps, clearOps, updateOps, opsHelpers, opsGoal, opsSpawnOptions, opsBotSpawn, refreshCommanders, setCommander, opsTeamLives, placeName, hitObject, blastObjects, opsState, opsHQ, clearClientOps, DIFFS } from './ops.js';
 import { updateCrates } from './vehicles.js';
-import { setupJets, clearJets, botPilot, jetFor, enterJet, jcfg, jets } from './aircraft.js';
+import { setupJets, clearJets, botPilot, jetFor, enterJet, jcfg, jets, fieldOf, setFieldTeams } from './aircraft.js';
 import { startWar, stopWar, updateWar, warRespawn, startClientWar } from './campaign.js';
 
 export const GAME = { mode: 'range', state: 'play', score: { A: 0, B: 0 }, limit: 40, time: 600, feed: [], deathInfo: null, respawnT: 0, msg: null, teamSize: 8, front: null, clock: 0 };
@@ -218,6 +218,7 @@ export function startFront(opts = {}) {
   for (const a of actors) a.lives = a.team === attTeam ? ATT_LIVES : DEF_LIVES;
   aiCfg.goalFor = goalFor; aiCfg.onLeader = aiLeader;
   teamVehicles({ [attTeam]: FRONT.start, [attTeam === 'A' ? 'B' : 'A']: FRONT.dspawn[0] || FRONT.points[0] }, FRONT.points[0]);
+  setupJets(attTeam, attTeam === 'A' ? 'B' : 'A'); // each side's airfield and its aircraft (every mode but Team Deathmatch)
   const F = GAME.front;
   refreshLeader();
   const P0 = F.points[0];
@@ -367,8 +368,9 @@ function goalFor(a) {
 export function spawnOptions(a) {
   if (isOps()) return opsSpawnOptions(a);
   const F = GAME.front; if (!F) return [];
-  if (a.team === F.defTeam) { const d = FRONT.dspawn[Math.min(F.active, FRONT.dspawn.length - 1)]; return [{ x: d.x, z: d.z, name: 'Defender base' }]; }
-  return [{ ...FRONT.start, name: 'HQ' }, ...F.rallies.map(r => ({ x: r.x, z: r.z, name: `Spawn point ${r.n}` }))];
+  const fl = fieldOf(a.team), air = fl ? [{ x: fl.dir > 0 ? fl.x0 + 160 : fl.x1 - 160, z: fl.z - 60, name: fl.name || 'Airfield' }] : [];
+  if (a.team === F.defTeam) { const d = FRONT.dspawn[Math.min(F.active, FRONT.dspawn.length - 1)]; return [{ x: d.x, z: d.z, name: 'Defender base' }, ...air]; }
+  return [{ ...FRONT.start, name: 'HQ' }, ...F.rallies.map(r => ({ x: r.x, z: r.z, name: `Spawn point ${r.n}` })), ...air];
 }
 export function respawnAt(x, z, yaw, lo) {
   if (lo) setLoadout(player, lo); else GAME.beforeRespawn?.();
@@ -444,6 +446,7 @@ function updateFront(dt) {
   const ds = FRONT.dspawn[Math.min(F.active, FRONT.dspawn.length - 1)], nq = F.points[F.active];
   for (const a of actors) {
     if (a === player || a.remote || a.alive || a.deadT < 6 || a.lives <= 0) continue;
+    if (botPilot(a)) { a.lives--; continue; }
     if (a.team === F.defTeam) { const s = freeSpot(ds, 20); spawnAI(a, s.x, s.z, yawTo(s.x, s.z, nq.x, nq.z)); a.lives--; }
     else { const r = (F.rallies.length > 1 && Math.random() < 0.4 ? F.rallies[0] : F.rallies.at(-1)) || FRONT.start; const s = freeSpot(r, 8); spawnAI(a, s.x, s.z, yawTo(s.x, s.z, nq.x, nq.z)); a.lives--; }
   }
@@ -497,6 +500,7 @@ export function startNetClient(info) {
     GAME.front = { attTeam: info.att, defTeam: info.att === 'A' ? 'B' : 'A', active: 0, rallies: [], leader: null, election: null, rallyCd: 0,
       points: FRONT.points.map(q => ({ ...q, held: 0, status: 'idle', att: 0, def: 0 })) };
     buildPoints(FRONT.points, RADIUS);
+    setFieldTeams(info.att, info.att === 'A' ? 'B' : 'A'); // which airfield is whose (the host sends the aircraft)
   }
   if (info.mode === 'ops') GAME.opsAtt = info.att;
   if (info.mode === 'camp') { player.lives = Infinity; startClientWar(player, GAME); }

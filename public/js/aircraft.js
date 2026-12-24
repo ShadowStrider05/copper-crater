@@ -660,7 +660,7 @@ export function updateJets(dt) {
       j.deadT += dt;
       // a wreck in the air falls and burns; on the ground it stays a while, then a new jet is rolled out
       if (!j.onGround && j.y > heightAt(j.x, j.z) + 1) { j.vel.y -= G * dt; j.x += j.vel.x * dt; j.y += j.vel.y * dt; j.z += j.vel.z * dt; rotLocal(j, 1, 0, 0.3, dt * 1.2); place(j); if (Math.random() < dt * 20) puff(j.x, j.y, j.z, 0x1e1c1a, 3, 4, 0, 1, 0); if (j.y <= heightAt(j.x, j.z) + 1) { j.onGround = true; explosionFx(j.x, j.y, j.z, 3); sfx('boom', { x: j.x, y: j.y, z: j.z, big: 3, kind: 'vehicle' }); j.fire = burn(j.x, j.y, j.z, 2, 40); } }
-      if (!client && j.deadT > 60) { const f = fieldOf(j.team), slot = j.slot; removeJet(j); if (f && slot < HOME_SLOTS) respawnT.set(f.team + slot, 30); } // bought jets aren't replaced
+      if (!client && j.deadT > 60) { const f = fieldOf(j.team), slot = j.slot; removeJet(j); if (f && slot < HOME_SLOTS) respawnT.set(f.team + slot, 240); } // (a lost aircraft is back at its field 5 minutes after it went down) // bought jets aren't replaced
       continue;
     }
     j.fT = Math.max(0, (j.fT || 0) - dt); j.cT = Math.max(0, (j.cT || 0) - dt); j.warn = Math.max(0, (j.warn || 0) - dt);

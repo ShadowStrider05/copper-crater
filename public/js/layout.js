@@ -66,7 +66,7 @@ export function buildLayout(progress) {
   SITES.points.forEach((s, i) => site(s, i, r));
   for (const s of SITES.ops || []) { site(s, 10 + SITES.ops.indexOf(s), r); }
   if (SITES.defHQ) addClear({ x: SITES.defHQ.x, z: SITES.defHQ.z, r: 30 });
-  for (const f of FIELDS) { for (let x = f.x0 - 250; x <= f.x1 + 250; x += 40) addClear({ x, z: f.z, r: 90 }); if (f.at === 'start' || HUGE) southfield(f); }
+  for (const f of FIELDS) { for (let x = f.x0 - 250; x <= f.x1 + 250; x += 40) addClear({ x, z: f.z, r: 90 }); if (f.at === 'start' || HUGE || f.gen) southfield(f); }
   progress?.(0.2);
   buildTowns(r);
   buildFarms(r);
@@ -108,17 +108,19 @@ function reachLayout() {
 // the attackers' own airstrip (Korvan Delta): runway, apron, two hangars, a small tower, a road from HQ
 function southfield(f) {
   const ay = f.h + 0.04, CONC = 0x8c8a84;
+  // (the smaller maps' defenders park at the east end, so their apron and buildings are mirrored to that end)
+  const M = f.gen && f.dir < 0, X = o => M ? f.x1 - o : f.x0 + o, XB = (a, b) => [Math.min(X(a), X(b)), Math.max(X(a), X(b))];
   vbox(f.x0, f.x1, ay - 0.3, ay, f.z - 22, f.z + 22, 0x4a4a48, 'concrete');
   for (let x = f.x0 + 30; x < f.x1 - 30; x += 50) vbox(x, x + 24, ay, ay + 0.02, f.z - 0.6, f.z + 0.6, 0xd8d4c8, 'concrete');
   for (const e of [f.x0 + 8, f.x1 - 26]) for (let k = -4; k <= 4; k++) if (k) vbox(e, e + 18, ay, ay + 0.02, f.z + k * 4.2 - 1, f.z + k * 4.2 + 1, 0xd8d4c8, 'concrete');
-  vbox(f.x0 + 120, f.x0 + 520, ay - 0.3, ay, f.z - 95, f.z - 40, 0x55554f, 'concrete');
-  vbox(f.x0 + 300, f.x0 + 320, ay - 0.3, ay, f.z - 40, f.z - 22, 0x55554f, 'concrete');
-  warehouse(f.x0 + 200, f.z - 130, 40, 28, 61); warehouse(f.x0 + 330, f.z - 130, 40, 28, 62);
-  const tx = f.x0 + 460, tz = f.z - 125, tg = heightAt(tx, tz);
+  vbox(...XB(120, 520), ay - 0.3, ay, f.z - 95, f.z - 40, 0x55554f, 'concrete');
+  vbox(...XB(300, 320), ay - 0.3, ay, f.z - 40, f.z - 22, 0x55554f, 'concrete');
+  warehouse(X(200), f.z - 130, 40, 28, 61); warehouse(X(330), f.z - 130, 40, 28, 62);
+  const tx = X(460), tz = f.z - 125, tg = heightAt(tx, tz);
   box(tx - 3, tx + 3, tg - 0.3, tg + 9, tz - 3, tz + 3, 'concrete', CONC); box(tx - 4, tx + 4, tg + 9, tg + 11.5, tz - 4, tz + 4, 'concrete', 0x5e5a52, { noClimb: true });
-  const hq = f.at === 'start' ? SITES.start : SITES.defHQ || SITES.start;
+  const hq = f.at === 'start' ? SITES.start : SITES.defHQ || (f.gen ? SITES.dspawn?.at(-1) || SITES.points.at(-1) : SITES.start);
   // (on Calder Basin the road comes in beside the apron, clear of the hangars and the tower)
-  roads.push(HUGE ? { ax: hq.x, az: hq.z, bx: f.x0 + 545, bz: f.z - 68, w: 2.5 } : { ax: hq.x, az: hq.z, bx: f.x0 + 150, bz: f.z - 150, w: 2.5 });
+  roads.push(HUGE ? { ax: hq.x, az: hq.z, bx: f.x0 + 545, bz: f.z - 68, w: 2.5 } : { ax: hq.x, az: hq.z, bx: X(150), bz: f.z - 150, w: 2.5 });
   if (HUGE) PAVE.rects.push({ x0: f.x0, x1: f.x1, z0: f.z - 22, z1: f.z + 22 }, { x0: f.x0 + 120, x1: f.x0 + 520, z0: f.z - 95, z1: f.z - 22 });
 }
 // Team Deathmatch moves around the map: the original area, plus one around each settlement.

@@ -41,6 +41,15 @@ export const SUN_DIR = new THREE.Vector3(-0.811, 0.276, 0.516).normalize();
 #endif`;
 }
 
+// bumpy surfaces seen very small (a far-off aircraft is a few pixels) can measure no slope at all; three.js then divides
+// by zero there, and the glow round bright things spread that one broken pixel into a black blot. Guard it.
+{
+  const SC = THREE.ShaderChunk, safe = v => `vec3 ${v} = dFdx( surf_pos.xyz ); ${v} *= inversesqrt( max( dot( ${v}, ${v} ), 1e-30 ) );`;
+  SC.bumpmap_pars_fragment = SC.bumpmap_pars_fragment
+    .replace('vec3 vSigmaX = normalize( dFdx( surf_pos.xyz ) );', safe('vSigmaX'))
+    .replace('vec3 vSigmaY = normalize( dFdy( surf_pos.xyz ) );', safe('vSigmaY').replace('dFdx', 'dFdy'))
+    .replace('return normalize( abs( fDet ) * surf_norm - vGrad );', 'vec3 bN = abs( fDet ) * surf_norm - vGrad; return dot( bN, bN ) > 1e-30 ? normalize( bN ) : surf_norm;');
+}
 export const hemi = new THREE.HemisphereLight(0xbcd2ec, 0x5a4a34, 1.25); scene.add(hemi);
 export const sun = new THREE.DirectionalLight(0xffcf98, 3.6);
 sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);

@@ -303,10 +303,13 @@ export function storeMesh(k) { STORE[k] ||= bakeTree(k === 'aim' ? aim() : gbu()
 
 // ---------- put together; the shapes are shared by every jet
 let HULL = null, GEAR = null, CREW = null; const SIDE_PARTS = {};
+// a few points where the hull's surfaces meet come out with no direction to face; the lighting then breaks on that
+// pixel, and the glow round bright things spreads it into a black blot (looking towards the sun)
+function fixNormals(g) { const n = g?.attributes?.normal; if (!n) return; for (let i = 0; i < n.count; i++) if (!(Math.hypot(n.getX(i), n.getY(i), n.getZ(i)) > 1e-6)) n.setXYZ(i, 0, 1, 0); }
 export function makeJet(team) {
   const M = materials(), root = new THREE.Group(); root.rotation.order = 'YXZ';
-  if (!HULL) { HULL = buildHull(); GEAR = bakeTree(buildGear(), M.solid); CREW = bakeTree(buildCrew(), M.solid); }
-  const part = SIDE_PARTS[team] ||= (() => { const g = HULL.solid.clone(); const marks = buildMarks(team, g); return { solid: bakeTree(g, M.solid), marks }; })();
+  if (!HULL) { HULL = buildHull(); GEAR = bakeTree(buildGear(), M.solid); CREW = bakeTree(buildCrew(), M.solid); for (const g of [HULL.skin, HULL.glass]) fixNormals(g); }
+  const part = SIDE_PARTS[team] ||= (() => { const g = HULL.solid.clone(); const marks = buildMarks(team, g); const solid = bakeTree(g, M.solid); solid.traverse(o => fixNormals(o.geometry)); fixNormals(marks); return { solid, marks }; })();
   const body = new THREE.Group(), sk = new THREE.Mesh(HULL.skin, M.skin); sk.castShadow = sk.receiveShadow = true;
   const solid = part.solid.clone(); solid.traverse(o => { if (o.isMesh) o.receiveShadow = true; });
   const glass = new THREE.Mesh(HULL.glass, M.glass); glass.renderOrder = 2; body.add(sk, solid, new THREE.Mesh(part.marks, M.mark[team]), glass);

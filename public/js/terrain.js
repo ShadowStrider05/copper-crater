@@ -302,6 +302,10 @@ function flatten() {
   if (MAPID === 'delta') {
     FIELDS.push(Object.assign(AIRSTRIP, { at: 'def', dir: -1, name: 'Korvan Airfield' }), { x0: -3300, x1: -1600, z: 4300, half: 32, blend: 130, h: 0, at: 'start', dir: 1, name: 'Southfield Strip' });
   }
+  // the three smaller maps: a strip behind each side's start, 1300 m long, on the flattest ground found clear of the
+  // rivers, the sea and the objectives (attackers in the west, defenders in the east, like the bigger maps)
+  const SMALLF = { valley: [[-2400, 1200, 'Kessel Strip'], [2600, -1000, 'Eastfield']], pass: [[-1700, -2100, 'Lowmoor Strip'], [2000, 1700, 'Dam Road Airfield']], coast: [[-2400, 800, 'Saltmarsh Strip'], [2200, -1600, 'Harbour Airfield']] }[MAPID];
+  if (SMALLF) SMALLF.forEach(([cx, cz, name], i) => FIELDS.push({ x0: cx - 650, x1: cx + 650, z: cz, half: 32, blend: 130, h: 0, at: i ? 'def' : 'start', dir: i ? -1 : 1, name, gen: true }));
   if (MAPID === 'basin') {
     FIELDS.push({ x0: -9400, x1: -7700, z: -8550, half: 32, blend: 130, h: 0, at: 'start', dir: 1, name: 'Westbrook Strip' }, { x0: 7700, x1: 9400, z: 1700, half: 32, blend: 130, h: 0, at: 'def', dir: -1, name: 'Calder Airfield' });
   }
