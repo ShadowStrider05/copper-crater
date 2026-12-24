@@ -291,6 +291,10 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
   background:linear-gradient(180deg,rgba(0,0,0,0) 30%,rgba(0,0,0,.78) 100%),radial-gradient(120% 90% at 80% 10%,#9a5a2c 0%,#4a2a16 40%,#1c140d 80%);box-shadow:0 10px 40px rgba(0,0,0,.45),inset 0 0 0 1px rgba(255,255,255,.06)}
 #goCamp:hover{border-color:var(--cu2);transform:translateY(-1px);box-shadow:0 14px 48px rgba(200,116,63,.28)}
 #goCamp svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+/* William's picture of an Osprey over the mountains, darkened under the words so they stay readable */
+#goCamp{background:linear-gradient(180deg,rgba(10,8,6,.1) 0%,rgba(10,8,6,.22) 30%,rgba(10,8,6,.8) 58%,rgba(10,8,6,.94) 100%),url(img/osprey-card.webp) center top/cover no-repeat,#1c140d}
+#goCamp svg{display:none}
+#goCamp .ttl,#goCamp .map{text-shadow:0 2px 14px rgba(0,0,0,.7)}
 #goCamp>*{position:relative}
 #goCamp .kick{font:700 14px 'Barlow Condensed',sans-serif;letter-spacing:.24em;color:var(--cu2)}
 #goCamp .ttl{font:700 clamp(44px,5vw,72px)/.92 'Barlow Condensed',sans-serif;color:#f6ead2;letter-spacing:.01em}
@@ -401,6 +405,7 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
 #aar.aarNum .aarStats{display:block;animation:aarIn .7s both}
 @keyframes aarIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @media (max-width:700px){#aarPhotos{grid-template-columns:1fr}}
+#menu.home{background:linear-gradient(115deg,rgba(12,10,8,.93) 0%,rgba(14,12,9,.84) 50%,rgba(18,13,9,.66) 100%),url(img/osprey-bg.webp) center/cover no-repeat #14120e;backdrop-filter:none}
 #menu.lineup{background:linear-gradient(90deg,rgba(10,9,7,0) 0%,rgba(10,9,7,0) 46%,rgba(12,10,8,.82) 56%,rgba(12,10,8,.92) 100%);backdrop-filter:none}
 #menu.lineup .mhead,#menu.lineup .mfoot{background:rgba(10,9,7,.72)}
 @media (min-width:901px){#menu.lineup .mbody{justify-self:end;width:min(640px,46vw);box-sizing:border-box;background:rgba(14,12,9,.6)}}

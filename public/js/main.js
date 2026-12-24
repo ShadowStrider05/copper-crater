@@ -1658,6 +1658,7 @@ function lineupMembers() {
 }
 let lineupKey = '', lineupOn = false;
 function drawLineup(dt) {
+  { const home = menu.style.display !== 'none' && !started && !lobbyView; if (home !== drawLineup.home) { drawLineup.home = home; menu.classList.toggle('home', home); } } // no match running: the picture behind the menu
   const waiting = started && isClient() && GAME.state === 'end' && $('board').style.display === 'none';
   const want = menu.style.display !== 'none' && (!!lobbyView || waiting) && S.lineup !== false;
   if (want !== lineupOn) { lineupOn = want; menu.classList.toggle('lineup', want); $('hud').style.visibility = want ? 'hidden' : ''; if (!want) $('lineLabels').innerHTML = ''; }
