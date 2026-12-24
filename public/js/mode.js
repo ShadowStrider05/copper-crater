@@ -391,7 +391,7 @@ export function respawnPlayer(opt) {
     const s = freeSpot(o, 8), q = GAME.front.points[GAME.front.active] || o;
     respawnAt(s.x, s.z, yawTo(s.x, s.z, q.x, q.z)); player.lives--; return true;
   }
-  if (GAME.mode === 'camp') { const s = warRespawn(player); if (s) { respawnAt(s.x, s.z, Math.random() * 6.28); return true; } }
+  if (GAME.mode === 'camp') { const s = warRespawn(player, opt); if (s) { respawnAt(s.x, s.z, Math.random() * 6.28); return true; } }
   respawnAt(SPAWN.x, SPAWN.z, SPAWN.yaw); return true;
 }
 
@@ -480,7 +480,7 @@ export function spawnRemote(a, opt, joining = false) {
   if (GAME.mode === 'camp') {
     // joining: next to the host (if they're alive); after that at the nearest place you hold, or a tent
     // (a player coming over from the last host keeps their place)
-    const s = joining && a.remote.at ? freeSpot(a.remote.at, 4) : joining && player.alive ? freeSpot({ x: player.p.x + 3, z: player.p.z + 3 }, 6) : warRespawn(a) || SPAWN;
+    const s = joining && a.remote.at ? freeSpot(a.remote.at, 4) : joining && player.alive ? freeSpot({ x: player.p.x + 3, z: player.p.z + 3 }, 6) : warRespawn(a, opt) || SPAWN;
     if (a.remote.lo !== a.loadout) setLoadout(a, a.remote.lo);
     spawnActor(a, s.x, s.z, Math.random() * 6.28); return true;
   }

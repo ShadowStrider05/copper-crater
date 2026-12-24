@@ -20,7 +20,7 @@ import { puff, explosionFx, bombFx } from './fx.js';
 import { packJets, packShots, applyJets, jetState, applyJetState, jetMsg, gunWeapon, gunWeapon30, setFieldTeams, jets } from './aircraft.js';
 import { obWorld } from './osprey.js';
 import { openHost, joinHost, PROTO } from './net.js';
-import { WNET, warFor, applyWar, warRequest, warSnapshot, keepSnapshot, clientWarTick, earn, WAR } from './campaign.js';
+import { callJeep as campJeep, callOsprey as campOsprey, WNET, warFor, applyWar, warRequest, warSnapshot, keepSnapshot, clientWarTick, earn, WAR } from './campaign.js';
 import { NETB } from './build.js';
 import { getProgress, addXP } from './progress.js';
 import { vehicles, packVehicle, vehicleById, spawnVehicle, forceId, enterSeat, leaveSeat, switchSeat, destroy, removeVehicle, useCargo, rearmFrom } from './vehicles.js';
@@ -55,6 +55,7 @@ export function initNet(me, ui) { ME = me; UI = ui; installHooks();
 const refreshLeader = () => { if (GAME.mode === 'ops') refreshCommanders(); else frontLeader(); };
 // Operations requests from a joiner (or the host's own screens): what to do, and the answer to show
 export function opsAct(a, m) {
+  if (GAME.mode === 'camp' && m?.a === 'osprey') return campOsprey(a) || '';
   if (GAME.mode !== 'ops' || GAME.state !== 'play' || !m) return 'No operation running';
   const x = num(m.x), z = num(m.z);
   switch (m.a) {
@@ -71,7 +72,7 @@ export function opsAct(a, m) {
     case 'unmark': return removeMark(a, m.id | 0);
     case 'relay': return relayMark(a, m.id | 0);
     case 'approve': return approveReq(a, m.id | 0, m.how === 'drop' ? 'drop' : 'jeep');
-    case 'osprey': return callOsprey(a);
+    case 'osprey': return GAME.mode === 'camp' ? campOsprey(a) : callOsprey(a);
   }
   return 'Unknown order';
 }
@@ -251,7 +252,7 @@ function hostMsg(rec, m) {
       send(rec, { t: 'msg', text: error || 'Vote recorded' }); return;
     }
     case 'rally': { const r = placeRally(a); send(rec, { t: 'msg', text: r || 'Spawn point placed' }); return; }
-    case 'ride': { send(rec, { t: 'msg', text: rideCall(a) }); return; }
+    case 'ride': { send(rec, { t: 'msg', text: GAME.mode === 'camp' && !a.veh && !a.jet && !a.p.ob ? campJeep(a) || '' : rideCall(a) }); return; }
     case 'jet': { const r = jetMsg(a, m); if (typeof r === 'string') send(rec, { t: 'msg', text: r }); return; }
     case 'js': { if (a.jet && a.jet.pilot === a) applyJetState(a.jet, m.s); return; }
     case 'ops': { const r = opsAct(a, m); if (m.a !== 'use') send(rec, { t: 'msg', text: r || ({ spawn: 'Spawn point set up', rmspawn: 'Spawn point removed', jeep: '4x4 ordered', jet: 'Jet ordered', drop: 'Supply drop ordered', off: 'Done', redeploy: 'Redeploying in 10 s: stay still', arty: 'Fire mission sent', mark: 'Marked', unmark: 'Mark removed', relay: 'Relayed to the commander', approve: 'Sent' }[m.a] || 'Done') }); return; }

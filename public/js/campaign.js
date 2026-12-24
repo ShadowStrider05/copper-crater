@@ -8,6 +8,8 @@
 import { WORLD, initWorld } from './reach.js';
 import { heightAt, WATER, paved, FIELDS } from './terrain.js';
 import { jets, spawnJet, removeJet } from './aircraft.js';
+import { freeOsprey, landingSpot, ospreyPickup } from './osprey.js';
+import { enterSeat } from './vehicles.js';
 import { actors, makeActor, spawnActor, NETF } from './actors.js';
 import { Brain, aiCfg } from './ai.js';
 import { navFollow, navReset, navUse, findPath } from './nav.js';
@@ -197,9 +199,20 @@ function take(n) {
   for (const a of [...actors]) if (a.camp?.node === n) removeActor(a);
   topUp(n);
 }
+// a soldier of a place or a battle group riding with a player (in their vehicle, or aboard their Osprey) isn't put
+// away with the place when the player drives off: he goes with them, as one of that player's squad
+function keepRider(a) {
+  if (a.team !== 'A' || !a.alive) return false;
+  const v = a.veh?.v, j = a.p.ob?.j || a.jet;
+  const lead = humans().find(h => h !== a && ((v && h.veh?.v === v) || (j && (h.p.ob?.j === j || h.jet === j))));
+  if (!lead) return false;
+  if (a.camp?.node) a.camp.node.g = Math.max(0, a.camp.node.g - 1);
+  if (a.camp?.group) a.camp.group.n = Math.max(0, a.camp.group.n - 1);
+  a.camp = { squad: true, lead }; WAR.squad.push(a); return true;
+}
 function unliven(n) {
   n.live = false;
-  for (const a of [...actors]) if (a.camp?.node === n) removeActor(a);
+  for (const a of [...actors]) if (a.camp?.node === n && !keepRider(a)) removeActor(a);
   delete n.hold;
 }
 // an OPERA battle group marching near you is a real squad on the road
@@ -213,7 +226,7 @@ function unlivenGroup(g) {
   g.live = false;
   const alive = actors.filter(a => a.camp?.group === g && a.alive);
   if (alive.length) { g.x = alive.reduce((s, a) => s + a.p.x, 0) / alive.length; g.z = alive.reduce((s, a) => s + a.p.z, 0) / alive.length; }
-  for (const a of [...actors]) if (a.camp?.group === g) removeActor(a);
+  for (const a of [...actors]) if (a.camp?.group === g && !keepRider(a)) removeActor(a);
 }
 // the dead come off the numbers once
 function tally() {
@@ -447,7 +460,7 @@ export function updateWar(dt) {
   updateCapture(dt);
   updateMissions(dt);
   BH.humans = H; updateBuild(dt, player, actors, BH);
-  updateAir(H);
+  updateAir(H); deliveries();
   warLink(dt);
   // the side that holds a place puts its broken buildings back up over time (ten minutes after they broke,
   // once you're not looking right at them); players can do it at once from build mode, for money
@@ -466,12 +479,21 @@ export function updateWar(dt) {
   if ((WAR.saveT -= dt) <= 0) { WAR.saveT = 30; saveWar(); }
 }
 // after a death: the place you hold nearest to where you fell (towns, cities and Fort Albion)
-export function warRespawn(pl) {
-  const ok = WAR.nodes.filter(n => n.own === 'P' && (n.kind === 'city' || n.kind === 'town' || n.kind === 'hq' || n.kind === 'airfield')).concat(tents().map(t => ({ x: t.x + 3, z: t.z + 3, kind: 'tent', tent: true })));
-  if (!ok.length) return null;
-  const n = ok.reduce((b, n) => dist(n, pl.p) < dist(b, pl.p) ? n : b, ok[0]);
-  if (n.tent) return { x: n.x, z: n.z };
-  return spot(n, zoneR(n)) || { x: n.x, z: n.z };
+// where you can come back in after dying: your side's tents (nearest first), then the cities, towns, airfields and
+// headquarters your side holds, nearest first; up to six, picked on the death screen
+const SPAWN_KINDS = ['city', 'town', 'hq', 'airfield'];
+export function spawnChoices(pl) {
+  if (!WAR.on || !pl) return [];
+  const at = pl.p, near = o => WAR.nodes.reduce((b, n) => dist(n, o) < dist(b, o) ? n : b, WAR.nodes[0]);
+  const T = tents().map(t => ({ x: t.x, z: t.z, name: `Tent near ${near(t)?.n || 'the front'}`, tent: true, d: dist(t, at) })).sort((a, b) => a.d - b.d).slice(0, 3);
+  const P = WAR.nodes.filter(n => n.own === 'P' && SPAWN_KINDS.includes(n.kind)).map(n => ({ x: n.x, z: n.z, name: n.n, node: n, d: dist(n, at) })).sort((a, b) => a.d - b.d).slice(0, 6 - T.length);
+  return T.concat(P);
+}
+export function warRespawn(pl, opt = 0) {
+  const all = spawnChoices(pl), c = all[opt | 0] || all[0];
+  if (!c) return null;
+  if (c.tent) { for (let k = 0; k < 12; k++) { const a = k * 0.52, x = c.x + Math.cos(a) * 3.5, z = c.z + Math.sin(a) * 3.5; if (isFree(x, z, 0.45, heightAt(x, z) + 0.4, heightAt(x, z) + 1.8)) return { x, z }; } return { x: c.x + 3, z: c.z + 3 }; }
+  return spot(c.node, zoneR(c.node)) || { x: c.x, z: c.z };
 }
 export const warStats = () => ({ mine: WAR.nodes.filter(n => n.own === 'P').length, all: WAR.nodes.length, groups: WAR.groups.length, missions: WAR.missions.filter(m => !m.done).length, stock: WAR.stock });
 
@@ -680,7 +702,7 @@ function airPark(a, i, type) {
   const f = a.f; if (type === 'v22') return { x: f.x0 + (f.x1 - f.x0) / 2 - 150 + i * 45, z: f.z - 72, yaw: -Math.PI / 2 };
   return { x: f.x0 + 90 + i * 48, z: f.z + (i % 2 ? 11 : -11), yaw: -Math.PI / 2 };
 }
-const parked = (j, a) => j && j.alive && !j.pilot && Math.hypot(j.x - (a.f.x0 + a.f.x1) / 2, j.z - a.f.z) < (a.f.x1 - a.f.x0) / 2 + 250 && j.onGround;
+const parked = (j, a) => j && j.alive && !j.pilot && !j.call && Math.hypot(j.x - (a.f.x0 + a.f.x1) / 2, j.z - a.f.z) < (a.f.x1 - a.f.x0) / 2 + 250 && j.onGround;
 function updateAir(H) {
   if (!AIR.length) return;
   for (const a of AIR) {
@@ -737,4 +759,58 @@ export function applyOrder(o) {
   WAR.groups.push({ id: gid++, side: 'E', x: f.x, z: f.z, n, to: t.id, from: f.id, raid: o.k === 'raid' || undefined });
   if (nearH(t) < 5000 || WAR.intelT > 0) say(`OPERA is moving on ${t.n}`, 6);
   return true;
+}
+
+// ---------------------------------------------------------------- pickups: a 4x4 or the Osprey comes for you
+// Paid from your own money first, then the side's (a joined player's from the side's). A 4x4 drives in from the
+// direction of the nearest place you hold, its driver gets out when you're aboard and joins your squad. The Osprey
+// flies itself from wherever it is (or is rolled out at your nearest airfield that has one ready), lands close by with
+// the ramp toward you and waits about two and a half minutes; take the pilot's seat to fly it yourself.
+const RIDE_COST = { jeep: 150, osprey: 400 };
+function payRide(pl, cost) {
+  if (pl.remote) { if (WAR.bank < cost) return `Not enough money ($${cost})`; WAR.bank -= cost; return null; }
+  const why = ECON.can({ cost, mat: 0 }, pl); if (why) return why; ECON.pay({ cost, mat: 0 }, pl); return null;
+}
+export function callJeep(pl) {
+  if (!WAR.on || NETF.client) return null;
+  if (!pl.alive || pl.downed > 0) return 'Not now';
+  if (pl.veh || pl.jet || pl.p.ob) return 'Get out first';
+  if (actors.some(a => a.camp?.delivery && a.camp.lead === pl && a.alive && a.veh)) return 'Your 4x4 is already on its way';
+  const home = WAR.nodes.filter(n => n.own === 'P').sort((a, b) => dist(a, pl.p) - dist(b, pl.p))[0];
+  if (!home) return 'You hold nowhere a 4x4 can come from';
+  // it starts about 600 m out on that side (or at the place, if that's nearer), on open ground it can drive from
+  const d = dist(home, pl.p), k = d > 650 ? 600 / d : 1, cx = pl.p.x + (home.x - pl.p.x) * k, cz = pl.p.z + (home.z - pl.p.z) * k;
+  const s = vehicleSpot(cx, cz, 120, 3.2); if (!s || heightAt(s.x, s.z) < WATER + 0.5) return 'No way for a 4x4 to reach you here';
+  const why = payRide(pl, RIDE_COST.jeep); if (why) return why;
+  const v = spawnVehicle('A', s.x, s.z, yawTo(s.x, s.z, pl.p.x, pl.p.z), 'ranger');
+  const drv = newSoldier('A', 'rifleman', { squad: true, lead: pl, delivery: true });
+  spawnActor(drv, s.x + 3, s.z + 3, 0); drv.ai.reset(); enterSeat(drv, v, 0); WAR.squad.push(drv);
+  navUse(pl.p.x, pl.p.z); drv.ai.order = { x: pl.p.x, z: pl.p.z, stop: 10, pickup: pl };
+  return `A 4x4 is coming from the direction of ${home.n} ($${RIDE_COST.jeep}). Its driver hands it over when you're in`;
+}
+export function callOsprey(pl) {
+  if (!WAR.on || NETF.client) return null;
+  if (!pl.alive || pl.downed > 0) return 'Not now';
+  if (pl.veh || pl.jet || pl.p.ob) return 'Get out first';
+  let j = freeOsprey('A', pl.p.x, pl.p.z, pl);
+  if (!j) {
+    // none about: roll out the one at your nearest airfield that has it ready
+    for (const a of AIR.filter(a => a.f && a.node.own === 'P').sort((p, q) => dist(p.node, pl.p) - dist(q.node, pl.p))) {
+      const i = a.slots.findIndex(sl => sl.type === 'v22' && !sl.jet && WAR.clock >= sl.ready); if (i < 0) continue;
+      const sl = a.slots[i], p = airPark(a, i, 'v22');
+      sl.jet = spawnJet('A', p.x, p.z, p.yaw, 0, 'v22'); sl.jet.slot = 100 + i; sl.jet.campSlot = sl; j = sl.jet; break;
+    }
+  }
+  if (!j) return 'No Osprey is free: one at an airfield you hold comes back 5 minutes after it was lost';
+  const spot = landingSpot(pl.p.x, pl.p.z); if (!spot) return 'Nowhere flat and open for the Osprey to land near you';
+  if (j.call?.by !== pl) { const why = payRide(pl, RIDE_COST.osprey); if (why) return why; }
+  const eta = ospreyPickup(j, pl, spot);
+  return `The Osprey is coming for you ($${RIDE_COST.osprey}): about ${eta < 120 ? `${eta} s` : `${Math.round(eta / 60)} min`}. It lands close by with the ramp toward you`;
+}
+// the 4x4's driver: once you're aboard he gets out and joins your squad (so the wheel is yours)
+function deliveries() {
+  for (const a of actors) {
+    const c = a.camp; if (!c?.delivery || !a.alive || !a.veh) continue;
+    if (c.lead?.veh?.v === a.veh.v && Math.abs(a.veh.v.speed) < 2) { a.ai.order = null; a.ai.waitT = 0; a.ai.dismount = true; c.delivery = false; }
+  }
 }

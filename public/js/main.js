@@ -26,7 +26,7 @@ import { rearmPulse } from './supplies.js';
 import { EYES } from './rangermodel.js';
 import { toggleMap, updateMap, mapOpen, initMapUI } from './bigmap.js';
 import { tickAI, indexFoliage, aiCfg, clearIntel } from './ai.js';
-import { objectives as campObjectives, cycleTrack, giveOrder, setUseHeld, moneyLine, ORDER_NAMES } from './campaign.js';
+import { objectives as campObjectives, cycleTrack, giveOrder, setUseHeld, moneyLine, ORDER_NAMES, spawnChoices as campSpawns, callJeep as campJeep, callOsprey as campOsprey } from './campaign.js';
 import { BM, PIECES, PIECE_KEYS, setBuildMode, buildPreview, buildPlace, aimPoint, repairInfo } from './build.js';
 import { GAME, initModes, startRange, startCamp, startCampFrom, startTDM, startFront, startOpsMode, opsCommander, refreshCommanders, lobbyLeader, castVote, placeRally, spawnOptions, teamLives, updateMode, respawnPlayer, outOfZone, RADIUS, HOLD } from './mode.js';
 import { rideCall, opsView, setUsing, drawOps, OTYPES, R_USE, R_HOLD, T as OPT, DIFFS, LIVES, BUDGETS } from './ops.js';
@@ -184,8 +184,8 @@ const FOOT_ACTIONS = [
   ['binos', 'Binoculars (click to range)', ['KeyN']],
   ['command', 'Command map · objectives, orders, respawn (Operations)', ['KeyJ']],
   ['drag', 'Drag a downed teammate (press again to let go)', ['KeyY']],
-  ['radio', 'Radio: call riders into your 4x4 · everyone out · ask for a pickup', ['KeyK']],
-  ['osprey', 'Call the Osprey to pick you up (Operations)', ['KeyO']],
+  ['radio', 'Radio: call riders into your 4x4 · everyone out · ask for a pickup (Campaign: a 4x4 comes for you)', ['KeyK']],
+  ['osprey', 'Call the Osprey to pick you up (Operations and Campaign)', ['KeyO']],
   ['tracker', 'Objective tracker on / off (Campaign)', ['KeyL']], ['trackNext', 'Track the next objective (Campaign)', ['KeyP']],
   ['build', 'Build mode on / off (Campaign): 1-8 pick, click place, R turn, right click leave', ['KeyU']], ['order', 'Next order for your squad (Campaign): follow, hold, build, attack', ['KeyI']],
 ];
@@ -916,6 +916,9 @@ function updateHud(dt) {
     } else if (GAME.mode === 'front') {
       const opts = spawnOptions(ME);
       setT('overQ', ME.lives <= 0 ? 'No lives left · watch your team' : GAME.respawnT > 0 ? `Respawn in ${Math.ceil(GAME.respawnT)} s · ${ME.lives} lives left` : opts.map((o, i) => `${kn('slot' + (i + 1))}: ${o.name} (${Math.round(Math.hypot(o.x - GAME.front.points[GAME.front.active].x, o.z - GAME.front.points[GAME.front.active].z))} m from point)`).join(' · ') + ` · ${ME.lives} lives left`);
+    } else if (GAME.mode === 'camp') {
+      const opts = campSpawns(ME);
+      setT('overQ', GAME.respawnT > 0 ? `Respawn in ${Math.ceil(GAME.respawnT)} s` : opts.length ? `Pick where to come back in: ${opts.map((o, i) => `${i + 1}: ${o.name} (${fmtD(o.d)})`).join(' · ')}` : `Press ${kn('jump')} to respawn`);
     } else setT('overQ', GAME.respawnT > 0 ? `Respawn in ${Math.ceil(GAME.respawnT)} s` : `Press ${kn('jump')} to respawn · Esc to change loadout`);
   } else if (ME.downed > 0) {
     over.style.display = 'grid'; setT('overH', 'Downed');
@@ -1663,6 +1666,12 @@ function frameBody(now) {
           const k = KP('slot3') ? 2 : KP('slot2') ? 1 : (KP('slot1') || KP('jump')) ? 0 : -1;
           if (k >= 0 && k < spawnOptions(ME).length && respawnPlayer(k)) equip(ME);
         }
+        else if (GAME.mode === 'camp') {
+          // your choice: 1 to 6 (Space: the first, nearest tent or place)
+          let k = -1; for (let i = 0; i < 6; i++) if (pressed.has('Digit' + (i + 1))) { k = i; pressed.delete('Digit' + (i + 1)); }
+          if (k < 0 && KP('jump')) k = 0;
+          if (k >= 0 && k < Math.max(1, campSpawns(ME).length) && respawnPlayer(k)) equip(ME);
+        }
         else if (KP('jump') || GAME.respawnT < -10) { respawnPlayer(); equip(ME); }
       }
     } else {
@@ -1688,8 +1697,9 @@ function frameBody(now) {
         if (rt.reviveT >= 4) { rt.reviveT = 0; rt.stabSent = false; revive(rt, ME); ME.reviving = null; }
       }
       else { if (ME.reviving) { ME.reviving.reviveT = 0; ME.reviving.stabSent = false; } ME.reviving = null; }
+      if (KP('osprey') && GAME.mode === 'camp' && !ME.jet) { if (isClient()) netOps({ a: 'osprey' }); else msg(campOsprey(ME) || '', 4); }
       if (KP('osprey') && GAME.mode === 'ops' && !ME.jet) { if (isClient()) netOps({ a: 'osprey' }); else msg(opsAct(ME, { a: 'osprey' }), 3); }
-      if (KP('radio') && GAME.mode !== 'range') { if (isClient()) NET.peer?.send({ t: 'ride' }); else msg(rideCall(ME), 2.5); }
+      if (KP('radio') && GAME.mode !== 'range') { if (isClient()) NET.peer?.send({ t: 'ride' }); else msg(GAME.mode === 'camp' && !ME.veh && !ME.jet && !P.ob ? campJeep(ME) || '' : rideCall(ME), 4); }
       if (KP('rally') && GAME.mode === 'front') { const r = placeRally(ME); if (r) msg(r, 1.6); }
       // get in a vehicle with F (reviving a teammate comes first)
       if (KP('map')) openMap();
