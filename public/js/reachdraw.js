@@ -27,8 +27,11 @@ const paveCol = (x, z, o) => { const pv = paved(x, z); if (!pv) return false; co
 // a patch of land (n x n quads, step apart) with skirts; sample(x, z) its height, colour(a, b, x, z, h, o) its colour
 const _o = [0, 0, 0];
 function patchGeo(x0, z0, n, step, sample, skirt, colour) {
-  const pos = [], col = [], idx = [];
-  const v = (x, z, drop, a, b) => { const h = sample(x, z); pos.push(x, h - drop, z); colour(a, b, x, z, h, _o); col.push(_o[0], _o[1], _o[2]); return pos.length / 3 - 1; };
+  const pos = [], col = [], nor = [], idx = [];
+  // normals from the heights on either side (not from the triangles: those along an edge would lean into the skirt and
+  // draw a dark line along every patch's border)
+  const v = (x, z, drop, a, b) => { const h = sample(x, z); pos.push(x, h - drop, z); colour(a, b, x, z, h, _o); col.push(_o[0], _o[1], _o[2]);
+    const hx = (sample(x + step, z) - sample(x - step, z)) / (2 * step), hz = (sample(x, z + step) - sample(x, z - step)) / (2 * step), l = Math.hypot(hx, 1, hz); nor.push(-hx / l, 1 / l, -hz / l); return pos.length / 3 - 1; };
   for (let b = 0; b <= n; b++) for (let a = 0; a <= n; a++) v(x0 + a * step, z0 + b * step, 0, a, b);
   for (let b = 0; b < n; b++) for (let a = 0; a < n; a++) { const p = a + b * (n + 1), q = p + 1, r = p + n + 1, s = r + 1; idx.push(p, r, q, q, r, s); }
   const edge = list => { for (let k = 0; k < list.length - 1; k++) { const [a1, b1] = list[k], [a2, b2] = list[k + 1], t1 = a1 + b1 * (n + 1), t2 = a2 + b2 * (n + 1);
@@ -37,7 +40,7 @@ function patchGeo(x0, z0, n, step, sample, skirt, colour) {
   for (let b = 0; b <= n; b++) L.push([0, b]); edge(L); L.length = 0; for (let b = 0; b <= n; b++) L.push([n, b]); edge(L);
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  g.setIndex(idx); g.computeVertexNormals(); g.computeBoundingSphere();
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setIndex(idx); g.computeBoundingSphere();
   const m = new THREE.Mesh(g, terrainMat); m.receiveShadow = true; m.matrixAutoUpdate = false; return m;
 }
 const gridAt = (x, z) => { const i = Math.round((x - X0) / STEP), j = Math.round((z - Z0) / STEP); return H[Math.min(NX - 1, Math.max(0, i)) + Math.min(NZ - 1, Math.max(0, j)) * NX]; };
@@ -54,10 +57,10 @@ function nearTileMesh(t) {
   return patchGeo(t.x0, t.z0, TN - 1, TS, sample, 3, colour);
 }
 export const landStats = { big: 0, mid: 0, near: 0 };
-const VIEW = { far: 9000, mid: 1900, near: 560 };
+const VIEW = { far: 10800, mid: 1900, near: 560 }; // (far: past the fog, so high up no water shows beyond the land)
 let buildBudget = 0;
 function updateLand(px, pz) {
-  buildBudget = 2;
+  buildBudget = 2; const now = performance.now();
   let nb = 0, nm = 0, nn = 0;
   const bd = (x, z, s) => Math.max(0, Math.hypot(x - px, z - pz) - s * 0.71);
   const ri = Math.ceil(VIEW.far / BIGP) + 1, ci = Math.floor(px / BIGP), cj = Math.floor(pz / BIGP);
@@ -74,7 +77,7 @@ function updateLand(px, pz) {
     if (p.m) p.m.visible = false;
     // within reach: its sixteen middle patches, each split into its four tiles close up
     for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) {
-      const mi = i * 4 + a, mj = j * 4 + b, q = midPatch(mi, mj), dm = bd(q.x, q.z, MIDP);
+      const mi = i * 4 + a, mj = j * 4 + b, q = midPatch(mi, mj), dm = bd(q.x, q.z, MIDP); q.used = now;
       const near = dm < VIEW.near && [0, 1].every(u => [0, 1].every(v => { const t = tiles.get(tkey(mi * 2 + u, mj * 2 + v)); return t && t.h; }));
       if (near) {
         for (let u = 0; u < 2; u++) for (let v = 0; v < 2; v++) { const tk = tkey(mi * 2 + u, mj * 2 + v), t = tiles.get(tk); if (!tileMesh.has(tk) && buildBudget-- > 0) { const m = nearTileMesh(t); m.visible = false; WG.add(m); tileMesh.set(tk, m); t.data.land = m; } }
@@ -87,8 +90,9 @@ function updateLand(px, pz) {
       if (q.m) { q.m.visible = true; nm++; }
     }
   }
-  // free middle patches and close-up land well out of reach
-  for (const [k, q] of mids) if (q.m && bd(q.x, q.z, MIDP) > VIEW.mid + 900) { WG.remove(q.m); q.m.geometry.dispose(); q.m = null; mids.delete(k); }
+  // free middle patches whose big patch hasn't been split up for a while (a big patch near you is drawn as its sixteen
+  // middle ones, even those well out: freeing them by their own distance left holes the water showed through)
+  for (const [k, q] of mids) if (q.m && now - (q.used || 0) > 4000) { WG.remove(q.m); q.m.geometry.dispose(); q.m = null; mids.delete(k); }
   for (const [k, m] of tileMesh) { const t = tiles.get(k); if (!t || bd(t.cx, t.cz, TILE) > VIEW.near + 500) { WG.remove(m); m.geometry.dispose(); tileMesh.delete(k); if (t) t.data.land = null; } }
   landStats.big = nb; landStats.mid = nm; landStats.near = nn;
   return buildBudget < 0;
@@ -254,3 +258,14 @@ export function updateReach(px, pz, view = 1, dt = 0.016) {
 }
 export function disposeReach() { clearTraffic(); disposeUrban(); bigs.clear(); mids.clear(); tileMesh.clear(); WG = null; water = null; BRIDGES = null; }
 export { forest, placeAt };
+// (a self-check: which level of the land is drawn at a point, or null where nothing is)
+export function _landAt(x, z) {
+  const b = bigs.get(pk(x, z, BIGP)); if (b?.m?.visible) return 'big';
+  const q = mids.get(pk(x, z, MIDP)); if (q?.m?.visible) return 'mid';
+  for (const [k, m] of tileMesh) { if (!m.visible) continue; const t = tiles.get(k); if (t && x >= t.x0 && x < t.x0 + TILE && z >= t.z0 && z < t.z0 + TILE) return 'near'; }
+  return null;
+}
+export function _landDebug(x, z) {
+  const b = bigs.get(pk(x, z, BIGP)), q = mids.get(pk(x, z, MIDP));
+  return { big: b ? { i: b.i, j: b.j, has: !!b.m, vis: b.m?.visible } : null, mid: q ? { i: q.i, j: q.j, has: !!q.m, vis: q.m?.visible } : null, last: THROTTLE };
+}

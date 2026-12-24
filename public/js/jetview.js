@@ -1,6 +1,6 @@
 // Flying a jet yourself: the controls, the chase and cockpit cameras, the targeting pod and the green HUD.
 import * as THREE from 'three';
-import { scene } from './world.js';
+import { scene, sky } from './world.js';
 import { heightAt, WATER } from './terrain.js';
 import { SENSE, dropChaff, jets, shots, count, locked, lockNeed, gLocked, gunLead, instructor, leaveJet, dropFlares, startRearm, canRearm, bombSolution, groundHit, agl, fireMissile, dropBomb, jcfg, pilotGun, onOwnField, fieldOf, fireAGM, fireRocket, rocketStep, rocketImpact, WNAME, isBomb, isRocket, BOMBS, ROCKETS, firstOf } from './aircraft.js';
 import { A10_EYE } from './a10model.js';
@@ -258,7 +258,21 @@ export const jetFilter = () => !VIEW.pod ? '' : VIEW.ir ? 'contrast(1.15)' : 'gr
 const HOT = 5, coldMat = new THREE.MeshLambertMaterial({ color: 0x5a5a5a }), hotMat = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false });
 const tagHot = root => { if (!root || root.userData.hotTag) return; root.userData.hotTag = true; root.traverse(o => o.layers.enable(HOT)); };
 const hidden = [];
+// High up, the land kilometres away and the water just under it are too close together for the depth buffer to tell
+// which is in front, with the near plane a few centimetres out (they flicker: blue water through the fields). So when
+// the eye is well off the ground the world is drawn in two parts: everything from some metres out with a near plane that
+// far, then what's closer on top with the usual one.
 export function renderWorld(renderer, scene, camera, me) {
+  const agl = camera.position.y - Math.max(heightAt(camera.position.x, camera.position.z), WATER);
+  if (agl < 25 || camera.far < 1000) { drawWorld(renderer, scene, camera, me); return; }
+  const n0 = camera.near, f0 = camera.far, n1 = Math.min(40, Math.max(1.5, agl * 0.05)), au = renderer.shadowMap.autoUpdate;
+  camera.near = n1; camera.updateProjectionMatrix(); drawWorld(renderer, scene, camera, me);
+  // second pass for what's close: the sky (drawn at the far plane) and the background stay as the first pass left them
+  renderer.clearDepth(); renderer.shadowMap.autoUpdate = false; const sv = sky.visible, bg = scene.background; sky.visible = false; scene.background = null;
+  camera.near = n0; camera.far = n1 * 1.05 + 0.5; camera.updateProjectionMatrix(); drawWorld(renderer, scene, camera, me);
+  sky.visible = sv; scene.background = bg; renderer.shadowMap.autoUpdate = au; camera.far = f0; camera.updateProjectionMatrix();
+}
+function drawWorld(renderer, scene, camera, me) {
   if (!(VIEW.pod && VIEW.ir && me?.jet && me.alive)) { renderer.render(scene, camera); return; }
   for (const a of actors) if (a.alive && a.body?.root) tagHot(a.body.root);
   for (const v of vehicles) if (v.alive) tagHot(v.root);
