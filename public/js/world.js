@@ -38,6 +38,34 @@ const skyMat = new THREE.ShaderMaterial({
     }`,
 });
 export const sky = new THREE.Mesh(new THREE.SphereGeometry(5200, 32, 16), skyMat);
+// light from the whole sky (image-based lighting): a small picture of the sky all round, with the ground's colour below
+// the horizon, blurred into the lighting every shiny or matte surface picks up. It takes the place of most of the flat fill
+// light. The picture is worked out here rather than drawn, so it comes out the same on every computer.
+let envRT = null;
+const ENV_GROUND = new THREE.Color().setRGB(0.3, 0.26, 0.19), ENV_SCALE = 0.55; // the ground below the horizon: sunlit earth, as light bounced up from it
+function skyPicture(float) {
+  const W = 128, Hh = 64, d = new Float32Array(W * Hh * 4), c = new THREE.Color(), sd = SUN_DIR;
+  for (let j = 0; j < Hh; j++) {
+    const th = ((j + 0.5) / Hh - 0.5) * Math.PI, y = Math.sin(th), cy = Math.cos(th);
+    for (let i = 0; i < W; i++) {
+      const ph = ((i + 0.5) / W - 0.5) * Math.PI * 2, x = cy * Math.cos(ph), z = cy * Math.sin(ph);
+      c.copy(SKY_HOR).lerp(SKY_TOP, Math.pow(Math.max(y, 0), 0.55));
+      const g = y >= 0 ? 0 : Math.min(1, -y / 0.12); const gg = g * g * (3 - 2 * g); c.lerp(ENV_GROUND, gg);
+      const s = Math.max(x * sd.x + y * sd.y + z * sd.z, 0), sun = y > 0 ? Math.pow(s, 60) * 3 + Math.pow(s, 6) * 0.3 : 0;
+      const o = (j * W + i) * 4; d[o] = (c.r + sun) * ENV_SCALE; d[o + 1] = (c.g + sun * 0.93) * ENV_SCALE; d[o + 2] = (c.b + sun * 0.78) * ENV_SCALE; d[o + 3] = 1;
+    }
+  }
+  let t;
+  if (float) t = new THREE.DataTexture(d, W, Hh, THREE.RGBAFormat, THREE.FloatType);
+  else { const h = new Uint16Array(d.length); for (let k = 0; k < d.length; k++) h[k] = THREE.DataUtils.toHalfFloat(d[k]); t = new THREE.DataTexture(h, W, Hh, THREE.RGBAFormat, THREE.HalfFloatType); }
+  t.mapping = THREE.EquirectangularReflectionMapping; t.magFilter = t.minFilter = THREE.LinearFilter; t.needsUpdate = true; return t;
+}
+export function buildEnvironment(renderer, on = true) {
+  envRT?.dispose(); envRT = null; scene.environment = null; hemi.intensity = 1.25; grassAmb.value.setRGB(0, 0, 0);
+  if (!on) return;
+  const pic = skyPicture(!!globalThis.__ccPostFloat), pm = new THREE.PMREMGenerator(renderer); envRT = pm.fromEquirectangular(pic); pm.dispose(); pic.dispose();
+  scene.environment = envRT.texture; hemi.intensity = 0.3; grassAmb.value.setRGB(0.2, 0.22, 0.24);
+}
 sky.frustumCulled = false; sky.renderOrder = -1; scene.add(sky);
 
 // ---------- terrain colours
@@ -256,9 +284,11 @@ export function updateLOD(px, pz) {
 
 // ---------- grass
 export const wind = { value: 0 };
+const grassAmb = { value: new THREE.Color(0, 0, 0) }; // the sky's fill light for grass (it doesn't take the sky lighting itself)
 const grassMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
 grassMat.onBeforeCompile = sh => {
-  sh.uniforms.uTime = wind;
+  sh.uniforms.uTime = wind; sh.uniforms.uAmb = grassAmb;
+  sh.fragmentShader = 'uniform vec3 uAmb;\n' + sh.fragmentShader.replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n  reflectedLight.indirectDiffuse += uAmb * diffuseColor.rgb;');
   sh.vertexShader = 'uniform float uTime;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
     #ifdef USE_INSTANCING
       vec2 ip = instanceMatrix[3].xz;

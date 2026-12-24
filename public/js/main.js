@@ -3,6 +3,8 @@ import * as THREE from 'three';
 import { generateAsync, heightAt, MAP, MAPS, MAPID, setMap, rememberMap, opsOnly, campOnly, PLAYX, H, STREAM } from './terrain.js';
 import { loadBytes, saveBytes, floats, saved as mapsSaved } from './mapcache.js';
 import { buildLayout, props, TDM, SPAWN } from './layout.js';
+import { buildEnvironment } from './world.js';
+import { setPost, postBegin, postAO, postEnd } from './post.js';
 import { scene, sky, followSun, buildTerrain, terrainColours, buildVegetation, buildProps, updateGrass, resetGrass, updateTargets, updateLOD, wind, gfx, sun, disposeWorld, updateStreamWorld } from './world.js';
 import { setFoci, updateStream, settleStream } from './stream.js';
 import { resetCollide } from './collide.js';
@@ -68,15 +70,17 @@ const camera = new THREE.PerspectiveCamera(S.fov, 1, 0.08, 6000);
 camera.rotation.order = 'YXZ'; scene.add(camera);
 function applyGfx() {
   const q = S.gfx;
-  renderer.setPixelRatio((q === 'low' ? 0.75 : q === 'med' ? 1 : Math.min(devicePixelRatio, 1.5)) * (S.res || 1));
+  renderer.setPixelRatio((q === 'low' ? 0.75 : q === 'med' ? 1 : q === 'high' ? Math.min(devicePixelRatio, 1.5) : Math.min(devicePixelRatio, 2)) * (S.res || 1));
   renderer.shadowMap.enabled = q !== 'low'; sun.castShadow = q !== 'low';
-  renderer.shadowMap.type = q === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+  renderer.shadowMap.type = q === 'high' || q === 'ultra' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
   $('perf').style.display = S.perf ? 'block' : 'none';
-  const ms = q === 'high' ? 2048 : 1024;
+  const ms = q === 'ultra' ? 4096 : q === 'high' ? 2048 : 1024;
   if (sun.shadow.mapSize.x !== ms) { sun.shadow.mapSize.set(ms, ms); sun.shadow.map?.dispose(); sun.shadow.map = null; }
-  gfx.grassRadius = q === 'low' ? 40 : q === 'med' ? 60 : 90; gfx.grassDensity = q === 'low' ? 0.6 : q === 'med' ? 0.9 : 1.15; gfx.view = q === 'low' ? 0.65 : q === 'med' ? 0.85 : 1.15;
+  gfx.grassRadius = q === 'low' ? 40 : q === 'med' ? 60 : q === 'high' ? 90 : 120; gfx.grassDensity = q === 'low' ? 0.6 : q === 'med' ? 0.9 : q === 'high' ? 1.15 : 1.3; gfx.view = q === 'low' ? 0.65 : q === 'med' ? 0.85 : q === 'high' ? 1.15 : 1.3;
+  setPost(q); if (envFor !== (q !== 'low')) { envFor = q !== 'low'; buildEnvironment(renderer, envFor); }
   resetGrass(); resize();
 }
+let envFor = null;
 function resize() {
   const w = innerWidth, h = innerHeight;
   renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
@@ -1631,7 +1635,7 @@ function frameBody(now) {
   const t0 = performance.now();
   if (now - last > 60 && last) { perf.long++; perf.longMax = Math.max(perf.longMax, now - last); }
   const dt = Math.min(0.05, (now - last) / 1000); last = now; time += dt;
-  if (mapLoading) { netTick(dt); renderer.clear(); if (!drawLineup(dt)) renderer.render(scene, camera); return; } // a new map is being made: only keep the connection going
+  if (mapLoading) { netTick(dt); postBegin(renderer); renderer.clear(); if (!drawLineup(dt)) renderer.render(scene, camera); postEnd(renderer, performance.now() / 1000); return; } // a new map is being made: only keep the connection going
   wind.value = time;
   // online, the match keeps running while the menu is open: other people are still playing
   if ((playing || NET.role || opsScreenOpen() || mapOpen()) && GAME.state === 'play') {
@@ -1761,12 +1765,14 @@ function frameBody(now) {
   if ((lodT -= dt) <= 0) { lodT = 0.25; updateLOD(camera.position.x, camera.position.z); }
   if (STREAM) { setFoci(streamFoci()); updateStream(dt); updateStreamWorld(camera.position.x, camera.position.z, dt); }
   }
-  renderer.info.reset(); renderer.clear();
-  if (drawLineup(dt)) return;
-  renderWorld(renderer, scene, camera, ME);
+  renderer.info.reset(); postBegin(renderer); renderer.clear();
+  if (drawLineup(dt)) { postEnd(renderer, performance.now() / 1000); return; }
+  const split = renderWorld(renderer, scene, camera, ME);
+  postAO(renderer, camera, split);
   renderer.clearDepth();
   if (!scoped(ME) && ME.alive && !ME.veh && !ME.jet && !P.ob?.gun) renderer.render(gunScene, gunCam);
   if (ME.jet && ME.alive) renderCockpit(renderer, camera, ME.jet);
+  postEnd(renderer, performance.now() / 1000);
   if (S.perf) perfTick(dt, t1 - t0, performance.now() - t1);
 }
 
