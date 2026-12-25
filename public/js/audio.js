@@ -122,7 +122,10 @@ function makeIR(sec, decay, bright, early) {
 
 export function initAudio() {
   if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
-  try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch { return; }
+  // a slightly bigger output buffer (about 40 ms instead of the browser's 10 ms): with the game's graphics, streaming and
+  // up to 200 soldiers keeping the computer busy, the smallest buffer is what makes sound crackle and drop out
+  const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+  try { ctx = new AC({ latencyHint: 0.04 }); } catch { try { ctx = new AC(); } catch { return; } }
   const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -4; comp.knee.value = 8; comp.ratio.value = 3; comp.attack.value = 0.002; comp.release.value = 0.25;
   master = ctx.createGain(); master.gain.value = audio.volume;
   // two ways out: natural ears, or a small body-camera mic (thin low end, harsh presence, clips on loud shots)
@@ -226,8 +229,12 @@ export const reflectivity = () => refl;
 export function setListener(x, y, z, yaw, dt) {
   if (!(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) && Number.isFinite(yaw))) return; // a bad frame: keep the last good place
   if (ctx && ctx.state !== 'running') audio.kick?.();
+  // the game can place the listener twice in one frame (once more after vehicles move): time it by the clock, so the
+  // second call doesn't read as a standstill (it used to halve the speed the Doppler shift uses)
+  const now = performance.now(); dt = LIS.at ? Math.min(0.25, (now - LIS.at) / 1000) : dt; LIS.at = now;
+  if (dt > 0.0005) fitBudget(dt);
   // how fast the listener is moving (a jump of hundreds of metres in a frame is a respawn or a seat change, not speed)
-  if (dt > 0.001) {
+  if (dt > 0.004) {
     let vx = (x - LIS.x) / dt, vy = (y - LIS.y) / dt, vz = (z - LIS.z) / dt;
     if (vx * vx + vy * vy + vz * vz > 700 * 700) vx = vy = vz = 0;
     const k = Math.min(1, dt * 6); LIS.vx += (vx - LIS.vx) * k; LIS.vy += (vy - LIS.vy) * k; LIS.vz += (vz - LIS.vz) * k;
@@ -356,6 +363,13 @@ function route(n0, opt, head) {
 // panning is the costliest part. So: at most VOICES.max world sounds play at once, only the VOICES.hrtf loudest of them
 // get HRTF panning (the rest a cheap left/right panner), and when the budget is full the quietest sound gives way.
 const VOICES = { max: 32, hrtf: 10 };
+// when the computer is struggling (the game's frames are slow), the sound asks for less: fewer voices and less HRTF
+let frameT = 1 / 60;
+function fitBudget(dt) {
+  frameT += (Math.min(0.25, dt) - frameT) * 0.05;
+  const busy = frameT > 1 / 24 ? 2 : frameT > 1 / 38 ? 1 : 0;
+  VOICES.max = [32, 22, 14][busy]; VOICES.hrtf = [10, 5, 2][busy];
+}
 const active = []; let cur = null, wantHrtf = true;
 function track(src, g, end) { if (!cur) return; cur.srcs.push(src); if (g) cur.gains.push(g); if (end > cur.end) cur.end = end; }
 // roughly how loud a sound reaches you (explosions and launches count extra: they're what the fight is about)
@@ -810,7 +824,7 @@ export function ospreyVoice() {
 const guns = new Set(); let gunTick = null;
 function watchGun(v) {
   guns.add(v);
-  if (!gunTick) gunTick = setInterval(() => { const now = performance.now(); for (const g of guns) { if (g.dead()) { guns.delete(g); continue; } if (g.on() && now - g.seen > 450) g.release(); } }, 150);
+  if (!gunTick) gunTick = setInterval(() => { const now = performance.now(); for (const g of guns) { if (g.dead()) { guns.delete(g); continue; } if (g.on() && now - g.seen > 1500) g.release(); } }, 150);
 }
 // the A-10's GAU-8: a recorded burst, looped while the trigger is held, then the burst's own end.
 // From your own cockpit you hear the close recording; anyone else hears the strafing run, dulled by distance.
@@ -868,7 +882,7 @@ export function cannonVoice(kind) {
       if (dead) return; const t = ctx.currentTime, b = one('cannon_shot');
       seen.seen = performance.now(); firing = !!on; if (!Number.isFinite(vol)) vol = 0;
       g.gain.setTargetAtTime(on ? (b ? 0.12 : 0.35) * vol : 0, t, on ? 0.01 : 0.05); placePan(pan, at, t);
-      if (on && b) { if (!this.next || this.next < t) this.next = t; while (this.next < t + 0.12) { play(this.next, b, 0.55 * vol, pan || master, { rate: 0.95 + Math.random() * 0.12, echo: 0.25, room: 0.15 }); this.next += 1 / 16; } }
+      if (on && b) { if (!this.next || this.next < t) this.next = t; while (this.next < t + 0.2) { play(this.next, b, 0.55 * vol, pan || master, { rate: 0.95 + Math.random() * 0.12, echo: 0.25, room: 0.15 }); this.next += 1 / 16; } }
       else this.next = 0;
     },
     stop() { if (dead) return; dead = true; g.gain.setTargetAtTime(0, ctx.currentTime, 0.05); setTimeout(() => { for (const x of [o, n, lfo]) try { x.stop(); } catch {} }, 600); },
