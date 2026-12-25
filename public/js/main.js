@@ -2322,5 +2322,22 @@ async function prebakeMaps() {
   await mapsSaved();
   await globalThis.WHG.prebakeDone(true);
 }
+// Discord status through the WildHavenGames launcher: "Playing Copper Crater" with the mode and map.
+// Only in the launcher (WHG.setActivity); the launcher sends Discord at most one update every 15 s.
+if (globalThis.WHG?.setActivity && !globalThis.WHG.prebake) {
+  let lastAct = '';
+  const activity = () => {
+    if (!started || !MAP) return { details: 'In the menu', state: '' };
+    const where = GAME.mode === 'camp' ? `Campaign · ${MAP.name}` : GAME.mode === 'range' ? `Firing Range · ${MAP.name}` : GAME.mode === 'tdm' && TDM?.name ? `Team Deathmatch · ${TDM.name}, ${MAP.name}` : `${MODE_NAMES[GAME.mode] || 'Match'} · ${MAP.name}`;
+    const how = NET.role === 'client' ? 'Online match' : NET.role === 'host' && (S.listed || GAME.mode === 'camp' && NET.room) ? 'Hosting online' : GAME.mode === 'range' ? 'Practising' : 'Playing with bots';
+    return { details: where, state: how };
+  };
+  const sendActivity = () => {
+    let a; try { a = activity(); } catch { return; }
+    const k = a.details + '|' + a.state;
+    if (k !== lastAct) { lastAct = k; globalThis.WHG.setActivity(a).catch?.(() => {}); }
+  };
+  setInterval(sendActivity, 5000); setTimeout(sendActivity, 1500);
+}
 if (globalThis.WHG?.prebake) prebakeMaps();
 else if (hot?.ready) hot.ready(d => boot(d)); else boot(hot?.data);
