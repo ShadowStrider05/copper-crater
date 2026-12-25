@@ -26,7 +26,7 @@ import { updateFx, fxHooks } from './fx.js';
 import { segment } from './collide.js';
 import { jets, updateJets, nearestJet, enterJet, jcfg } from './aircraft.js';
 import { cabinWalk, cabinUse, carryYaw, tryBoard, board, doorOut, canOpenChute, fallHeight, updateChutes, isTilt, updateAboard, nearOsprey, manGun, fireRampGun, rgReady, sitDown, standUp } from './osprey.js';
-import { jetControls, jetCamera, renderCockpit, drawJetHud, hideJetHud, leftJet, enteredJet, jetFilter, renderWorld } from './jetview.js';
+import { jetControls, holdFlight, jetCamera, renderCockpit, drawJetHud, hideJetHud, leftJet, enteredJet, jetFilter, renderWorld } from './jetview.js';
 import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSeat, switchSeat, aimGun, fireGun, atVehicleCargo, useCargo, truckAt, vhooks, TRUCK_FULL } from './vehicles.js';
 import { rearmPulse } from './supplies.js';
 import { EYES } from './rangermodel.js';
@@ -1806,7 +1806,7 @@ function frameBody(now) {
       else if (!ME.veh && !ME.jet && ME.downed <= 0 && !rt && KP('use') && nearestJet(ME)) { const nj = nearestJet(ME); if (isClient()) NET.peer?.send({ t: 'jet', a: 'in', id: nj.id }); else enterJet(ME, nj); vehPressT = time; }
       else if (!ME.veh && !ME.jet && ME.downed <= 0 && !rt && KP('use')) { const nv = nearestVehicle(ME); if (nv) { const i = freeSeat(nv); if (i < 0) msg('No free seats', 1); else if (isClient()) netVeh({ a: 'in', id: nv.id, s: i }); else if (enterSeat(ME, nv, i)) msg(`${nv.spec.name} · ${nv.spec.seats[i].name}`, 1.4); vehPressT = time; } }
       if (P.ob) carryYaw(ME);
-      const ev = ME.jet ? (jetControls(ME.jet, dt, { kd: K, kp: KP, mouseL, mouseR, wheel, P, firePressed, client: isClient(), me: ME, noUse: time - vehPressT < 0.4 }), []) : ME.veh ? (vehicleControls(dt), []) : P.ob ? cabinWalk(ME, inp, dt) : updatePlayer(P, inp, dt);
+      const ev = ME.jet ? ((playing ? jetControls(ME.jet, dt, { kd: K, kp: KP, mouseL, mouseR, wheel, P, firePressed, client: isClient(), me: ME, noUse: time - vehPressT < 0.4 }) : holdFlight(ME.jet, dt, P)), []) : ME.veh ? (vehicleControls(dt), []) : P.ob ? cabinWalk(ME, inp, dt) : updatePlayer(P, inp, dt);
       if (!ME.jet && !ME.veh && !P.ob && ME.downed <= 0) tryBoard(ME);
       if (P.ob?.gun && ME.alive && ME.downed <= 0) { // on the ramp gun: the view stays inside its arc, left click fires
         const j = P.ob.j; let rel = P.yaw - (j.yawA + Math.PI); while (rel > Math.PI) rel -= 2 * Math.PI; while (rel < -Math.PI) rel += 2 * Math.PI;
@@ -1839,7 +1839,12 @@ function frameBody(now) {
     if (ME.jet && ME.alive) drawJetHud(ME.jet, camera, dt, ME); else hideJetHud();
     if (GAME.mode === 'ops') { drawOps(opsNow(), dt); updateOpsScreen(dt); }
     pressed.clear(); firePressed = false; wheel = 0;
-  } else { jetSwitch(); placeCamera(dt); netTick(dt); updateVehicles(dt, vctl); seatCamLate(dt); updateJets(dt); aboardLate(dt); jetCamLate(dt); updateChutes(dt); if (!(ME.jet && ME.alive)) hideJetHud(); updateMap(dt, ME, GAME); if (GAME.mode === 'ops') { drawOps(opsNow(), dt); updateOpsScreen(dt); } if (GAME.state === 'end') updateHud(dt); }
+  } else {
+    // the menu is open in a game on your own (the rest of the match waits): your aircraft flies itself as it was
+    // going, and a vehicle you drive lets go of the pedals and the wheel (it used to keep the last keys held)
+    if (ME.jet && ME.alive && ME.jet.alive) holdFlight(ME.jet, dt, P);
+    VIN.throttle = VIN.steer = 0; VIN.brake = false;
+    jetSwitch(); placeCamera(dt); netTick(dt); updateVehicles(dt, vctl); seatCamLate(dt); updateJets(dt); aboardLate(dt); jetCamLate(dt); updateChutes(dt); if (!(ME.jet && ME.alive)) hideJetHud(); updateMap(dt, ME, GAME); if (GAME.mode === 'ops') { drawOps(opsNow(), dt); updateOpsScreen(dt); } if (GAME.state === 'end') updateHud(dt); }
   if (!isClient()) {
     const E = GAME.state === 'play' && GAME.front?.election;
     renderVote(E?.candidates?.includes(ME) ? { c: E.candidates.map(p => [p.id, p.name]), voted: E.votes.has(ME) } : null);

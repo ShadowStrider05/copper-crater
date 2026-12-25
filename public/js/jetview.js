@@ -1,7 +1,7 @@
 // Flying a jet yourself: the controls, the chase and cockpit cameras, the targeting pod and the green HUD.
 import * as THREE from 'three';
 import { scene, sky } from './world.js';
-import { heightAt, WATER } from './terrain.js';
+import { heightAt, WATER, PLAYX, PLAYZ } from './terrain.js';
 import { SENSE, dropChaff, jets, shots, count, locked, lockNeed, gLocked, gunLead, instructor, leaveJet, dropFlares, startRearm, canRearm, bombSolution, groundHit, agl, fireMissile, dropBomb, jcfg, pilotGun, onOwnField, fieldOf, fireAGM, fireRocket, rocketStep, rocketImpact, WNAME, isBomb, isRocket, BOMBS, ROCKETS, firstOf } from './aircraft.js';
 import { A10_EYE } from './a10model.js';
 import { V22_EYE } from './v22model.js';
@@ -10,7 +10,7 @@ import { sfx, jetEars } from './audio.js';
 import { actors } from './actors.js';
 import { vehicles } from './vehicles.js';
 
-export const VIEW = { oKeys: (() => { try { return localStorage.getItem('ccOspreyKeys') !== '0'; } catch { return true; } })(), cockpit: false, pod: false, ir: false, zoomed: false, free: null, hidden: null, podYaw: 0, podPitch: -0.6, zoom: 1, aim: new THREE.Vector3(0, 0, -1), saved: null, rearmT: 0, ejectT: 0, hintT: 0, spiT: 0, lastR: false, warnT: 0 };
+export const VIEW = { oKeys: (() => { try { return localStorage.getItem('ccOspreyKeys') !== '0'; } catch { return true; } })(), cockpit: false, pod: false, ir: false, zoomed: false, free: null, hidden: null, podYaw: 0, podPitch: -0.6, zoom: 1, aim: new THREE.Vector3(0, 0, -1), saved: null, rearmT: 0, ejectT: 0, hintT: 0, spiT: 0, lastR: false, warnT: 0, hold: null };
 const ZOOMS = [2, 5, 12, 30];
 const dirOf = (yaw, pitch, o = new THREE.Vector3()) => o.set(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
 export function enteredJet(P, j) {
@@ -30,6 +30,7 @@ function pick(j, k, again) { if (k === 'gun' || count(j, k)) { j.sel = k; return
 // the next kind of a group the jet still carries (pressing the key again steps through them)
 function cycle(j, list, none) { const have = list.filter(k => count(j, k)); if (!have.length) { jcfg.msg(none, 1); return; } const i = have.indexOf(j.sel); j.sel = have[(i + 1) % have.length]; jcfg.msg(WNAME[j.sel], 0.8); }
 export function jetControls(j, dt, io) {
+  if (VIEW.hold) endHold(j);
   if (j.spec.tilt) return ospreyControls(j, dt, io);
   const { kd, kp, P } = io, c = j.ctl;
   if (VIEW.rearmT > 0) {
@@ -102,6 +103,63 @@ export function jetControls(j, dt, io) {
     else if ((VIEW.ejectT += dt) > 0.8) { VIEW.ejectT = 0; if (io.client) jcfg.send?.({ t: 'jet', a: 'eject' }); else leaveJet(io.me, 'eject'); return 'eject'; }
   } else VIEW.ejectT = 0;
   return null;
+}
+// A screen is open (the map, the pause menu, the command screen, the scoreboard…) and nobody has their hands on the
+// controls: the aircraft flies itself the way it was going, so it never stalls or drops out of the sky while you look
+// away. Jets: wings level on the heading they were flying, at the height they were at (climbing over hills ahead),
+// at least the speed they need, and turning back before the edge of the map. The Osprey: with the rotors up it holds
+// a hover, as letting go of the stick does; on the wing it flies on like a jet. The view goes with the nose, so
+// closing the screen carries on from there instead of swinging back to where the mouse last pointed.
+const _hf = new THREE.Vector3(), _ha = new THREE.Vector3();
+export function holdFlight(j, dt, P) {
+  const c = j.ctl, tilt = !!j.spec.tilt;
+  if (VIEW.free) { P.yaw = VIEW.free.yaw; P.pitch = VIEW.free.pitch; VIEW.free = null; }
+  VIEW.ejectT = 0; c.brake = false;
+  if (j.onGround) { // rolling or parked: hands off the stick, the engines as they were
+    if (tilt) { c.fwd = c.side = c.yaw = c.up = c.pitch = c.roll = 0; } else { c.pitch = c.roll = c.yaw = 0; c.brake = j.throttle < 0.05; }
+    VIEW.hold = { j, ground: true }; return null;
+  }
+  const f = _hf.set(0, 0, -1).applyQuaternion(j.q), sp = j.vel.length();
+  let H = VIEW.hold;
+  if (!H || H.j !== j || H.ground) {
+    // the heading it was flying (along its flight path; slow or hovering: where the nose points)
+    const hx = sp > 20 && !(tilt && hoverish(j) >= 0.5) ? j.vel.x : f.x, hz = sp > 20 && !(tilt && hoverish(j) >= 0.5) ? j.vel.z : f.z;
+    H = VIEW.hold = { j, yaw: tilt && hoverish(j) >= 0.5 ? j.yawA : Math.atan2(-hx, -hz), y: j.y, auto: false };
+    // the Osprey with its rotors up: its own hover hold does it (switched off again when the screen closes)
+    if (tilt && hoverish(j) >= 0.5 && !j.hold) { j.hold = true; j.holdY = j.y; H.auto = true; }
+  }
+  if (tilt && j.hold) { // hovering on the hold: tiltFly's autopilot flies it; the view stays with the nose
+    if (!VIEW.pod) P.yaw = j.yawA; VIEW.lastYaw = j.yawA; return null;
+  }
+  // turn back before the edge of the map (bounds: aircraft past it are lost)
+  const edge = 1500, out = Math.abs(j.x) > PLAYX - edge || Math.abs(j.z) > PLAYZ - edge;
+  if (out && (-Math.sin(H.yaw) * j.x - Math.cos(H.yaw) * j.z) > 0) H.yaw = Math.atan2(j.x, j.z); // head for the middle
+  // the height: as it was, but well clear of the ground ahead
+  const hx = -Math.sin(H.yaw), hz = -Math.cos(H.yaw), look = Math.max(800, sp * 12);
+  let hi = Math.max(heightAt(j.x, j.z), WATER);
+  for (let s = 100; s <= look; s += 100) hi = Math.max(hi, heightAt(j.x + hx * s, j.z + hz * s));
+  const floor = hi + (tilt ? 90 : 150);
+  if (H.y < floor) H.y = floor;
+  const aim = _ha.set(hx, Math.max(-0.12, Math.min(0.25, (H.y - j.y) / 700)), hz).normalize();
+  VIEW.aim.copy(aim);
+  if (!VIEW.pod) { P.yaw = H.yaw; P.pitch = Math.asin(aim.y); }
+  if (tilt) {
+    // on the wing: steer like a jet, keep the nacelles where they are, and keep it fast enough for the wing
+    const m = ospreySteer(j, aim, {}), want = { fwd: 0, side: 0, up: fwdSpeed(j) < 72 ? 1 : 0, yaw: m.yaw, pitch: m.pitch, roll: m.roll };
+    const ease = Math.min(1, dt * 10); for (const k of ['fwd', 'side', 'up', 'yaw', 'pitch', 'roll']) c[k] = (c[k] || 0) + (want[k] - (c[k] || 0)) * ease;
+    VIEW.lastYaw = j.yawA; return null;
+  }
+  const m = instructor(j, aim, {}), ease = Math.min(1, dt * 14);
+  for (const k of ['pitch', 'roll', 'yaw']) c[k] += (m[k] - c[k]) * ease;
+  // the throttle stays where it was unless the jet is getting slow: then it opens up until it's safely fast again
+  if (sp < j.spec.stall * 1.5) j.throttle = Math.min(1, j.throttle + dt * 0.6);
+  VIEW.lastNose = { y: Math.atan2(-f.x, -f.z), p: Math.asin(Math.max(-1, Math.min(1, f.y))) };
+  return null;
+}
+// the screen has closed: hands back on the controls
+function endHold(j) {
+  const H = VIEW.hold; VIEW.hold = null;
+  if (H && H.auto && H.j === j && j.spec.tilt) j.hold = false;
 }
 function launchAGM(j, client) {
   if (!count(j, 'agm')) { jcfg.msg('No Mavericks left · land at your airfield and rearm', 1.4); return; }
@@ -245,7 +303,7 @@ export function jetCamera(j, camera, P, dt, baseFov, late = false) {
 }
 export function leftJet(camera) {
   VIEW.podLock = null; if (VIEW.inJ) { VIEW.inJ.inCockpit = false; VIEW.inJ.podLock = null; VIEW.inJ = null; }
-  VIEW.pod = false; VIEW.free = null; VIEW.zoomed = false; camInit = false;
+  VIEW.pod = false; VIEW.free = null; VIEW.zoomed = false; VIEW.hold = null; camInit = false;
   if (VIEW.hidden) { VIEW.hidden.root.visible = true; VIEW.hidden = null; }
   if (camera.far !== 6000) { camera.far = 6000; camera.updateProjectionMatrix(); }
   if (scene.fog && fog0.far) { scene.fog.near = fog0.near; scene.fog.far = fog0.far; }
