@@ -168,9 +168,12 @@ addEventListener('mouseup', e => { if (e.button === 0) mouseL = false; if (e.but
 addEventListener('wheel', e => { if (playing) wheel += e.deltaY; }, { passive: true });
 // Browsers sometimes report a huge mouse jump while the pointer is locked (and often the jump straight back),
 // which snaps the view. Raw mouse input avoids most of it; anything wildly bigger than recent movement is dropped.
-let mAvg = 8; const spikes = { n: 0 };
+let mAvg = 8, lockT = -1e9; const spikes = { n: 0 };
 addEventListener('mousemove', e => {
   if (!playing || (!locked && !freeLook) || (!ME?.alive && !SPEC.on)) return;
+  // just back from the map or a menu: the first moves after the mouse is captured again can carry the whole way the
+  // pointer travelled while it was free, which yanked the view (and an aircraft's nose) up or down; skip them
+  if (locked && performance.now() - lockT < 150) return;
   const mm = Math.hypot(e.movementX, e.movementY);
   if (locked && mm > 250 && mm > mAvg * 12) { spikes.n++; return; }
   mAvg += (Math.min(mm, 400) - mAvg) * 0.1;
@@ -187,7 +190,7 @@ function lock() {
 }
 document.addEventListener('pointerlockchange', () => {
   locked = document.pointerLockElement === cv;
-  if (locked) freeLook = false; else if (playing) pause();
+  if (locked) { freeLook = false; lockT = performance.now(); } else if (playing) pause();
 });
 document.addEventListener('pointerlockerror', () => { freeLook = true; });
 
