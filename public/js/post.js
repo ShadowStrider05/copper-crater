@@ -10,6 +10,17 @@ const qScene = new THREE.Scene(); qScene.add(quad);
 const qCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 quad.frustumCulled = false;
 const VS = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }`;
+// one broken pixel (not a number, or too bright to store) in the world's picture must not spread: the glow and the sun
+// rays blur it over a big area, which drew as a huge black octagon and a trail of black squares behind rockets.
+// ccFin() reads a colour and turns a broken one into black, and caps the rest
+const SAFE = `
+#if __VERSION__ >= 300
+  bool ccBad(float v){ return (floatBitsToUint(v) & 0x7f800000u) == 0x7f800000u; }
+#else
+  bool ccBad(float v){ return !(v > -1e30 && v < 1e30); }
+#endif
+  vec3 ccFin(vec3 c){ return (ccBad(c.r) || ccBad(c.g) || ccBad(c.b)) ? vec3(0.) : clamp(c, 0., 16000.); }
+`;
 const mat = (fs, uniforms, defines = {}) => new THREE.ShaderMaterial({ vertexShader: VS, fragmentShader: fs, uniforms, defines, depthTest: false, depthWrite: false, toneMapped: false });
 function blit(renderer, m, target) { quad.material = m; renderer.setRenderTarget(target); renderer.render(qScene, qCam); }
 
@@ -75,12 +86,12 @@ applyAO.blending = THREE.CustomBlending; applyAO.blendSrc = THREE.ZeroFactor; ap
 
 // ---------------------------------------------------------------- bloom
 const bright = mat(`
-  varying vec2 vUv; uniform sampler2D tex; uniform vec2 texel; uniform float thresh;
+  varying vec2 vUv; uniform sampler2D tex; uniform vec2 texel; uniform float thresh;${SAFE}
   void main(){
-    vec3 c = (texture2D(tex, vUv + texel * vec2(-1., -1.)).rgb + texture2D(tex, vUv + texel * vec2(1., -1.)).rgb
-            + texture2D(tex, vUv + texel * vec2(-1., 1.)).rgb + texture2D(tex, vUv + texel * vec2(1., 1.)).rgb) * 0.25;
+    vec3 c = (ccFin(texture2D(tex, vUv + texel * vec2(-1., -1.)).rgb) + ccFin(texture2D(tex, vUv + texel * vec2(1., -1.)).rgb)
+            + ccFin(texture2D(tex, vUv + texel * vec2(-1., 1.)).rgb) + ccFin(texture2D(tex, vUv + texel * vec2(1., 1.)).rgb)) * 0.25;
     float l = max(c.r, max(c.g, c.b));
-    gl_FragColor = vec4(c * max(l - thresh, 0.) / max(l, 1e-4), 1.);
+    gl_FragColor = vec4(min(c * max(l - thresh, 0.) / max(l, 1e-4), vec3(2000.)), 1.);
   }`, { tex: { value: null }, texel: { value: new THREE.Vector2() }, thresh: { value: 1.6 } });
 const down = mat(`
   varying vec2 vUv; uniform sampler2D tex; uniform vec2 texel;
@@ -97,12 +108,12 @@ up.blending = THREE.AdditiveBlending; up.transparent = true;
 // ---------------------------------------------------------------- light shafts: the bright sky round the sun smeared out from
 // the sun across the picture, so where ridges, trees or buildings block it, beams of light and shadow fan out through the haze
 const shaftMat = mat(`
-  varying vec2 vUv; uniform sampler2D tex; uniform vec2 sunUV; uniform float aspect;
+  varying vec2 vUv; uniform sampler2D tex; uniform vec2 sunUV; uniform float aspect;${SAFE}
   float hs(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
   void main(){
     vec2 d = (sunUV - vUv) / 40.; vec2 uv = vUv + d * hs(gl_FragCoord.xy); vec3 s = vec3(0.); float w = 1.;
     for (int i = 0; i < 40; i++) {
-      vec3 c = texture2D(tex, uv).rgb; float l = max(c.r, max(c.g, c.b));
+      vec3 c = min(ccFin(texture2D(tex, uv).rgb), vec3(60.)); float l = max(c.r, max(c.g, c.b));
       s += c * smoothstep(1.05, 2.2, l) * w; w *= 0.965; uv += d;
     }
     vec2 q = (vUv - sunUV) * vec2(aspect, 1.);
@@ -125,14 +136,14 @@ const finalMat = mat(`
     const mat3 o = mat3(vec3(1.60475, -0.10208, -0.00327), vec3(-0.53108, 1.10813, -0.07276), vec3(-0.07367, -0.00605, 1.07602));
     c *= exposure / 0.6; c = i * c; c = RRTAndODTFit(c); c = o * c; return clamp(c, 0., 1.);
   }
-  vec3 toSRGB(vec3 c){ return mix(c * 12.92, 1.055 * pow(c, vec3(1. / 2.4)) - 0.055, step(0.0031308, c)); }
+  vec3 toSRGB(vec3 c){ return mix(c * 12.92, 1.055 * pow(c, vec3(1. / 2.4)) - 0.055, step(0.0031308, c)); }${SAFE}
   void main(){
-    vec3 c = texture2D(tex, vUv).rgb;
-    if (sharpen > 0.) { // a light sharpen, to win back what the edge smoothing softens
-      vec3 n = texture2D(tex, vUv + vec2(texel.x, 0.)).rgb + texture2D(tex, vUv - vec2(texel.x, 0.)).rgb + texture2D(tex, vUv + vec2(0., texel.y)).rgb + texture2D(tex, vUv - vec2(0., texel.y)).rgb;
-      c = max(c + (c - n * 0.25) * sharpen, 0.);
-    }
-    c += texture2D(tBloom, vUv).rgb * bloomAmt + texture2D(tShaft, vUv).rgb * shaftAmt;
+    vec3 c0 = texture2D(tex, vUv).rgb;
+    vec3 n = ccFin(texture2D(tex, vUv + vec2(texel.x, 0.)).rgb) + ccFin(texture2D(tex, vUv - vec2(texel.x, 0.)).rgb) + ccFin(texture2D(tex, vUv + vec2(0., texel.y)).rgb) + ccFin(texture2D(tex, vUv - vec2(0., texel.y)).rgb);
+    // a broken pixel takes the colour of the ones round it
+    vec3 c = (ccBad(c0.r) || ccBad(c0.g) || ccBad(c0.b)) ? n * 0.25 : ccFin(c0);
+    if (sharpen > 0.) c = max(c + (c - n * 0.25) * sharpen, 0.); // a light sharpen, to win back what the edge smoothing softens
+    c += ccFin(texture2D(tBloom, vUv).rgb) * bloomAmt + ccFin(texture2D(tShaft, vUv).rgb) * shaftAmt;
     c = aces(c);
     // grade: a little more contrast, slightly less colour, warm light and cool shade
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));

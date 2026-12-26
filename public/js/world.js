@@ -50,6 +50,17 @@ export const SUN_DIR = new THREE.Vector3(-0.811, 0.276, 0.516).normalize();
     .replace('vec3 vSigmaY = normalize( dFdy( surf_pos.xyz ) );', safe('vSigmaY').replace('dFdx', 'dFdy'))
     .replace('return normalize( abs( fDet ) * surf_norm - vGrad );', 'vec3 bN = abs( fDet ) * surf_norm - vGrad; return dot( bN, bN ) > 1e-30 ? normalize( bN ) : surf_norm;');
 }
+// the same for every lit surface: a rocket or missile seen small and far off (its tail and nozzle above all) can have a
+// pixel where the surface's facing works out as nothing; normalizing that gives a broken colour, and the glow and the
+// sun rays then spread it into a big black octagon with a trail of black squares. Give such a pixel a facing instead.
+{
+  const SC = THREE.ShaderChunk, safeN = v => `float ccNl = dot( ${v}, ${v} ); vec3 normal = ccNl > 1e-24 ? ${v} * inversesqrt( ccNl ) : vec3( 0.0, 0.0, 1.0 );`;
+  const before = SC.normal_fragment_begin;
+  SC.normal_fragment_begin = before
+    .replace('vec3 normal = normalize( cross( fdx, fdy ) );', 'vec3 ccFn = cross( fdx, fdy ); ' + safeN('ccFn'))
+    .replace('vec3 normal = normalize( vNormal );', safeN('vNormal'));
+  if (SC.normal_fragment_begin === before) console.warn('normal guard not applied');
+}
 export const hemi = new THREE.HemisphereLight(0xbcd2ec, 0x5a4a34, 1.25); scene.add(hemi);
 export const sun = new THREE.DirectionalLight(0xffcf98, 3.6);
 sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
