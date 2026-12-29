@@ -110,7 +110,7 @@ export function jetControls(j, dt, io) {
 // at least the speed they need, and turning back before the edge of the map. The Osprey: with the rotors up it holds
 // a hover, as letting go of the stick does; on the wing it flies on like a jet. The view goes with the nose, so
 // closing the screen carries on from there instead of swinging back to where the mouse last pointed.
-const _hf = new THREE.Vector3(), _ha = new THREE.Vector3();
+const _hf = new THREE.Vector3(), _ha = new THREE.Vector3(), _hr = new THREE.Vector3(), _hu = new THREE.Vector3();
 export function holdFlight(j, dt, P) {
   const c = j.ctl, tilt = !!j.spec.tilt;
   if (VIEW.free) { P.yaw = VIEW.free.yaw; P.pitch = VIEW.free.pitch; VIEW.free = null; }
@@ -160,9 +160,15 @@ export function holdFlight(j, dt, P) {
   const hx = -Math.sin(H.yaw), hz = -Math.cos(H.yaw), look = Math.max(800, sp * 12);
   let hi = Math.max(heightAt(j.x, j.z), WATER);
   for (let s = 100; s <= look; s += 100) hi = Math.max(hi, heightAt(j.x + hx * s, j.z + hz * s));
-  const floor = hi + (tilt ? 90 : 150);
+  const clear = tilt ? 90 : 150, floor = hi + clear;
   if (H.y < floor) H.y = floor;
-  const aim = _ha.set(hx, Math.max(-0.12, Math.min(0.25, (H.y - j.y) / 700)), hz).normalize();
+  // climb as steeply as the ground ahead needs (more when it's close), but only as steeply as the speed allows
+  let want = (H.y - j.y) / 700;
+  for (let s = 100; s <= look; s += 100) want = Math.max(want, (heightAt(j.x + hx * s, j.z + hz * s) + clear - j.y) / s * 1.3);
+  const agl = j.y - Math.max(heightAt(j.x, j.z), WATER);
+  if (agl < clear) want = Math.max(want, 0.3);
+  const top = tilt ? 0.25 : sp > j.spec.stall * 2 ? 0.55 : sp > j.spec.stall * 1.5 ? 0.3 : 0.08;
+  const aim = _ha.set(hx, Math.max(-0.12, Math.min(top, want)), hz).normalize();
   VIEW.aim.copy(aim);
   if (!VIEW.pod) { P.yaw = H.yaw; P.pitch = Math.asin(aim.y); }
   if (tilt) {
@@ -172,9 +178,17 @@ export function holdFlight(j, dt, P) {
     VIEW.lastYaw = j.yawA; return null;
   }
   const m = instructor(j, aim, {}), ease = Math.min(1, dt * 14);
+  // sinking towards the ground: wings level and pull, whatever else it was doing
+  if (j.vel.y < -3 && agl / -j.vel.y < 7) {
+    const r = _hr.set(1, 0, 0).applyQuaternion(j.q), u = _hu.set(0, 1, 0).applyQuaternion(j.q), bank = Math.atan2(-r.y, u.y);
+    m.roll = Math.max(-1, Math.min(1, -bank * 2.5)); m.pitch = Math.abs(bank) < 1.2 ? 1 : 0; m.yaw = 0;
+  }
   for (const k of ['pitch', 'roll', 'yaw']) c[k] += (m[k] - c[k]) * ease;
-  // the throttle stays where it was unless the jet is getting slow: then it opens up until it's safely fast again
-  if (sp < j.spec.stall * 1.5) j.throttle = Math.min(1, j.throttle + dt * 0.6);
+  // the throttle: never below a steady cruise while nobody flies it (a jet left at idle bleeds speed until it
+  // stalls), and full power when it's getting slow, until it's safely fast again
+  const cruise = j.type === 'a10' ? 0.9 : 0.8;
+  if (sp < j.spec.stall * 1.6) j.throttle = Math.min(1, j.throttle + dt * 0.8);
+  else if (j.throttle < cruise) j.throttle = Math.min(cruise, j.throttle + dt * 0.5);
   VIEW.lastNose = { y: Math.atan2(-f.x, -f.z), p: Math.asin(Math.max(-1, Math.min(1, f.y))) };
   return null;
 }
