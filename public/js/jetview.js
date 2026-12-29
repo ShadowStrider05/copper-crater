@@ -124,9 +124,31 @@ export function holdFlight(j, dt, P) {
   if (!H || H.j !== j || H.ground) {
     // the heading it was flying (along its flight path; slow or hovering: where the nose points)
     const hx = sp > 20 && !(tilt && hoverish(j) >= 0.5) ? j.vel.x : f.x, hz = sp > 20 && !(tilt && hoverish(j) >= 0.5) ? j.vel.z : f.z;
-    H = VIEW.hold = { j, yaw: tilt && hoverish(j) >= 0.5 ? j.yawA : Math.atan2(-hx, -hz), y: j.y, auto: false };
-    // the Osprey with its rotors up: its own hover hold does it (switched off again when the screen closes)
-    if (tilt && hoverish(j) >= 0.5 && !j.hold) { j.hold = true; j.holdY = j.y; H.auto = true; }
+    H = VIEW.hold = { j, yaw: tilt && hoverish(j) >= 0.5 ? j.yawA : Math.atan2(-hx, -hz), y: j.y, auto: false, s0: sp, min: sp, n: 0, t0: performance.now() };
+    // the Osprey with its rotors up and next to no speed: its own hover hold does it (switched off again when the
+    // screen closes); moving, it carries on at the speed it had (the hover hold would have brought it to a stop)
+    if (tilt && hoverish(j) >= 0.5) {
+      const vf = fwdSpeed(j);
+      if (Math.abs(vf) < 8) { if (!j.hold) { j.hold = true; j.holdY = j.y; H.auto = true; } }
+      else { H.heli = true; H.vf = vf; H.nac = j.nacT; }
+    }
+  }
+  H.n++; H.min = Math.min(H.min, sp);
+  if (tilt && H.heli && !j.hold) {
+    // rotors up, flying forward: hold the heading, the speed and the height (clear of the ground ahead)
+    const cl = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+    const cy = Math.cos(j.yawA), sy = Math.sin(j.yawA), vf = -(j.vel.x * sy + j.vel.z * cy), vs = j.vel.x * cy - j.vel.z * sy;
+    const hx = -sy, hz = -cy;
+    let hi = Math.max(heightAt(j.x, j.z), WATER);
+    for (let s = 60; s <= Math.max(400, Math.abs(vf) * 10); s += 60) hi = Math.max(hi, heightAt(j.x + hx * s, j.z + hz * s));
+    if (H.y < hi + 50) H.y = hi + 50;
+    const edge = 1500;
+    if ((Math.abs(j.x) > PLAYX - edge || Math.abs(j.z) > PLAYZ - edge) && (hx * j.x + hz * j.z) > 0) H.yaw = Math.atan2(j.x, j.z);
+    H.iv = cl((H.iv || 0) + (H.vf - vf) * 0.02 * dt, -0.6, 0.6); // a little integral so the speed actually holds
+    const want = { fwd: cl((H.vf - vf) * 0.12 + H.iv + (H.vf > 0 ? 0.15 : -0.15), -1, 1), side: cl(-vs * 0.2, -1, 1), up: cl((H.y - j.y) * 0.1, -0.7, 1), yaw: cl(-wrapA(H.yaw - j.yawA) * 1.3, -1, 1), pitch: 0, roll: 0 };
+    const ease = Math.min(1, dt * 10); for (const k of ['fwd', 'side', 'up', 'yaw', 'pitch', 'roll']) c[k] = (c[k] || 0) + (want[k] - (c[k] || 0)) * ease;
+    j.nacT = H.nac;
+    if (!VIEW.pod) { P.yaw = j.yawA; } VIEW.lastYaw = j.yawA; return null;
   }
   if (tilt && j.hold) { // hovering on the hold: tiltFly's autopilot flies it; the view stays with the nose
     if (!VIEW.pod) P.yaw = j.yawA; VIEW.lastYaw = j.yawA; return null;
@@ -157,8 +179,15 @@ export function holdFlight(j, dt, P) {
   return null;
 }
 // the screen has closed: hands back on the controls
+// a short record of the last few times an aircraft flew itself while a screen was open (shown under Support, so a
+// report of trouble can say what happened)
+export function holdLog() { try { return JSON.parse(localStorage.getItem('cc-holdlog') || '[]'); } catch { return []; } }
+function logHold(H, j, how) {
+  if (!H || H.ground || !H.n) return;
+  try { const l = holdLog(); l.unshift({ a: j.spec.name, s0: Math.round(H.s0), min: Math.round(H.min), s1: Math.round(j.vel.length()), sec: Math.round((performance.now() - H.t0) / 1000), stall: H.min < j.spec.stall && !(j.spec.tilt && hoverish(j) >= 0.5), how }); localStorage.setItem('cc-holdlog', JSON.stringify(l.slice(0, 5))); } catch {}
+}
 function endHold(j) {
-  const H = VIEW.hold; VIEW.hold = null;
+  const H = VIEW.hold; VIEW.hold = null; logHold(H, j, 'ok');
   if (H && H.auto && H.j === j && j.spec.tilt) j.hold = false;
 }
 function launchAGM(j, client) {
@@ -303,6 +332,7 @@ export function jetCamera(j, camera, P, dt, baseFov, late = false) {
 }
 export function leftJet(camera) {
   VIEW.podLock = null; if (VIEW.inJ) { VIEW.inJ.inCockpit = false; VIEW.inJ.podLock = null; VIEW.inJ = null; }
+  if (VIEW.hold?.j) logHold(VIEW.hold, VIEW.hold.j, VIEW.hold.j.alive ? 'left' : 'lost');
   VIEW.pod = false; VIEW.free = null; VIEW.zoomed = false; VIEW.hold = null; camInit = false;
   if (VIEW.hidden) { VIEW.hidden.root.visible = true; VIEW.hidden = null; }
   if (camera.far !== 6000) { camera.far = 6000; camera.updateProjectionMatrix(); }

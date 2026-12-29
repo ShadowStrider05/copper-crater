@@ -26,7 +26,7 @@ import { updateFx, fxHooks } from './fx.js';
 import { segment } from './collide.js';
 import { jets, updateJets, nearestJet, enterJet, jcfg } from './aircraft.js';
 import { cabinWalk, cabinUse, carryYaw, tryBoard, board, doorOut, canOpenChute, fallHeight, updateChutes, isTilt, updateAboard, nearOsprey, manGun, fireRampGun, rgReady, sitDown, standUp } from './osprey.js';
-import { jetControls, holdFlight, jetCamera, renderCockpit, drawJetHud, hideJetHud, leftJet, enteredJet, jetFilter, renderWorld } from './jetview.js';
+import { jetControls, holdFlight, holdLog, jetCamera, renderCockpit, drawJetHud, hideJetHud, leftJet, enteredJet, jetFilter, renderWorld } from './jetview.js';
 import { vehicles, updateVehicles, nearestVehicle, freeSeat, enterSeat, leaveSeat, switchSeat, aimGun, fireGun, atVehicleCargo, useCargo, truckAt, vhooks, TRUCK_FULL } from './vehicles.js';
 import { rearmPulse } from './supplies.js';
 import { EYES } from './rangermodel.js';
@@ -389,7 +389,7 @@ $('tSupport').onclick = () => {
   sfx('ui');
   openPanel('Support', `<p>Found a bug, lost progress, or need a hand? Email the WildHavenGames team and say what happened, what you were doing and which map and mode you were on. A screenshot helps.</p>
     <div class="mail"><a href="mailto:${SUPPORT}?subject=${encodeURIComponent('Copper Crater support (build ' + BUILD + ')')}">${SUPPORT}</a><button class="ghost" id="tCopy">Copy address</button></div>
-    <p class="note">Your build is ${esc(BUILD)}${globalThis.WHG?.isLauncher ? ` · launcher ${esc(globalThis.WHG.launcherVersion || '')}` : ''}. Put it in your email so we can find the problem faster.</p>`);
+    <p class="note">Your build is ${esc(BUILD)}${globalThis.WHG?.isLauncher ? ` · launcher ${esc(globalThis.WHG.launcherVersion || '')}` : ''}. Put it in your email so we can find the problem faster.</p>${(() => { const l = holdLog(); return l.length ? `<p class="note">Aircraft flying themselves while the map or a menu was open (newest first): ${l.map(h => `${esc(h.a)} ${h.s0}→${h.s1} m/s (lowest ${h.min}${h.stall ? ', stalled' : ''}) ${h.sec} s${h.how === 'lost' ? ', lost' : ''}`).join(' · ')}</p>` : ''; })()}`);
   $('tCopy').onclick = async () => { try { await navigator.clipboard.writeText(SUPPORT); $('tCopy').textContent = 'Copied'; } catch { $('tCopy').textContent = SUPPORT; } };
 };
 // Specifications: estimates until the game has been measured on real PCs; your own PC underneath where it can tell
