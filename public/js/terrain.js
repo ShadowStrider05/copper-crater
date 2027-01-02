@@ -9,7 +9,7 @@ export const MAPS = {
   coast: { name: 'Saltmarsh Coast', blurb: 'Flat hedged fields, canals and a marsh running down to the sea and a harbour.' },
   delta: { name: 'Korvan Delta', blurb: '10 x 10 km border region: a port city where the river fans out into the sea, farmland and towns, and hills with an airfield. Built for Operations.' },
   basin: { name: 'Calder Basin', blurb: '20 x 20 km valley with the city of Calder in the middle: about 3 km of streets and multi-storey buildings on both banks of a river, villages, farms, forest and hills, an airstrip for each side. Operations only.', ops: true },
-  reach: { name: 'Harrow Reach', blurb: 'The campaign\'s world: one 60 x 60 km map with nine cities, 34 towns and 84 villages, three rivers, lakes, a coast and mountains, streamed in around you. Campaign only, made for the WildHavenGames launcher on PC.', camp: true },
+  reach: { name: 'Harrow Reach', blurb: 'The campaign\'s world: one 60 x 60 km map with nine cities, 34 towns and 84 villages, three rivers, lakes, a coast and mountains, streamed in around you. Campaign only, made for the WildHavenGames™ launcher on PC.', camp: true },
 };
 // the campaign's map: only the campaign is played there
 export const campOnly = id => !!MAPS[id]?.camp;

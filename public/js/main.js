@@ -387,7 +387,7 @@ $('tPanel').addEventListener('keydown', e => { if (e.code === 'Escape') { closeP
 $('tSettings').onclick = () => { sfx('ui'); enterMenu('settings'); };
 $('tSupport').onclick = () => {
   sfx('ui');
-  openPanel('Support', `<p>Found a bug, lost progress, or need a hand? Email the WildHavenGames team and say what happened, what you were doing and which map and mode you were on. A screenshot helps.</p>
+  openPanel('Support', `<p>Found a bug, lost progress, or need a hand? Email the WildHavenGames™ team and say what happened, what you were doing and which map and mode you were on. A screenshot helps.</p>
     <div class="mail"><a href="mailto:${SUPPORT}?subject=${encodeURIComponent('Copper Crater support (build ' + BUILD + ')')}">${SUPPORT}</a><button class="ghost" id="tCopy">Copy address</button></div>
     <p class="note">Your build is ${esc(BUILD)}${globalThis.WHG?.isLauncher ? ` · launcher ${esc(globalThis.WHG.launcherVersion || '')}` : ''}. Put it in your email so we can find the problem faster.</p>${(() => { const l = holdLog(); return l.length ? `<p class="note">Aircraft flying themselves while the map or a menu was open (newest first): ${l.map(h => `${esc(h.a)} ${h.s0}→${h.s1} m/s (lowest ${h.min}${h.stall ? ', stalled' : ''}) ${h.sec} s${h.how === 'lost' ? ', lost' : ''}`).join(' · ')}</p>` : ''; })()}`);
   $('tCopy').onclick = async () => { try { await navigator.clipboard.writeText(SUPPORT); $('tCopy').textContent = 'Copied'; } catch { $('tCopy').textContent = SUPPORT; } };
@@ -409,7 +409,7 @@ $('tSpecs').onclick = () => {
     <tr><td>Campaign (launcher)</td><td>6 to 8 cores</td><td>16 GB (the game alone may use up to 8 GB)</td><td>RTX 2060 or RX 6600 class · SSD with about 5 GB free</td></tr>
     <tr><td>Hosting 100 v 100</td><td>8 cores</td><td>32 GB</td><td>As recommended, plus a fast upload connection</td></tr></table>
     <p class="note">This computer: ${thisPC()}</p>
-    <p class="note">Browser modes are Team Deathmatch, Frontline, Operations and the firing range. The campaign is made for the WildHavenGames launcher on PC.</p>`);
+    <p class="note">Browser modes are Team Deathmatch, Frontline, Operations and the firing range. The campaign is made for the WildHavenGames™ launcher on PC.</p>`);
 };
 // Quit: the launcher closes the game's window; a browser tab can't close itself, so it says so and stops the game
 $('tQuit').onclick = () => {
@@ -655,7 +655,7 @@ function renderAccount() {
       <h3 class="sec">Your account</h3>
       <div class="mode"><div class="me"><span class="rk big">${esc(p.short)}</span><div><h3>${esc(p.rankName)}</h3><p>${p.xp.toLocaleString()} XP${p.max ? ' · top rank' : ` · ${p.toNext.toLocaleString()} XP to ${esc(p.next)}`}</p><i class="xpbar" style="width:260px"><i style="width:${Math.round(p.frac * 100)}%"></i></i></div></div>
         <label>Player name<input type="text" id="acName" maxlength="18" value="${esc(S.pname || '')}" placeholder="${esc(playerName())}"><span></span></label>
-        <p class="note">${W?.isLauncher ? (W.guest ? 'Playing as a guest in the WildHavenGames launcher. Sign in from the launcher to use your WildHavenGames account name.' : `Signed in to the launcher as <b>${esc(String(W.player || ''))}</b>. Your name here is what other players see in matches.`) : 'Your name is what other players see in matches. Sign-in comes with the WildHavenGames launcher.'}</p>
+        <p class="note">${W?.isLauncher ? (W.guest ? 'Playing as a guest in the WildHavenGames™ launcher. Sign in from the launcher to use your WildHavenGames™ account name.' : `Signed in to the launcher as <b>${esc(String(W.player || ''))}</b>. Your name here is what other players see in matches.`) : 'Your name is what other players see in matches. Sign-in comes with the WildHavenGames™ launcher.'}</p>
         <p class="note">Your rank, XP and loadouts are saved on this computer${W?.isLauncher ? ', in the launcher' : ' in this browser'}.</p>
       </div>
       <h3 class="sec" style="margin-top:16px">How you earn XP</h3>

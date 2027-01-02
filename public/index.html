@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Copper Crater</title>
-<meta name="claude:search" content="Copper Crater is a grounded, stylized first-person tactical shooter by WildHavenGames Studio, playable in the browser. Push through six capture points in Frontline, fight 8 against 8 Team Deathmatch with AI soldiers who hunt, take cover and revive each other, or practise on a firing range out to 800 metres. Over a dozen weapons including rocket and grenade launchers, three-weapon loadouts with attachments, grenades, armor plates, bleeding with blood trails, and real bullet drop and penetration across a 6 km valley with villages, forests and a copper mine.">
+<meta name="claude:search" content="Copper Crater is a grounded, stylized first-person tactical shooter by WildHavenGames Studio™, playable in the browser. Push through six capture points in Frontline, fight 8 against 8 Team Deathmatch with AI soldiers who hunt, take cover and revive each other, or practise on a firing range out to 800 metres. Over a dozen weapons including rocket and grenade launchers, three-weapon loadouts with attachments, grenades, armor plates, bleeding with blood trails, and real bullet drop and penetration across a 6 km valley with villages, forests and a copper mine.">
 <link rel="icon" type="image/png" sizes="32x32" href="icons/tab-32.png">
 <link rel="icon" type="image/png" sizes="16x16" href="icons/tab-16.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
@@ -78,7 +78,7 @@ button.ghost{background:transparent;border:1px solid #6b6450}
     </g>
   </svg>
   <div class="mid">
-    <div class="studio">WildHavenGames Studio presents</div>
+    <div class="studio">WildHavenGames Studio™ presents</div>
     <h1>Copper Crater</h1>
     <div class="sub" id="mapSub">Phase 2 build</div>
     <div id="bar"><i></i></div>
@@ -91,13 +91,13 @@ button.ghost{background:transparent;border:1px solid #6b6450}
       <button class="tbtn" id="tSupport">Support</button>
       <button class="tbtn" id="tQuit">Quit Game</button>
     </nav>
-  <aside id="getLauncher" hidden aria-label="Get the WildHavenGames launcher">
+  <aside id="getLauncher" hidden aria-label="Get the WildHavenGames™ launcher">
     <div class="k">For Windows PCs</div>
-    <h3>Get the WildHavenGames launcher</h3>
+    <h3>Get the WildHavenGames™ launcher</h3>
     <ul>
       <li>Installs Copper Crater as a real PC game, no browser needed</li>
       <li>Updates itself and loads faster</li>
-      <li>News, patch notes and your WildHavenGames account</li>
+      <li>News, patch notes and your WildHavenGames™ account</li>
       <li>The Campaign, made for PC</li>
     </ul>
     <a class="dl" id="dlLauncher" href="https://github.com/ShadowStrider05/wildhaven-launcher/releases/latest/download/WildHavenGames-Setup.exe" download>Download the launcher<small>WildHavenGames-Setup.exe · Windows</small></a>
@@ -109,7 +109,7 @@ button.ghost{background:transparent;border:1px solid #6b6450}
     <div class="tpbtns"><button class="ghost" id="tPanelX">Back</button></div>
   </div></div>
   <div class="foot">
-    <div>Made by <b>WildHavenGames Studio</b></div>
+    <div>Made by <b>WildHavenGames Studio™</b></div>
     <div class="tools"><span>three.js r160</span><span>WebGL 2</span><span>Web Audio API</span><span>Custom ballistics and movement</span><span>Built with Claude by Anthropic</span></div>
     <div class="credits">A-10 sounds: GAU-8 cannon recorded by nicStage (CC BY 4.0), edit by SoundEffectsFactory · TF34 engine by soundfxstudio (Freesound)</div>
   </div>
@@ -452,7 +452,7 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
 <div id="menu">
   <div id="lineLabels"></div>
   <div class="mhead">
-    <div class="brand"><span>WildHavenGames Studio</span><b id="mTitle">Copper Crater</b></div>
+    <div class="brand"><span>WildHavenGames Studio™</span><b id="mTitle">Copper Crater</b></div>
     <nav id="tabs"><button data-t="play" class="on">Play</button><button data-t="loadout">Loadouts</button><button data-t="armory">Armory</button><button data-t="settings">Settings</button><button data-t="controls">Controls</button></nav>
     <button id="rankBtn" title="Your rank and account"><span class="rk" id="rkShort">PVT</span><span class="rn"><b id="rkName">Private</b><small id="rkUser">Player</small><i class="xpbar"><i id="rkBar" style="width:0"></i></i></span></button>
   </div>
@@ -494,7 +494,7 @@ body.injet #xh,body.injet #ammo,body.injet #equip,body.injet #vitalsHud,body.inj
               <button class="mcard" data-srv="host"><h4>Host online</h4><p>Your match is listed so others can join. It runs on your computer.</p></button>
               <button class="mcard" data-srv="join"><h4>Server browser</h4><p>Join someone else's match. Players take the place of AI soldiers.</p></button>
             </div>
-            <p class="note" id="onlineOff" style="margin-top:8px;display:none">Online play works on the game's website and in the WildHavenGames launcher, not here inside Claude.</p>
+            <p class="note" id="onlineOff" style="margin-top:8px;display:none">Online play works on the game's website and in the WildHavenGames™ launcher, not here inside Claude.</p>
           </div>
           <div class="mode" id="mapCard" style="margin-top:14px;display:none"><label>Map<select id="mapSel"></select><span></span></label><label>Buildings<select id="destr"><option value="1">Break under fire</option><option value="0">Can't be damaged</option></select><span></span></label><p class="note" id="mapBlurb"></p></div>
           <div class="mode" id="online" style="margin-top:14px;display:none"><h3>Server browser</h3>
@@ -556,7 +556,7 @@ if (location.hostname === 'coppercrater.pages.dev' || location.hostname.endsWith
 addEventListener('error', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Something failed to load: ' + (e.message || e.target?.src || 'unknown error') + '. Try reloading the page.'; });
 addEventListener('unhandledrejection', e => { const el = document.getElementById('err'); if (el) el.textContent = 'Error: ' + (e.reason?.message || e.reason); });
 </script>
-<script>window.CC_BUILD = '1798340000';</script>
+<script>window.CC_BUILD = '1798340100';</script>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
 </script>
